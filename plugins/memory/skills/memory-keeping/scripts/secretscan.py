@@ -11,7 +11,8 @@ import unicodedata
 from typing import Optional
 
 _TOKENS = (
-    ("a private key", r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"),
+    # five dashes for PEM and PGP; four and a space for SSH2
+    ("a private key", r"-{4,5} ?BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)? ?-{4,5}"),
     ("an AWS access key id", r"(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])"),
     ("a GitHub token", r"gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"),
     ("a Slack token", r"xox[abeoprs]-[A-Za-z0-9-]{10,}|xapp-\d-[A-Za-z0-9-]{10,}"),
@@ -47,14 +48,80 @@ _PLACEHOLDER = "|".join((
     r"(?-i:[a-z_]\w*)\([\w.]*\)",  # uuid4(), sha256(raw)
     r"(?:process\.env|os\.environ|os\.getenv|env\.|env\[).*",
 ))
-_KEYS = r"(password|passwd|token|secret|api_?key)"
+# secret also names SECRET_KEY, SECRET_KEY_BASE, AWS_SECRET_ACCESS_KEY and secretKey
+_KEYS = r"(password|passwd|token|secret(?:[_-]?(?:access[_-]?)?key(?:[_-]?base)?)?|api_?key)"
+
+# How an assignment is written. What may close the key: "token", `token`, **token**; in code also config['token']
+_CLOSE = r"[\"'`*_]{0,6}"
+_CODE_CLOSE = r"[\"'`\]*_]{0,6}"
+# password: str = ..., token: Optional[str] = ..., token: string | null = ...
+_TYPE = (r"(?:[ \t]*:[ \t]*[a-z_][\w.]{0,60}(?:\[[^\n=]{0,60}\])?"
+         r"(?:[ \t]*\|[ \t]*[a-z_][\w.]{0,60}){0,4})?")
+_CODE_ASSIGN = r"[ \t]*(?:::|\|\||\?\?|[:?+.])?=(?!=)"  # = := ::= ?= += .= ||= ??= but not ==
+_QUOTE = r"(?:[\"'`]|\*\*)?"
+_LITERAL = r"[rbuf]{0,2}[\"'`]"  # opens a string in code
+# What follows "host:" in a URL with a port, so a later "@" in its path does not end a password. A number is
+# always a port, and so is a placeholder that says so (${PORT}) or only holds a place ({}, %d). Any other
+# placeholder is one only where that "@" opens a path segment (/@scope), since "$ecret/x@host" is a password.
+_HOLE = r"(?:\$?\{\{[^{}]*\}\}|\$\{[^{}\s]*\}|\$\([\w.]*\)|\$\w+|%\w*%|\{\w*\}|<[\w-]*>)"
+_PORT = (r"(?:\d{1,5}/"
+         r"|(?:(?=[$%{<][^/@]{0,64}port)" + _HOLE + r"|\{\}|%d|(?-i:PORT))/"
+         r"|(?:port|%s|" + _HOLE + r")/(?:[^\s@/]{0,256}/){0,16}@)")
+_PATH = r"[ \t]*[\"']?[~.]?/"  # how the shell's PWD starts
+# fields that make a line an ODBC connection string, where Pwd= is a password even if it starts like a path
+_ODBC_FIELD = r"(?:uid|user id|server|database|driver|dsn|data source)"
+# What can follow "NAME=" on the next line of text without being its value
+_NOT_A_VALUE = (r"(?!"
+                # the next entry of a template: NAME=value, or an empty name all in one case. Base64 padding is
+                # neither: mixed case, scattered digits, and nothing but "=" after its first "="
+                r"[a-z_][\w.-]*=(?!=)\S"
+                r"|(?-i:[A-Z_][A-Z0-9_.-]*|[a-z_][a-z0-9_.-]*)=[ \t]*(?=\r?\n|\Z)"
+                # or an empty name in mixed case (DbUser=, OAuth2Id=), with at most one run of digits
+                r"|[a-z_][a-z_.-]*(?:\d+[a-z_.-]*)?=[ \t]*(?=\r?\n|\Z)"
+                # a comment, a rule, a code fence or a closing line
+                r"|#|//|-{3}|~{3}|={3}|_{3}|```|</|<!|[})\]])")
+
+
+def _quoted_value(quote: str) -> str:
+    """A quoted name and its quoted value, as JSON writes them. One word counts; text with spaces only when a
+    word mixes letters and digits, so a label such as "Forgot your password?" is saved."""
+    word = r"[^\s" + quote + r"]"
+    return (r"(?i)[\"'][\w.-]*" + _KEYS + r"[\"'][ \t]*:[ \t]*" + quote
+            + r"(?=" + word + r"+" + quote
+            + r"|(?:" + word + r"+[ \t]+)*?(?=[^\s\d" + quote + r"]*\d)(?=[^\s" + quote + r"]*?[^\W\d_]))"
+            + r"(" + word + r"[^\n" + quote + r"]*)" + quote)
+
 
 # (kind, pattern): the last group is the value, checked for being a placeholder.
 _VALUES = (
     ("a password in a connection string", r"://[^\s/:@]*:([^\s/]+)@"),
-    ("a password, token or secret assignment", r"(?i)" + _KEYS + r"[ \t]*=(?!=)[ \t]*[\"']?" + _VALUE),
-    ("a password, token or secret value",
-     r"(?i)[\"'][\w-]*" + _KEYS + r"[\"'][ \t]*:[ \t]*[\"']([^\"'\s]+)[\"']"),
+    # the same with a "/" in the password; the bounds keep the scan linear
+    # (a drive letter, as in file://C:/, is not a user name)
+    ("a password in a connection string",
+     r"://(?![A-Za-z]:/)[^\s/:@\[\]]*:(?!(?i:" + _PORT + r"))([^\s@\"'/]{0,256}/[^\s@\"']{0,256})@"),
+    # Pwd is ODBC's key. Only inside a connection string: PWD= alone is the shell's directory
+    ("a password in a connection string",
+     r"(?i);[ \t]*pwd[ \t]*=(?!" + _PATH + r")[ \t]*" + _QUOTE + _VALUE),
+    # after an ODBC field, or before one, a value starting like a path is still the password
+    ("a password in a connection string",
+     r"(?i)(?<![\w$])" + _ODBC_FIELD + r"[ \t]*=[^\n]{0,256}?;[ \t]*pwd[ \t]*=[ \t]*" + _QUOTE + _VALUE),
+    ("a password in a connection string",
+     r"(?i)(?<![\w$])pwd[ \t]*=[ \t]*" + _QUOTE + r"([^\s;\"'][^\s;]{0,255}?)"
+     r"(?=[\"'*]{0,2};[ \t]*" + _ODBC_FIELD + r"[ \t]*=)"),
+    # as a shell, an env file, a Makefile default or Markdown writes it
+    ("a password, token or secret assignment",
+     r"(?i)" + _KEYS + _CLOSE + r"[ \t]*\??=(?!=)[ \t]*" + _QUOTE + _VALUE),
+    # as code writes it. Only a string counts here: an unquoted value is a variable or a call
+    ("a password, token or secret assignment",
+     r"(?i)" + _KEYS + _CODE_CLOSE + _TYPE + _CODE_ASSIGN + r"[ \t]*" + _LITERAL + _VALUE),
+    # a Makefile's := takes a bare value; its names are in capitals, unlike Go's. _KEYS has no \x classes to upper()
+    ("a password, token or secret assignment", _KEYS.upper() + r"[ \t]*::?=[ \t]*" + _VALUE),
+    # the value alone on the next line, perhaps with a ";", a "," or a comment after it
+    ("a password, token or secret assignment",
+     r"(?i)" + _KEYS + _CODE_CLOSE + _CODE_ASSIGN + r"[ \t]*\r?\n[ \t]*" + _NOT_A_VALUE + _QUOTE + _VALUE
+     + _QUOTE + r"[ \t]*(?:[;,][ \t]*)?(?:(?:#|//)[^\n]*)?(?=\r?\n|\Z)"),
+    ("a password, token or secret value", _quoted_value('"')),
+    ("a password, token or secret value", _quoted_value("'")),
 )
 
 
