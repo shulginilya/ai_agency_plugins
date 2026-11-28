@@ -28,6 +28,16 @@ class FakeStore:
         self.docs = {}
         self.inserts = 0
         self.closed = 0
+        self.log_book = []
+
+    def log(self, event):
+        self.log_book.append(dict(event))
+
+    def events(self, visible, memory_id, limit):
+        found = [e for e in reversed(self.log_book)
+                 if self.matches(e, visible) and (memory_id is None or e["memory"] == memory_id)]
+        found.sort(key=lambda e: (e["at"], e["version"]), reverse=True)
+        return [dict(e) for e in found[:limit]]
 
     def close(self):
         self.closed += 1
@@ -36,33 +46,45 @@ class FakeStore:
         self.inserts += 1
         self.docs[doc["_id"]] = dict(doc)
 
-    def get(self, project, memory_id):
+    @staticmethod
+    def matches(doc, visible):
+        return any(all(doc.get(key) == value for key, value in clause.items()) for clause in visible)
+
+    def get(self, visible, memory_id):
         doc = self.docs.get(memory_id)
-        return dict(doc) if doc and doc["project"] == project else None
+        return dict(doc) if doc and self.matches(doc, visible) else None
 
-    def recent(self, project, limit):
-        mine = [d for d in self.docs.values() if d["project"] == project]
-        mine.sort(key=lambda d: (d["pinned"], d["confirmedAt"]), reverse=True)
-        return [dict(d) for d in mine[:limit]]
+    def recent(self, visible, limit):
+        found = [d for d in self.docs.values() if self.matches(d, visible)]
+        found.sort(key=lambda d: (d["pinned"], d["confirmedAt"]), reverse=True)
+        return [dict(d) for d in found[:limit]]
 
-    def search(self, project, query, limit):
+    def search(self, visible, query, limit):
         words = query.lower().split()
         found = []
-        for doc in self.recent(project, len(self.docs)):
+        for doc in self.recent(visible, len(self.docs)):
             text = " ".join([doc["title"], doc["body"]] + doc["tags"]).lower()
             if any(w in text for w in words):
                 found.append(doc)
         return found[:limit]
 
-    def count(self, project):
-        return sum(1 for d in self.docs.values() if d["project"] == project)
+    def count(self, visible):
+        return sum(1 for d in self.docs.values() if self.matches(d, visible))
 
-    def delete(self, project, memory_id):
-        if self.get(project, memory_id) is None:
-            return False
+    def change(self, visible, memory_id, version, changes):
+        doc = self.get(visible, memory_id)
+        if doc is None or doc["version"] != version:
+            return None
+        self.docs[memory_id].update(changes, version=version + 1)
+        return dict(self.docs[memory_id])
+
+    def delete(self, visible, memory_id, version):
+        doc = self.get(visible, memory_id)
+        if doc is None or doc["version"] != version:
+            return None
         del self.docs[memory_id]
-        return True
+        return doc
 
-    def mark_used(self, project, memory_id, when):
-        if self.get(project, memory_id) is not None:
+    def mark_used(self, visible, memory_id, when):
+        if self.get(visible, memory_id) is not None:
             self.docs[memory_id]["usedAt"] = when

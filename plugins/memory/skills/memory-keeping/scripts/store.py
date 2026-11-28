@@ -7,8 +7,11 @@ from typing import Any, Dict, Iterator, List, Optional
 
 import memconfig
 
+Clauses = List[Dict[str, str]]
+
 DATABASE = "agent_memory"
 COLLECTION = "memories"
+EVENTS = "memory_events"  # the audit log: added to and read, never changed or deleted here
 AUTH_CODES = (13, 18)  # Unauthorized, AuthenticationFailed
 
 
@@ -34,6 +37,7 @@ class MongoStore:
             db = self._client[database] if database else self._client.get_default_database(default=DATABASE)
             self.database = db
             self._memories = db[COLLECTION]
+            self._events = db[EVENTS]
 
     @contextlib.contextmanager
     def _errors(self) -> Iterator[None]:
@@ -62,48 +66,80 @@ class MongoStore:
 
     def ensure_indexes(self) -> bool:
         """Create the indexes; True when one was missing."""
+        def present() -> set:
+            return {(c.name, index) for c in (self._memories, self._events) for index in c.index_information()}
+
         with self._errors():
-            before = set(self._memories.index_information())
+            before = present()
             # project comes first in both, so a query is always inside one project
             self._memories.create_index(
                 [("project", 1), ("title", "text"), ("body", "text"), ("tags", "text")],
                 name="project_text", weights={"title": 10, "tags": 5, "body": 1})
             self._memories.create_index([("project", 1), ("pinned", -1), ("confirmedAt", -1)], name="project_recent")
-            return set(self._memories.index_information()) != before
+            self._events.create_index([("project", 1), ("at", -1)], name="project_events")
+            self._events.create_index([("scope", 1), ("at", -1)], name="scope_events")
+            self._events.create_index([("memory", 1), ("at", -1)], name="memory_events")
+            return present() != before
 
     def insert(self, doc: Dict[str, Any]) -> None:
         with self._errors():
             self._memories.insert_one(dict(doc))
 
-    def get(self, project: str, memory_id: str) -> Optional[Dict[str, Any]]:
+    # "visible" is records.visible(): a document counts when it matches one of its clauses
+    def get(self, visible: Clauses, memory_id: str) -> Optional[Dict[str, Any]]:
         with self._errors():
-            return self._memories.find_one({"_id": memory_id, "project": project})
+            return self._memories.find_one({"_id": memory_id, "$or": visible})
 
-    def recent(self, project: str, limit: int) -> List[Dict[str, Any]]:
+    def recent(self, visible: Clauses, limit: int) -> List[Dict[str, Any]]:
         with self._errors():
-            return list(self._memories.find({"project": project})
+            return list(self._memories.find({"$or": visible})
                         .sort([("pinned", -1), ("confirmedAt", -1)]).limit(limit))
 
-    def search(self, project: str, query: str, limit: int) -> List[Dict[str, Any]]:
+    def search(self, visible: Clauses, query: str, limit: int) -> List[Dict[str, Any]]:
         # plain words only: quotes and a leading minus are search operators to $text
         words = [word.lstrip("-") for word in query.replace('"', " ").split()]
         words = [word for word in words if word]
         if not words:
             return []
         score = {"$meta": "textScore"}
+        found: List[Dict[str, Any]] = []
         with self._errors():
-            found = self._memories.find({"project": project, "$text": {"$search": " ".join(words)}},
-                                        {"score": score}).sort([("score", score)]).limit(limit)
-            return [{key: value for key, value in doc.items() if key != "score"} for doc in found]
+            # the text index starts with the project, so each project is searched with its own query
+            for project in sorted({clause["project"] for clause in visible}):
+                mine = [clause for clause in visible if clause["project"] == project]
+                found += self._memories.find({"project": project, "$or": mine, "$text": {"$search": " ".join(words)}},
+                                             {"score": score}).sort([("score", score)]).limit(limit)
+        found.sort(key=lambda doc: doc["score"], reverse=True)
+        return [{key: value for key, value in doc.items() if key != "score"} for doc in found[:limit]]
 
-    def count(self, project: str) -> int:
+    def count(self, visible: Clauses) -> int:
         with self._errors():
-            return self._memories.count_documents({"project": project})
+            return self._memories.count_documents({"$or": visible})
 
-    def delete(self, project: str, memory_id: str) -> bool:
+    def change(self, visible: Clauses, memory_id: str, version: int,
+               changes: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The changed document at its next version, or None when it is gone or no longer at this one."""
         with self._errors():
-            return self._memories.delete_one({"_id": memory_id, "project": project}).deleted_count == 1
+            return self._memories.find_one_and_update(
+                {"_id": memory_id, "version": version, "$or": visible}, {"$set": changes, "$inc": {"version": 1}},
+                return_document=self._pymongo.ReturnDocument.AFTER)
 
-    def mark_used(self, project: str, memory_id: str, when: Any) -> None:
+    def delete(self, visible: Clauses, memory_id: str, version: int) -> Optional[Dict[str, Any]]:
+        """The deleted document, or None when it is gone or no longer at that version."""
         with self._errors():
-            self._memories.update_one({"_id": memory_id, "project": project}, {"$set": {"usedAt": when}})
+            return self._memories.find_one_and_delete({"_id": memory_id, "version": version, "$or": visible})
+
+    def log(self, event: Dict[str, Any]) -> None:
+        with self._errors():
+            self._events.insert_one(dict(event))
+
+    def events(self, visible: Clauses, memory_id: Optional[str], limit: int) -> List[Dict[str, Any]]:
+        query: Dict[str, Any] = {"$or": visible}
+        if memory_id is not None:
+            query["memory"] = memory_id
+        with self._errors():
+            return list(self._events.find(query).sort([("at", -1), ("version", -1)]).limit(limit))
+
+    def mark_used(self, visible: Clauses, memory_id: str, when: Any) -> None:
+        with self._errors():
+            self._memories.update_one({"_id": memory_id, "$or": visible}, {"$set": {"usedAt": when}})
