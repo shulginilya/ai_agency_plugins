@@ -88,7 +88,7 @@ def _quoted_value(quote: str) -> str:
     word = r"[^\s" + quote + r"]"
     return (r"(?i)[\"'][\w.-]*" + _KEYS + r"[\"'][ \t]*:[ \t]*" + quote
             + r"(?=" + word + r"+" + quote
-            + r"|(?:" + word + r"+[ \t]+)*?(?=[^\s\d" + quote + r"]*\d)(?=[^\sa-z" + quote + r"]*[a-z]))"
+            + r"|(?:" + word + r"+[ \t]+)*?(?=[^\s\d" + quote + r"]*\d)(?=[^\s" + quote + r"]*?[^\W\d_]))"
             + r"(" + word + r"[^\n" + quote + r"]*)" + quote)
 
 

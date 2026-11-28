@@ -106,6 +106,8 @@ SECRETS = {
     "odbc password starting with a slash, first": "Pwd=" + "/Zx81kqPw9;Server=db",
     "odbc password like a home path": "Data Source=db;Pwd=" + "~/Zx81kqPw9",
     "odbc password like a relative path": "Driver=x; Uid=sa; PWD=" + "./Zx81kqPw9",
+    "json password with spaces, Cyrillic letters": '{"password": "' + 'пароль2024 мой"}',
+    "single-quoted json password with spaces, CJK letters": "{'password': '" + "好 密码2024'}",
     # behaviour that already held but that no test pinned
     "single-quoted json password with spaces": "{'password': '" + "correct horse Zx81'}",
     "json password with an apostrophe": '{"password": "' + "ab'Zx81kqPw9\"}",
@@ -244,6 +246,8 @@ HARMLESS = [
     '{"password": "Use at least 8 characters"}',
     '{"reset_password": "Don\'t remember it?"}',
     "{'password': 'Enter your password'}",
+    '{"forgot_password": "Забыли пароль?"}',
+    '{"password": "Минимум 8 символов"}',
     "ApiToken=\nDbUser=\n",
     "ApiToken=\nOAuth2Id=\n",
     "DbPassword=\nDb.Host-Name=",
