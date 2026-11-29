@@ -107,6 +107,10 @@ class MongoStore:
             return list(self._memories.find({"$or": visible})
                         .sort([("pinned", -1), ("confirmedAt", -1)]).limit(limit))
 
+    def everything(self, visible: Clauses) -> List[Dict[str, Any]]:
+        with self._errors():
+            return list(self._memories.find({"$or": visible}).sort([("pinned", -1), ("confirmedAt", -1)]))
+
     def search(self, visible: Clauses, query: str, limit: int) -> List[Dict[str, Any]]:
         # plain words only: quotes and a leading minus are search operators to $text
         words = [word.lstrip("-") for word in query.replace('"', " ").split()]

@@ -190,6 +190,16 @@ class MongoTests(unittest.TestCase):
         self.assertEqual(self.mine.get(doc["_id"])["version"], 2)
         self.assertEqual([e["action"] for e in self.mine.history()], ["update", "remember"])
 
+    def test_an_export_reads_every_visible_memory_and_no_other(self):
+        own = {self.mine.remember(title="Own %d" % n, body="x")["_id"] for n in range(60)}
+        role = self.mine.remember(title="Developer", body="x", agent="developer")["_id"]
+        wide = self.other.remember(title="Crew", body="x")
+        self.other.share(wide["_id"], 1, "crew", approved=True)
+        self.other.remember(title="Elsewhere", body="x")
+        self.assertEqual({d["_id"] for d in self.mine.export()}, own | {wide["_id"]})
+        self.assertEqual({d["_id"] for d in self.mine.export("developer")}, own | {wide["_id"], role})
+        records.result_json(memories=[records.full(d) for d in self.mine.export()])
+
     def test_search_puts_the_better_match_first_whichever_group_it_is_in(self):
         weak = self.other.remember(title="Notes", body="one passing word about the kestrel among many others here")
         self.other.share(weak["_id"], 1, "crew", approved=True)

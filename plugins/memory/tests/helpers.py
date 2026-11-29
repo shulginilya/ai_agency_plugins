@@ -62,6 +62,9 @@ class FakeStore:
         found.sort(key=lambda d: (d["pinned"], d["confirmedAt"]), reverse=True)
         return [dict(d) for d in found[:limit]]
 
+    def everything(self, visible):
+        return self.recent(visible, len(self.docs))
+
     def search(self, visible, query, limit):
         words = query.lower().split()
         found = []

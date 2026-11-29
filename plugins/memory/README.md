@@ -36,6 +36,7 @@ when set, is used instead of the file, and Docker is then left alone.
 | Hook | `SessionStart` | Lists project memories, then crew ones, newest first, in at most 8,000 characters; when both do not fit, each gets half (Claude Code only) |
 | Command | `/memory:setup` | Create, upgrade or repair the database |
 | Command | `/memory:status` | Does it answer, and how many project and crew memories there are |
+| Command | `/memory:export <file>` | Writes the project and crew memories (and a named role's) to a new JSON file that only you can read on Linux and macOS |
 
 A project is its git `origin` remote (HTTPS and SSH forms are the same
 project), or its root directory when it has no remote.
@@ -62,8 +63,9 @@ deletes. A change that cannot be logged still happens, and the result says so.
 - `remember` refuses common shapes of keys, tokens and passwords. It cannot
   recognise every secret.
 - `forget` deletes permanently.
-- There are no backups yet: the volume is the only copy.
-- Confirming, expiry, cleanup, restore and export are later phases.
+- Nothing backs the volume up by itself: `/memory:export` writes a copy, which
+  cannot be imported yet. It holds neither other projects' memories nor the log.
+- Confirming, expiry, cleanup, restore and import are later phases.
 
 ## Tests
 

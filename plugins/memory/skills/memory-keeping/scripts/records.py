@@ -229,6 +229,12 @@ def result_json(**fields: Any) -> str:
     return json.dumps(dict({"notice": NOTICE}, **fields), ensure_ascii=False, indent=2)
 
 
+def export_json(project: str, docs: List[Dict[str, Any]]) -> str:
+    """The export file: every given memory in full, as "get" shows one."""
+    exported = dt.datetime.now(dt.timezone.utc)
+    return result_json(project=project, exportedAt=_plain(exported), memories=[full(doc) for doc in docs]) + "\n"
+
+
 def _shown(text: Any) -> str:
     """Stored text as it may appear in the index: one line that cannot close the index block."""
     return clean_line(str(text)).replace("<", "‹").replace(">", "›")

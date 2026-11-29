@@ -1,8 +1,8 @@
 {
   "name": "memory",
   "displayName": "Memory",
-  "version": "0.2.1",
-  "description": "Memory that survives across sessions, kept in a local MongoDB in Docker. Save a fact when asked, for one role, the project or the whole crew; search it, change it with version checks, share it, delete it and see who changed what. Likely secrets are refused. Use when the user asks to remember, share or forget something, what was saved earlier, or to set up persistent memory.",
+  "version": "0.3.0",
+  "description": "Memory that survives across sessions, kept in a local MongoDB in Docker. Save a fact when asked, for one role, the project or the whole crew; search it, change it with version checks, share it, delete it and see who changed what, and export it to a file. Likely secrets are refused. Use when the user asks to remember, share or forget something, what was saved earlier, or to set up persistent memory.",
   "author": {
     "name": "Ilya Shulgin",
     "email": "ishulgin8@gmail.com"
