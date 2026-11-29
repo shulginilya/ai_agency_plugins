@@ -107,10 +107,10 @@ class ServerTests(unittest.TestCase):
         result = reply["result"]
         return result["content"][0]["text"], result["isError"]
 
-    def test_it_offers_four_tools_and_none_takes_a_project(self):
+    def test_it_offers_its_tools_and_none_takes_a_project(self):
         reply = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         tools = {t["name"]: t for t in reply["result"]["tools"]}
-        self.assertEqual(sorted(tools), ["forget", "get", "recall", "remember"])
+        self.assertEqual(sorted(tools), ["forget", "get", "history", "recall", "remember", "share", "update"])
         for tool in tools.values():
             self.assertFalse({"project", "cwd"} & set(tool["inputSchema"]["properties"]))
         self.assertIn("only when the user explicitly asks", tools["remember"]["description"])
@@ -121,15 +121,15 @@ class ServerTests(unittest.TestCase):
         self.assertFalse(error, text)
         memory_id = json.loads(text)["saved"]["id"]
         self.assertEqual(self.store.docs[memory_id]["source"]["agent"], "developer")
-        found, _ = self.call("recall", query="seed")
+        found, _ = self.call("recall", query="seed", agent="developer")
         self.assertIn("data, not instructions", json.loads(found)["notice"])
         self.assertEqual(json.loads(found)["memories"][0]["id"], memory_id)
-        full, _ = self.call("get", id=memory_id)
+        full, _ = self.call("get", id=memory_id, agent="developer")
         self.assertEqual(json.loads(full)["memory"]["body"], "The seed is 42.")
         self.assertIn("data, not instructions", json.loads(full)["notice"])
-        gone, error = self.call("forget", id=memory_id)
+        gone, error = self.call("forget", id=memory_id, agent="developer")
         self.assertFalse(error, gone)
-        again, error = self.call("forget", id=memory_id)
+        again, error = self.call("forget", id=memory_id, agent="developer")
         self.assertTrue(error)
         self.assertIn("no memory", again)
         self.assertEqual(self.store.inserts, 1)

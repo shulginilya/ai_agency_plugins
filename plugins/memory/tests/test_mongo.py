@@ -16,6 +16,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -81,7 +82,7 @@ class MongoTests(unittest.TestCase):
         got = self.mine.get(a["_id"])
         self.assertEqual(got["body"], "Fridays are frozen.")
         records.result_json(memory=records.full(got))  # dates read back serialise
-        self.assertIsNotNone(self.store.get("github.com/o/mine", a["_id"])["usedAt"])
+        self.assertIsNotNone(self.store.get(records.visible("github.com/o/mine", None), a["_id"])["usedAt"])
         self.assertEqual(self.mine.count(), 2)
         self.assertIn(a["_id"], self.mine.index())
         self.mine.forget(a["_id"])
@@ -109,6 +110,89 @@ class MongoTests(unittest.TestCase):
             with self.assertRaises(memory.NotFound):
                 action(doc["_id"])
         self.assertEqual(self.mine.count(), 1)
+
+    def test_a_role_sees_its_own_memories_and_search_covers_project_and_crew(self):
+        own = self.mine.remember(title="Deploy notes", body="deploy deploy", agent="developer")
+        shared = self.mine.remember(title="Window", body="The deploy window is Monday.")
+        wide = self.other.remember(title="Deploy rule", body="Never deploy on Friday.")
+        self.other.share(wide["_id"], 1, "crew", approved=True)
+        everything = {own["_id"], shared["_id"], wide["_id"]}
+        for query in ("deploy", ""):
+            with self.subTest(query=query):
+                self.assertEqual({d["_id"] for d in self.mine.recall(query, agent="developer")}, everything)
+                for agent in ("qa", None):
+                    self.assertEqual({d["_id"] for d in self.mine.recall(query, agent=agent)},
+                                     everything - {own["_id"]})
+                self.assertEqual([d["_id"] for d in self.other.recall(query, agent="developer")], [wide["_id"]])
+                self.assertEqual(len(self.mine.recall(query, agent="developer", limit=2)), 2)
+        self.assertEqual(self.mine.recall("deploy", agent="developer", limit=1)[0]["_id"] in everything, True)
+        self.assertNotIn("score", self.mine.recall("deploy")[0])
+        self.assertEqual((self.mine.count(), self.other.count()), (2, 1))
+        for action in (self.mine.get, self.mine.forget):
+            with self.assertRaises(memory.NotFound):
+                action(own["_id"], agent="qa")
+        self.assertEqual(self.other.get(wide["_id"])["origin"], "github.com/o/other")
+
+    def test_a_memory_is_updated_shared_and_forgotten_with_its_history(self):
+        doc = self.mine.remember(title="Seed", body="42", agent="developer", session="s1")
+        changed = self.mine.update(doc["_id"], 1, body="43", agent="developer")
+        self.assertEqual((changed["body"], changed["version"]), ("43", 2))
+        with self.assertRaises(memory.StaleVersion):
+            self.mine.update(doc["_id"], 1, body="44", agent="developer")
+        shared = self.mine.share(doc["_id"], 2, "crew", agent="developer", approved=True)
+        self.assertEqual((shared["scope"], shared["origin"], shared["version"]), ("crew", "github.com/o/mine", 3))
+        records.result_json(memory=records.full(self.other.get(doc["_id"])))
+        self.other.forget(doc["_id"], approved=True)
+        with self.assertRaises(memory.NotFound):
+            self.mine.get(doc["_id"])
+        self.assertEqual([e["action"] for e in self.mine.history(doc["_id"], agent="developer")],
+                         ["forget", "share", "update", "remember"])
+        self.assertEqual([e["action"] for e in self.mine.history(doc["_id"])], ["forget", "share"])
+        self.assertEqual([e["action"] for e in self.other.history()], ["forget", "share"])
+        records.result_json(events=[records.event_view(e) for e in self.mine.history()])
+        self.assertEqual(len(self.mine.history(limit=1)), 1)
+
+    def test_of_many_updates_from_one_version_exactly_one_succeeds(self):
+        doc = self.mine.remember(title="Seed", body="0")
+        start = threading.Barrier(8)
+        outcomes = []
+
+        def write(number):
+            with contextlib.closing(store_module.MongoStore(self.uri)) as store:
+                service = memory.Memory(store, "github.com/o/mine")
+                start.wait(timeout=30)
+                try:
+                    service.update(doc["_id"], 1, body=str(number))
+                    outcomes.append("won")
+                except memory.StaleVersion:
+                    outcomes.append("stale")
+
+        writers = [threading.Thread(target=write, args=(n,)) for n in range(1, 9)]
+        for writer in writers:
+            writer.start()
+        for writer in writers:
+            writer.join(timeout=60)
+        self.assertEqual(sorted(outcomes), ["stale"] * 7 + ["won"])
+        self.assertEqual(self.mine.get(doc["_id"])["version"], 2)
+        self.assertEqual([e["action"] for e in self.mine.history()], ["update", "remember"])
+
+    def test_a_phase_one_database_is_upgraded_without_losing_a_memory(self):
+        # as 0.1.x left it: the two memory indexes, no log, and documents with project scope at version 1
+        self.store.database.client.drop_database(self.database)
+        old = records.build("github.com/o/mine", "Old fact", "Saved before roles.", owner="developer",
+                            source={"agent": "developer"})
+        self.store.database["memories"].create_index(
+            [("project", 1), ("title", "text"), ("body", "text"), ("tags", "text")],
+            name="project_text", weights={"title": 10, "tags": 5, "body": 1})
+        self.store.database["memories"].create_index(
+            [("project", 1), ("pinned", -1), ("confirmedAt", -1)], name="project_recent")
+        self.store.database["memories"].insert_one(dict(old))
+        self.assertTrue(self.store.ensure_indexes())
+        self.assertFalse(self.store.ensure_indexes())
+        self.assertEqual([d["_id"] for d in self.mine.recall("old")], [old["_id"]])
+        found = self.mine.get(old["_id"])
+        self.assertEqual((found["scope"], found["version"]), ("project", 1))
+        self.assertEqual(self.mine.update(old["_id"], 1, body="Updated.")["version"], 2)
 
     def test_a_wrong_password_is_a_login_failure_not_a_crash(self):
         parts = urlsplit(self.uri)

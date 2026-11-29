@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -26,6 +27,28 @@ class SkillTests(unittest.TestCase):
         text = flat(SKILL)
         self.assertIn("Call `remember` only on an explicit request from the user", text)
         self.assertIn("Never save on your own initiative", text)
+
+    def test_changing_and_sharing_need_an_explicit_request(self):
+        self.assertIn("Call `update`, `share` and `forget` only on an explicit request from the user", flat(SKILL))
+
+    def test_a_crew_change_is_named_to_the_user_before_it_is_approved(self):
+        self.assertIn("Before any change to a crew memory (sharing one to the crew, updating it or forgetting it), "
+                      "tell the user its title and what will happen, and pass `approved` only after they say yes",
+                      flat(SKILL))
+
+    def test_the_role_is_passed_when_there_is_one(self):
+        self.assertIn("When you have a role, pass it as `agent` on every call", flat(SKILL))
+
+    def test_every_action_has_a_script_form(self):
+        text = SKILL.read_text(encoding="utf-8")
+        for action in ("recall", "get", "remember", "update", "share", "forget", "history"):
+            with self.subTest(action=action):
+                self.assertIn('scripts/memory.py --dir "$PWD" %s' % action, text)
+
+    def test_the_server_reports_the_plugins_version(self):
+        manifest = json.loads((PLUGIN / "plugin.json").read_text(encoding="utf-8"))
+        server = (PLUGIN / "mcp" / "server.py").read_text(encoding="utf-8")
+        self.assertIn('SERVER_VERSION = "%s"' % manifest["version"], server)
 
     def test_a_harness_without_hooks_is_told_to_recall_first(self):
         self.assertIn("this harness has no session-start hooks), call the `recall` tool with no query before",

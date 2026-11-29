@@ -1,9 +1,10 @@
 # memory
 
 Facts that survive across sessions. An agent saves one when you ask, and the
-next session in the same project starts with the list.
+next session in the same project starts with the list. A fact belongs to one
+role, to the project, or to the whole crew.
 
-Phase 1 of persistent memory: one machine, one user, explicit saves.
+Phase 2 of persistent memory: one machine, one user, explicit saves.
 
 ## Setup
 
@@ -20,31 +21,49 @@ Setup installs the pinned MongoDB driver into
 `ai-agency-memory` (`mongo:8.0.38`) on `127.0.0.1` with authentication on, keeps
 the data in the volume `ai-agency-memory-data`, and writes the connection string
 to `~/.config/ai-agency/memory.json`, readable by you only. It is safe to run
-again and never deletes the volume. `AI_AGENCY_MEMORY_URI`, when set, is used
-instead of the file, and Docker is then left alone.
+again and never deletes the volume. Run it again after updating the plugin: it
+adds what the new version needs and keeps every memory. `AI_AGENCY_MEMORY_URI`,
+when set, is used instead of the file, and Docker is then left alone.
 
 ## What it does
 
 | Component | Name | Purpose |
 | --- | --- | --- |
-| Skill | `memory-keeping` | When to save, what never to save, how to treat what is recalled |
-| MCP | `remember`, `recall`, `get`, `forget` | The four actions, on the session's project only |
-| Hook | `SessionStart` | Lists the project's memories, at most 8,000 characters (Claude Code only) |
-| Command | `/memory:setup` | Create or repair the database |
-| Command | `/memory:status` | Does it answer, and how many memories this project has |
+| Skill | `memory-keeping` | When to save, change or share, what never to save, how to treat what is recalled |
+| MCP | `remember`, `recall`, `get`, `forget` | Save, search, read and delete |
+| MCP | `update`, `share` | Change a memory, or widen who sees it, both checked against its version |
+| MCP | `history` | Who saved, changed, shared or forgot memories, without their text |
+| Hook | `SessionStart` | Lists project and crew memories, at most 8,000 characters (Claude Code only) |
+| Command | `/memory:setup` | Create, upgrade or repair the database |
+| Command | `/memory:status` | Does it answer, and how many project and crew memories there are |
 
 A project is its git `origin` remote (HTTPS and SSH forms are the same
 project), or its root directory when it has no remote.
 
+## Scopes
+
+| Scope | Who reaches it | How it gets there |
+| --- | --- | --- |
+| `agent` | One role, in one project | `remember` with a role |
+| `project` | Every agent on the repository | `remember` without a role, or `share` |
+| `crew` | Every agent on every repository | `share`, approved by you |
+
+Sharing only widens. Changing or forgetting a crew memory needs your approval
+too. Two changes from one version never overwrite each other: the second is
+refused. Every change adds one entry to the log, which the plugin never edits or
+deletes. A change that cannot be logged still happens, and the result says so.
+
 ## Limits
 
-- Separating projects keeps memories organised. It is not a security boundary:
-  whoever has the connection string reads everything.
+- Projects, roles and scopes keep memories organised. They are not a security
+  boundary: a role is whatever the caller says it is, the approval is the agent's
+  word, and whoever has the connection string reads and changes everything,
+  the log included.
 - `remember` refuses common shapes of keys, tokens and passwords. It cannot
   recognise every secret.
 - `forget` deletes permanently.
 - There are no backups yet: the volume is the only copy.
-- Sharing between roles, expiry, cleanup and export are later phases.
+- Confirming, expiry, cleanup, restore and export are later phases.
 
 ## Tests
 

@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""The MCP tools and memory.py offer the same actions and the same role option (#161 AC9)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import tempfile
+import unittest
+from unittest import mock
+
+from helpers import PLUGIN, FakeStore
+import memory
+import store as store_module
+import sys
+
+sys.path.insert(0, str(PLUGIN / "mcp"))
+import server  # noqa: E402
+
+ACTIONS = ["forget", "get", "history", "recall", "remember", "share", "update"]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.store = FakeStore()
+        patcher = mock.patch.object(memory, "open_memory",
+                                    side_effect=lambda *a, **k: memory.Memory(self.store, "github.com/o/r"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+
+class ToolTests(Base):
+    def tools(self):
+        reply = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        return {t["name"]: t for t in reply["result"]["tools"]}
+
+    def call(self, name, **arguments):
+        reply = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                               "params": {"name": name, "arguments": arguments}})
+        result = reply["result"]
+        return result["content"][0]["text"], result["isError"]
+
+    def ok(self, name, **arguments):
+        text, error = self.call(name, **arguments)
+        self.assertFalse(error, text)
+        return text
+
+    def test_every_action_is_a_tool_that_takes_a_role_and_no_project(self):
+        tools = self.tools()
+        self.assertEqual(sorted(tools), ACTIONS)
+        for name, tool in tools.items():
+            with self.subTest(tool=name):
+                properties = tool["inputSchema"]["properties"]
+                self.assertIn("agent", properties)
+                self.assertFalse({"project", "cwd"} & set(properties))
+        for name in ("remember", "update", "share", "forget"):
+            self.assertIn("only when the user explicitly asks", tools[name]["description"])
+        for name in ("update", "share", "forget"):
+            self.assertIn("approved", tools[name]["inputSchema"]["properties"])
+        self.assertEqual(tools["update"]["inputSchema"]["required"], ["id", "version"])
+        self.assertEqual(tools["share"]["inputSchema"]["required"], ["id", "version", "scope"])
+        self.assertEqual(tools["history"]["inputSchema"]["required"], [])
+
+    def test_a_memory_is_saved_changed_shared_listed_and_forgotten(self):
+        saved = json.loads(self.ok("remember", title="Seed", body="42", agent="developer"))["saved"]
+        memory_id = saved["id"]
+        self.assertEqual((saved["scope"], saved["version"]), ("agent", 1))
+        self.assertEqual(json.loads(self.ok("recall", agent="qa"))["memories"], [])
+        self.assertEqual(json.loads(self.ok("get", id=memory_id, agent="developer"))["memory"]["owner"], "developer")
+        changed = json.loads(self.ok("update", id=memory_id, version=1, body="43", agent="developer"))["saved"]
+        self.assertEqual(changed["version"], 2)
+        shared = json.loads(self.ok("share", id=memory_id, version=2, scope="crew", agent="developer",
+                                    approved=True, session="s9"))["saved"]
+        self.assertEqual((shared["scope"], shared["project"]), ("crew", "github.com/o/r"))
+        text, error = self.call("forget", id=memory_id)
+        self.assertTrue(error)
+        self.assertIn("approval", text)
+        self.assertIn("forgotten: " + memory_id, self.ok("forget", id=memory_id, approved=True))
+        events = json.loads(self.ok("history", id=memory_id, agent="developer"))["events"]
+        self.assertEqual([e["action"] for e in events], ["forget", "share", "update", "remember"])
+        self.assertEqual(events[1]["session"], "s9")
+        self.assertEqual(len(json.loads(self.ok("history", limit=1))["events"]), 1)
+
+    def test_bad_arguments_are_clear_tool_errors(self):
+        memory_id = json.loads(self.ok("remember", title="a", body="b"))["saved"]["id"]
+        for name, arguments, phrase in (
+                ("update", {"id": memory_id}, "version"), ("update", {"id": memory_id, "version": 1}, "at least one"),
+                ("update", {"id": memory_id, "version": 9, "body": "x"}, "version 1"),
+                ("share", {"id": memory_id, "version": 1}, "scope"), ("get", {"id": memory_id, "agent": "a b"}, "role"),
+                ("history", {"limit": "x"}, "limit"), ("recall", {"agent": 5}, "role")):
+            with self.subTest(name=name, arguments=arguments):
+                text, error = self.call(name, **arguments)
+                self.assertTrue(error, text)
+                self.assertIn(phrase, text)
+
+    def test_an_unwritten_event_is_said_in_every_changing_tool(self):
+        def broken(event):
+            raise store_module.Unavailable("the database does not answer")
+
+        memory_id = json.loads(self.ok("remember", title="a", body="b"))["saved"]["id"]
+        self.store.log = broken
+        for text in (self.ok("remember", title="c", body="d"),
+                     self.ok("update", id=memory_id, version=1, body="x"),
+                     self.ok("share", id=memory_id, version=2, scope="crew", approved=True)):
+            self.assertIn("could not be written to the audit log", json.loads(text)["warning"])
+        self.assertIn("could not be written to the audit log", self.ok("forget", id=memory_id, approved=True))
+
+
+class CommandTests(Base):
+    def run_cli(self, *args, stdin=""):
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as project, contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err), mock.patch.object(sys, "stdin", io.StringIO(stdin)):
+            try:
+                code = memory.main(["--dir", project, *args])
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue(), err.getvalue()
+
+    def ok(self, *args, **kwargs):
+        code, out, err = self.run_cli(*args, **kwargs)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def test_a_memory_is_saved_changed_shared_listed_and_forgotten(self):
+        saved = json.loads(self.ok("remember", "--title", "Seed", "--body", "42", "--tag", "data",
+                                   "--agent", "developer", "--session", "s1"))["saved"]
+        memory_id = saved["id"]
+        self.assertEqual(saved["scope"], "agent")
+        self.assertEqual(json.loads(self.ok("recall", "--agent", "qa"))["memories"], [])
+        self.assertIn(memory_id, self.ok("recall", "seed", "--agent", "developer"))
+        self.assertIn('"body": "42"', self.ok("get", memory_id, "--agent", "developer"))
+        changed = json.loads(self.ok("update", memory_id, "--version", "1", "--body", "-", "--no-tags",
+                                     "--agent", "developer", stdin="43"))["saved"]
+        self.assertEqual((changed["version"], changed["tags"], changed["excerpt"]), (2, [], "43"))
+        changed = json.loads(self.ok("update", memory_id, "--version", "2", "--tag", "new", "--title", "Seed 43",
+                                     "--type", "status", "--agent", "developer"))["saved"]
+        self.assertEqual((changed["tags"], changed["title"], changed["type"]), (["new"], "Seed 43", "status"))
+        shared = json.loads(self.ok("share", memory_id, "--version", "3", "--to", "crew", "--approved",
+                                    "--agent", "developer", "--session", "s2"))["saved"]
+        self.assertEqual(shared["scope"], "crew")
+        code, _, err = self.run_cli("forget", memory_id)
+        self.assertEqual(code, 2)
+        self.assertIn("approval", err)
+        self.assertIn("forgotten: " + memory_id, self.ok("forget", memory_id, "--approved", "--session", "s3"))
+        events = json.loads(self.ok("history", memory_id, "--agent", "developer"))["events"]
+        self.assertEqual([e["session"] for e in events], ["s3", "s2", None, None, "s1"])
+        self.assertEqual(len(json.loads(self.ok("history", "--limit", "1"))["events"]), 1)
+
+    def test_bad_input_exits_with_a_reason(self):
+        memory_id = json.loads(self.ok("remember", "--title", "a", "--body", "b"))["saved"]["id"]
+        for args, code, phrase in (
+                (("update", memory_id, "--body", "x"), 2, "--version"),
+                (("update", memory_id, "--version", "9", "--body", "x"), 2, "version 1"),
+                (("update", memory_id, "--version", "1", "--tag", "a", "--no-tags"), 2, "not allowed"),
+                (("share", memory_id, "--version", "1", "--to", "agent"), 2, "--to"),
+                (("get", memory_id, "--agent", "a b"), 2, "role"),
+                (("forget", "0" * 16), 1, "no memory")):
+            with self.subTest(args=args):
+                done, _, err = self.run_cli(*args)
+                self.assertEqual(done, code, err)
+                self.assertIn(phrase, err)
+
+    def test_an_unwritten_event_is_a_warning_not_a_failure(self):
+        def broken(event):
+            raise store_module.Unavailable("the database does not answer")
+
+        self.store.log = broken
+        code, out, err = self.run_cli("remember", "--title", "a", "--body", "b")
+        self.assertEqual(code, 0, err)
+        self.assertIn("saved", out)
+        self.assertIn("could not be written to the audit log", err)
+
+    def test_nothing_changes_or_removes_an_event(self):
+        scripts = PLUGIN / "skills" / "memory-keeping" / "scripts"
+        text = (scripts / "store.py").read_text(encoding="utf-8")
+        used = {line.split("self._events.", 1)[1].split("(", 1)[0] for line in text.splitlines()
+                if "self._events." in line}
+        self.assertEqual(used, {"insert_one", "find", "create_index"})
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""remember, recall, get and forget the memories of one project.
+"""Save, find, read, change, share and forget memories, and list what changed.
 
     memory.py [--dir DIR] status
     memory.py [--dir DIR] index
-    memory.py [--dir DIR] recall [QUERY] [--limit N]
-    memory.py [--dir DIR] get ID
-    memory.py [--dir DIR] remember --title T --body B|- [--type TYPE] [--tag T]... [--agent A]
+    memory.py [--dir DIR] recall [QUERY] [--limit N] [--agent A]
+    memory.py [--dir DIR] get ID [--agent A]
+    memory.py [--dir DIR] remember --title T --body B|- [--type TYPE] [--tag T]... [--agent A] [--session S]
+    memory.py [--dir DIR] update ID --version N [--title T] [--body B|-] [--type TYPE] [--tag T... | --no-tags]
+    memory.py [--dir DIR] share ID --version N --to project|crew
     memory.py [--dir DIR] forget ID
+    memory.py [--dir DIR] history [ID] [--limit N] [--agent A]
 
-DIR picks the project (default: CLAUDE_PROJECT_DIR, else the current directory).
-Run remember and forget only when the user explicitly asks.
+update, share and forget also take --agent, --session and --approved. DIR picks
+the project (default: CLAUDE_PROJECT_DIR, else the current directory). Run
+remember, update, share and forget only when the user explicitly asks, and give
+--approved only after the user approved a change to a crew memory.
 
 Exit status: 0 done, 1 memory is unavailable or there is no such memory, 2 bad input.
 """
@@ -42,53 +47,161 @@ class NotFound(Exception):
         super().__init__("no memory with that id in this project")
 
 
+class NotApproved(records.RecordError):
+    def __init__(self, what: str) -> None:
+        super().__init__("%s a crew memory needs the user's approval: ask, then say they approved" % what)
+
+
+class StaleVersion(records.RecordError):
+    def __init__(self, version: int) -> None:
+        super().__init__("that memory is at version %d now: read it again before changing it" % version)
+
+
 class Memory:
     def __init__(self, store: Any, project: str, commit: Optional[str] = None):
         self.store = store
         self.project = project
         self.commit = commit
+        self.warning: Optional[str] = None
+
+    def _log(self, action: str, doc: Dict[str, Any], role: Optional[str], session: Optional[str],
+             from_scope: Optional[str] = None) -> None:
+        """Written after the change. A failure does not undo it, and "warning" says what happened."""
+        try:
+            self.store.log(records.event(action, doc, self.project, role, session, from_scope))
+        except store_module.Unavailable as exc:
+            self.warning = "the change was made, but it could not be written to the audit log: %s" % exc
+
+    def _visible(self, agent: Any) -> List[Dict[str, str]]:
+        return records.visible(self.project, records.role(agent))
 
     def remember(self, title: Any = None, body: Any = None, type: Any = None, tags: Any = None,
                  agent: Any = None, session: Any = None) -> Dict[str, Any]:
-        doc = records.build(self.project, title, body, type=type or "fact", tags=tags, owner=agent or "user",
-                            source={"agent": agent, "session": session, "commit": self.commit})
+        role = records.role(agent)
+        # as narrow as possible: a role's memory is its own until it is shared
+        doc = records.build(self.project, title, body, type=type or "fact", tags=tags, owner=role or records.USER,
+                            source={"agent": role, "session": session, "commit": self.commit},
+                            scope="agent" if role else "project")
         self.store.insert(doc)
+        self._log("remember", doc, role, doc["source"]["session"])
         return doc
 
-    def recall(self, query: Any = None, limit: Any = 10) -> List[Dict[str, Any]]:
+    def recall(self, query: Any = None, limit: Any = 10, agent: Any = None) -> List[Dict[str, Any]]:
         if query is not None and not isinstance(query, str):
             raise records.RecordError("the query must be text")
+        limit = self._limit(limit)
+        visible = self._visible(agent)
+        if not query or not query.strip():
+            return self.store.recent(visible, limit)
+        return self.store.search(visible, query, limit)
+
+    @staticmethod
+    def _limit(limit: Any) -> int:
         if not isinstance(limit, int) or isinstance(limit, bool):
             raise records.RecordError("the limit must be a whole number")
-        limit = max(1, min(limit, RECALL_MAX))
-        if not query or not query.strip():
-            return self.store.recent(self.project, limit)
-        return self.store.search(self.project, query, limit)
+        return max(1, min(limit, RECALL_MAX))
 
     def _id(self, memory_id: Any) -> str:
         if not isinstance(memory_id, str) or not ID_RE.match(memory_id):
             raise NotFound()
         return memory_id
 
-    def get(self, memory_id: Any) -> Dict[str, Any]:
-        doc = self.store.get(self.project, self._id(memory_id))
+    def _find(self, visible: List[Dict[str, str]], memory_id: Any) -> Dict[str, Any]:
+        doc = self.store.get(visible, self._id(memory_id))
         if doc is None:
             raise NotFound()
-        self.store.mark_used(self.project, memory_id, dt.datetime.now(dt.timezone.utc))
         return doc
 
-    def forget(self, memory_id: Any) -> None:
-        if not self.store.delete(self.project, self._id(memory_id)):
-            raise NotFound()
+    def get(self, memory_id: Any, agent: Any = None) -> Dict[str, Any]:
+        visible = self._visible(agent)
+        doc = self._find(visible, memory_id)
+        self.store.mark_used(visible, memory_id, dt.datetime.now(dt.timezone.utc))
+        return doc
+
+    @staticmethod
+    def _version(version: Any) -> int:
+        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+            raise records.RecordError("give the version you read, a whole number from 1")
+        return version
+
+    def _lost(self, visible: List[Dict[str, str]], memory_id: str) -> Exception:
+        """Why a change found nothing to change: someone else changed or removed it first."""
+        return StaleVersion(self._find(visible, memory_id)["version"])
+
+    def _change(self, visible: List[Dict[str, str]], memory_id: str, version: int,
+                changes: Dict[str, Any]) -> Dict[str, Any]:
+        # the store changes it only while it is still at this version, so no change overwrites another
+        changed = self.store.change(visible, memory_id, version, changes)
+        if changed is None:
+            raise self._lost(visible, memory_id)
+        return changed
+
+    def history(self, memory_id: Any = None, agent: Any = None, limit: Any = RECALL_MAX) -> List[Dict[str, Any]]:
+        """The audit log, newest first: the whole project's, or one memory's."""
+        limit = self._limit(limit)
+        if memory_id is not None:
+            self._id(memory_id)
+        return self.store.events(records.visible_events(self.project, records.role(agent)), memory_id, limit)
+
+    def update(self, memory_id: Any, version: Any, title: Any = None, body: Any = None, type: Any = None,
+               tags: Any = None, agent: Any = None, approved: Any = False,
+               session: Any = None) -> Dict[str, Any]:
+        role, session = records.role(agent), records.session(session)
+        visible = records.visible(self.project, role)
+        version = self._version(version)
+        changes = records.changes(title=title, body=body, type=type, tags=tags)
+        doc = self._find(visible, memory_id)
+        if doc["scope"] == "crew" and approved is not True:
+            raise NotApproved("changing")
+        if doc["version"] != version:
+            raise StaleVersion(doc["version"])
+        changes["confirmedAt"] = dt.datetime.now(dt.timezone.utc)
+        changed = self._change(visible, memory_id, version, changes)
+        self._log("update", changed, role, session)
+        return changed
+
+    def share(self, memory_id: Any, version: Any, scope: Any, agent: Any = None,
+              approved: Any = False, session: Any = None) -> Dict[str, Any]:
+        """Widen who sees a memory: agent, then project, then crew."""
+        role, session = records.role(agent), records.session(session)
+        visible = records.visible(self.project, role)
+        version = self._version(version)
+        if scope not in records.SCOPES:
+            raise records.RecordError("the scope must be one of %s" % ", ".join(records.SCOPES))
+        doc = self._find(visible, memory_id)
+        if records.SCOPES.index(scope) <= records.SCOPES.index(doc["scope"]):
+            raise records.RecordError("that memory has %s scope: share only widens it" % doc["scope"])
+        if scope == "crew" and approved is not True:
+            raise NotApproved("making")
+        if doc["version"] != version:
+            raise StaleVersion(doc["version"])
+        changes: Dict[str, Any] = {"scope": scope}
+        if scope == "crew":
+            changes.update(project=records.CREW_PROJECT, origin=doc["project"])
+        changed = self._change(visible, memory_id, version, changes)
+        self._log("share", changed, role, session, from_scope=doc["scope"])
+        return changed
+
+    def forget(self, memory_id: Any, agent: Any = None, approved: Any = False, session: Any = None) -> None:
+        role, session = records.role(agent), records.session(session)
+        visible = records.visible(self.project, role)
+        doc = self._find(visible, memory_id)
+        if doc["scope"] == "crew" and approved is not True:
+            raise NotApproved("forgetting")
+        if self.store.delete(visible, memory_id, doc["version"]) is None:
+            raise self._lost(visible, memory_id)
+        self._log("forget", doc, role, session)
 
     def close(self) -> None:
         self.store.close()
 
     def count(self) -> int:
-        return self.store.count(self.project)
+        """The memories a caller without a role sees, which are those the index lists."""
+        return self.store.count(self._visible(None))
 
     def index(self) -> str:
-        return records.index_text(self.project, self.store.recent(self.project, INDEX_FETCH), self.count())
+        docs = self.store.recent(self._visible(None), INDEX_FETCH)
+        return records.index_text(self.project, docs, self.count())
 
 
 def open_memory(directory: Path, env: Mapping[str, str] = os.environ) -> Memory:
@@ -103,6 +216,35 @@ def open_memory(directory: Path, env: Mapping[str, str] = os.environ) -> Memory:
     return Memory(store, memproject.identify(directory), commit=memproject.head_commit(directory))
 
 
+def _run(service: Memory, args: argparse.Namespace) -> None:
+    command = args.command
+    if command == "recall":
+        found = service.recall(args.query, limit=args.limit, agent=args.agent)
+        print(records.result_json(memories=[records.summary(d) for d in found]))
+    elif command == "get":
+        print(records.result_json(memory=records.full(service.get(args.id, args.agent))))
+    elif command == "history":
+        events = service.history(args.id, agent=args.agent, limit=args.limit)
+        print(records.result_json(events=[records.event_view(e) for e in events]))
+    elif command == "forget":
+        service.forget(args.id, agent=args.agent, approved=args.approved, session=args.session)
+        print("forgotten: %s" % args.id)
+    else:
+        if command == "share":
+            doc = service.share(args.id, args.version, args.to, agent=args.agent, approved=args.approved,
+                                session=args.session)
+        else:
+            body = sys.stdin.read() if args.body == "-" else args.body
+            if command == "remember":
+                doc = service.remember(title=args.title, body=body, type=args.type, tags=args.tag,
+                                       agent=args.agent, session=args.session)
+            else:
+                doc = service.update(args.id, args.version, title=args.title, body=body, type=args.type,
+                                     tags=[] if args.no_tags else args.tag, agent=args.agent,
+                                     approved=args.approved, session=args.session)
+        print(records.result_json(saved=records.summary(doc)))
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -115,14 +257,34 @@ def main(argv: Optional[List[str]] = None) -> int:
     recall = commands.add_parser("recall")
     recall.add_argument("query", nargs="?")
     recall.add_argument("--limit", type=int, default=10)
-    for name in ("get", "forget"):
-        commands.add_parser(name).add_argument("id")
+    get = commands.add_parser("get")
+    history = commands.add_parser("history")
+    history.add_argument("id", nargs="?")
+    history.add_argument("--limit", type=int, default=RECALL_MAX)
     remember = commands.add_parser("remember")
-    remember.add_argument("--title", required=True)
-    remember.add_argument("--body", required=True, help="the text, or - to read it from standard input")
-    remember.add_argument("--type", choices=records.TYPES)
+    update = commands.add_parser("update")
+    share = commands.add_parser("share")
+    forget = commands.add_parser("forget")
+    for command in (get, update, share, forget):
+        command.add_argument("id")
+    for command in (remember, update):
+        new = command is remember
+        command.add_argument("--title", required=new)
+        command.add_argument("--body", required=new, help="the text, or - to read it from standard input")
+        command.add_argument("--type", choices=records.TYPES)
     remember.add_argument("--tag", action="append")
-    remember.add_argument("--agent")
+    tags = update.add_mutually_exclusive_group()
+    tags.add_argument("--tag", action="append", help="repeat; replaces every tag")
+    tags.add_argument("--no-tags", action="store_true")
+    for command in (update, share):
+        command.add_argument("--version", type=int, required=True, help="the version you read")
+    share.add_argument("--to", required=True, choices=records.SCOPES[1:])
+    for command in (recall, get, history, remember, update, share, forget):
+        command.add_argument("--agent", help="your role")
+    for command in (remember, update, share, forget):
+        command.add_argument("--session")
+    for command in (update, share, forget):
+        command.add_argument("--approved", action="store_true", help="the user approved this crew change")
     args = parser.parse_args(argv)
     args.dir = args.dir or os.getcwd()
     # checked however it was chosen: the documented --dir "$PWD" is the skill's own directory after a cd into it
@@ -140,18 +302,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                   % (service.project, count, source))
         elif args.command == "index":
             print(service.index())
-        elif args.command == "recall":
-            found = service.recall(args.query, limit=args.limit)
-            print(records.result_json(memories=[records.summary(d) for d in found]))
-        elif args.command == "get":
-            print(records.result_json(memory=records.full(service.get(args.id))))
-        elif args.command == "forget":
-            service.forget(args.id)
-            print("forgotten: %s" % args.id)
         else:
-            body = sys.stdin.read() if args.body == "-" else args.body
-            doc = service.remember(title=args.title, body=body, type=args.type, tags=args.tag, agent=args.agent)
-            print(records.result_json(saved=records.summary(doc)))
+            _run(service, args)
+            if service.warning:
+                print("memory: warning: %s" % service.warning, file=sys.stderr)
     except records.RecordError as exc:
         print("memory: %s" % exc, file=sys.stderr)
         return 2
