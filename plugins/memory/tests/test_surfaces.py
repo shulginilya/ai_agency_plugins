@@ -177,7 +177,8 @@ class CommandTests(Base):
         text = (scripts / "store.py").read_text(encoding="utf-8")
         used = {line.split("self._events.", 1)[1].split("(", 1)[0] for line in text.splitlines()
                 if "self._events." in line}
-        self.assertEqual(used, {"insert_one", "find", "create_index"})
+        # indexes may be made and dropped; no event is ever updated, replaced or deleted
+        self.assertEqual(used, {"insert_one", "find", "create_index", "drop_index", "index_information"})
 
 
 if __name__ == "__main__":

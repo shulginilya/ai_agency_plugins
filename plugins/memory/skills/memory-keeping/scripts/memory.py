@@ -38,7 +38,7 @@ import store as store_module  # noqa: E402
 
 ID_RE = re.compile(r"^[0-9a-f]{16}$")
 SKILL_DIR = Path(__file__).resolve().parent.parent
-INDEX_FETCH = 200
+INDEX_FETCH = 300  # more than the list can hold of the shortest entries
 RECALL_MAX = 50
 
 
@@ -200,7 +200,8 @@ class Memory:
         return self.store.count(self._visible(None))
 
     def index(self) -> str:
-        docs = self.store.recent(self._visible(None), INDEX_FETCH)
+        # project and crew memories are fetched apart, so newer ones of one never hide the other's
+        docs = [doc for clause in self._visible(None) for doc in self.store.recent([clause], INDEX_FETCH)]
         return records.index_text(self.project, docs, self.count())
 
 

@@ -11,6 +11,8 @@ SCRIPTS = PLUGIN / "skills" / "memory-keeping" / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+import store as store_module  # noqa: E402
+
 
 def isolated_env(root: Path, **extra) -> dict:
     """A copy of the environment whose config and data directories are under root."""
@@ -34,9 +36,10 @@ class FakeStore:
         self.log_book.append(dict(event))
 
     def events(self, visible, memory_id, limit):
-        found = [e for e in reversed(self.log_book)
+        found = [e for e in self.log_book
                  if self.matches(e, visible) and (memory_id is None or e["memory"] == memory_id)]
-        found.sort(key=lambda e: (e["at"], e["version"]), reverse=True)
+        for key, direction in reversed(store_module.EVENT_ORDER):
+            found.sort(key=lambda e, k=key: e[k], reverse=direction < 0)
         return [dict(e) for e in found[:limit]]
 
     def close(self):

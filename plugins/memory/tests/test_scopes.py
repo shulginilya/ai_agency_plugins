@@ -181,8 +181,9 @@ class SharingTests(Base):
                        lambda: self.mine.forget(doc["_id"])):
             self.store.docs[doc["_id"]]["version"] = 1
             self.store.get = raced
-            with self.assertRaises(memory.StaleVersion):
+            with self.assertRaises(memory.StaleVersion) as caught:
                 action()
+            self.assertIn("version 2", str(caught.exception))
             self.assertEqual(self.store.docs[doc["_id"]]["scope"], "project")
 
 
@@ -229,8 +230,9 @@ class UpdateTests(Base):
             return found
 
         self.store.get = raced
-        with self.assertRaises(memory.StaleVersion):
+        with self.assertRaises(memory.StaleVersion) as caught:
             self.mine.update(doc["_id"], 1, body="mine")
+        self.assertIn("version 2", str(caught.exception))
         self.assertEqual((self.store.docs[doc["_id"]]["body"], self.store.docs[doc["_id"]]["version"]),
                          ("the other writer", 2))
 

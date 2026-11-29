@@ -234,6 +234,30 @@ def _shown(text: Any) -> str:
     return clean_line(str(text)).replace("<", "‹").replace(">", "›")
 
 
+def _entry(doc: Dict[str, Any]) -> str:
+    tags = "".join(" #" + _shown(tag) for tag in doc["tags"])
+    kind = _shown(doc["type"]) + (", crew" if doc.get("scope") == "crew" else "")
+    return ("- [%s] (%s) %s%s" % (_shown(doc["_id"]), kind, _shown(doc["title"]), tags))[:LINE_MAX]
+
+
+def _fitting(lines: List[str], room: int) -> int:
+    """How many of the lines, from the first, fit in the room with their line breaks."""
+    for count, line in enumerate(lines):
+        room -= len(line) + 1
+        if room < 0:
+            return count
+    return len(lines)
+
+
+def _shared_room(groups: List[List[str]], room: int) -> List[str]:
+    """Each group may fill an equal share, so neither crowds the other out; what one leaves goes to the next."""
+    taken = [_fitting(lines, room // len(groups)) for lines in groups]
+    for i, lines in enumerate(groups):
+        spare = room - sum(len(line) + 1 for group, count in zip(groups, taken) for line in group[:count])
+        taken[i] += _fitting(lines[taken[i]:], spare)
+    return [line for group, count in zip(groups, taken) for line in group[:count]]
+
+
 def index_text(project: str, docs: List[Dict[str, Any]], total: int) -> str:
     """The session-start list: ids and titles only, never more than INDEX_MAX characters."""
     project = _shown(project)[:LINE_MAX]
@@ -245,15 +269,8 @@ def index_text(project: str, docs: List[Dict[str, Any]], total: int) -> str:
             "`get` tool." % (total, project))
     footer = "%d more left out: find them with the memory `recall` tool."
     used = len(head) + len("<memory-index>") + len("</memory-index>") + len(footer % total) + 4
-    lines: List[str] = []
-    for doc in docs:
-        tags = "".join(" #" + _shown(tag) for tag in doc["tags"])
-        kind = _shown(doc["type"]) + (", crew" if doc.get("scope") == "crew" else "")
-        line = ("- [%s] (%s) %s%s" % (_shown(doc["_id"]), kind, _shown(doc["title"]), tags))[:LINE_MAX]
-        if used + len(line) + 1 > INDEX_MAX:
-            break
-        used += len(line) + 1
-        lines.append(line)
+    groups = [[_entry(doc) for doc in docs if (doc.get("scope") == "crew") is crew] for crew in (False, True)]
+    lines = _shared_room(groups, INDEX_MAX - used)
     out = [head, "<memory-index>", *lines, "</memory-index>"]
     if total > len(lines):
         out.append(footer % (total - len(lines)))

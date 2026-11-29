@@ -33,7 +33,7 @@ when set, is used instead of the file, and Docker is then left alone.
 | MCP | `remember`, `recall`, `get`, `forget` | Save, search, read and delete |
 | MCP | `update`, `share` | Change a memory, or widen who sees it, both checked against its version |
 | MCP | `history` | Who saved, changed, shared or forgot memories, without their text |
-| Hook | `SessionStart` | Lists project and crew memories, at most 8,000 characters (Claude Code only) |
+| Hook | `SessionStart` | Lists project memories, then crew ones, newest first, in at most 8,000 characters; when both do not fit, each gets half (Claude Code only) |
 | Command | `/memory:setup` | Create, upgrade or repair the database |
 | Command | `/memory:status` | Does it answer, and how many project and crew memories there are |
 
