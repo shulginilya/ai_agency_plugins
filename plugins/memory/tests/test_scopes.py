@@ -138,9 +138,10 @@ class SharingTests(Base):
     def test_an_old_or_malformed_version_changes_nothing(self):
         doc = self.saved(agent="developer")
         self.mine.share(doc["_id"], 1, "project", agent="developer")
+        self.mine.update(doc["_id"], 2, body="moved on twice")
         message = self.refused(memory.StaleVersion,
                                lambda: self.mine.share(doc["_id"], 1, "crew", approved=True), doc["_id"])
-        self.assertIn("version 2", message)
+        self.assertIn("at version 3 now", message)
         for bad in (None, "2", 2.0, True, 0):
             with self.subTest(bad=bad):
                 self.refused(records.RecordError,
@@ -173,7 +174,7 @@ class SharingTests(Base):
 
         def raced(visible, memory_id):
             found = read(visible, memory_id)
-            self.store.docs[memory_id]["version"] = 2
+            self.store.docs[memory_id]["version"] = 3  # two other writes
             self.store.get = read
             return found
 
@@ -183,7 +184,7 @@ class SharingTests(Base):
             self.store.get = raced
             with self.assertRaises(memory.StaleVersion) as caught:
                 action()
-            self.assertIn("version 2", str(caught.exception))
+            self.assertIn("at version 3 now", str(caught.exception))
             self.assertEqual(self.store.docs[doc["_id"]]["scope"], "project")
 
 
@@ -215,9 +216,10 @@ class UpdateTests(Base):
     def test_an_old_version_changes_nothing_and_names_the_current_one(self):
         doc = self.saved()
         self.mine.update(doc["_id"], 1, body="first")
-        message = self.refused(memory.StaleVersion, doc["_id"], body="second")
-        self.assertIn("version 2", message)
-        self.assertEqual(self.store.docs[doc["_id"]]["body"], "first")
+        self.mine.update(doc["_id"], 2, body="second")
+        message = self.refused(memory.StaleVersion, doc["_id"], body="late")
+        self.assertIn("at version 3 now", message)
+        self.assertEqual(self.store.docs[doc["_id"]]["body"], "second")
 
     def test_of_two_updates_from_one_version_exactly_one_succeeds(self):
         doc = self.saved()
@@ -227,14 +229,15 @@ class UpdateTests(Base):
             found = read(visible, memory_id)
             self.store.get = read
             self.mine.update(memory_id, 1, body="the other writer")
+            self.mine.update(memory_id, 2, body="the other writer again")
             return found
 
         self.store.get = raced
         with self.assertRaises(memory.StaleVersion) as caught:
             self.mine.update(doc["_id"], 1, body="mine")
-        self.assertIn("version 2", str(caught.exception))
+        self.assertIn("at version 3 now", str(caught.exception))
         self.assertEqual((self.store.docs[doc["_id"]]["body"], self.store.docs[doc["_id"]]["version"]),
-                         ("the other writer", 2))
+                         ("the other writer again", 3))
 
     def test_new_text_passes_the_same_limits_and_secret_scan(self):
         doc = self.saved()

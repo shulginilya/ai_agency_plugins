@@ -179,7 +179,7 @@ class MongoTests(unittest.TestCase):
                     service.update(doc["_id"], 1, body=str(number))
                     outcomes.append("won")
                 except memory.StaleVersion as exc:
-                    outcomes.append("stale at 2" if "version 2" in str(exc) else str(exc))
+                    outcomes.append("stale at 2" if "at version 2 now" in str(exc) else str(exc))
 
         writers = [threading.Thread(target=write, args=(n,)) for n in range(1, 9)]
         for writer in writers:
@@ -204,14 +204,14 @@ class MongoTests(unittest.TestCase):
         def raced(visible, memory_id):
             found = read(visible, memory_id)
             self.store.get = read
-            self.store.database["memories"].update_one({"_id": memory_id}, {"$inc": {"version": 1}})
+            self.store.database["memories"].update_one({"_id": memory_id}, {"$inc": {"version": 2}})
             return found
 
         self.store.get = raced
         with self.assertRaises(memory.StaleVersion) as caught:
             self.mine.forget(doc["_id"])
-        self.assertIn("version 2", str(caught.exception))
-        self.assertEqual(self.mine.get(doc["_id"])["version"], 2)
+        self.assertIn("at version 3 now", str(caught.exception))
+        self.assertEqual(self.mine.get(doc["_id"])["version"], 3)
         self.assertEqual([e["action"] for e in self.mine.history()], ["remember"])
 
     def test_events_of_the_same_instant_are_still_newest_first(self):
