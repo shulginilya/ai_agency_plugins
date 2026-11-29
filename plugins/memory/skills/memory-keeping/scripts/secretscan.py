@@ -63,9 +63,12 @@ _LITERAL = r"[rbuf]{0,2}[\"'`]"  # opens a string in code
 # What follows "host:" in a URL with a port, so a later "@" in its path does not end a password. A number is
 # always a port, and so is a placeholder that says so (${PORT}) or only holds a place ({}, %d). Any other
 # placeholder is one only where that "@" opens a path segment (/@scope), since "$ecret/x@host" is a password.
-_HOLE = r"(?:\$?\{\{[^{}]*\}\}|\$\{[^{}\s]*\}|\$\([\w.]*\)|\$\w+|%\w*%|\{\w*\}|<[\w-]*>)"
+# A placeholder says so with "port" as a word of its own: port, API_PORT, serverPort, but not passport or portal.
+_PORT_WORD = r"(?-i:(?<![A-Za-z])(?:[Pp]ort(?![a-z])|PORT(?![A-Za-z]))|(?<=[a-z0-9])Port(?![a-z]))"
+_HOLE = (r"(?:\$?\{\{[^{}]*\}\}|\$\{[^{}\s]*\}|\$\([\w.]*\)|\$\w+|%\w*%|\{\w*\}|<[\w-]*>"
+         r"|#\{[\w.]*\}|%\(\w*\)[sd]|%\{\w*\})")  # Ruby: #{port}, %{port}; Python: %(port)s
 _PORT = (r"(?:\d{1,5}/"
-         r"|(?:(?=[$%{<][^/@]{0,64}port)" + _HOLE + r"|\{\}|%d|(?-i:PORT))/"
+         r"|(?:(?=[$%{<#][^/@]{0,64}?" + _PORT_WORD + r")" + _HOLE + r"|\{\}|%d|(?-i:PORT))/"
          r"|(?:port|%s|" + _HOLE + r")/(?:[^\s@/]{0,256}/){0,16}@)")
 _PATH = r"[ \t]*[\"']?[~.]?/"  # how the shell's PWD starts
 # fields that make a line an ODBC connection string, where Pwd= is a password even if it starts like a path
@@ -107,7 +110,7 @@ _VALUES = (
      r"(?i)(?<![\w$])" + _ODBC_FIELD + r"[ \t]*=[^\n]{0,256}?;[ \t]*pwd[ \t]*=[ \t]*" + _QUOTE + _VALUE),
     ("a password in a connection string",
      r"(?i)(?<![\w$])pwd[ \t]*=[ \t]*" + _QUOTE + r"([^\s;\"'][^\s;]{0,255}?)"
-     r"(?=[\"'*]{0,2};[ \t]*" + _ODBC_FIELD + r"[ \t]*=)"),
+     r"(?=[\"'*]{0,2}[ \t]*;[ \t]*" + _ODBC_FIELD + r"[ \t]*=)"),
     # as a shell, an env file, a Makefile default or Markdown writes it
     ("a password, token or secret assignment",
      r"(?i)" + _KEYS + _CLOSE + r"[ \t]*\??=(?!=)[ \t]*" + _QUOTE + _VALUE),
