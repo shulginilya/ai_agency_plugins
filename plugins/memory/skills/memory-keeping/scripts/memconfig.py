@@ -37,6 +37,16 @@ def venv_dir(env: Mapping[str, str] = os.environ) -> Path:
     return _base(env, "XDG_DATA_HOME", ".local", "share") / "ai-agency" / "memory" / "venv"
 
 
+def paused_path(env: Mapping[str, str] = os.environ) -> Path:
+    """The mark /memory:pause leaves beside the config file."""
+    return config_path(env).with_name("memory.paused")
+
+
+def paused(env: Mapping[str, str] = os.environ) -> bool:
+    """Paused by command. A database given in the environment is not setup's to pause."""
+    return not env.get(ENV_URI) and paused_path(env).exists()
+
+
 def python_in(venv: Path) -> Path:
     return venv / "Scripts" / "python.exe" if os.name == "nt" else venv / "bin" / "python"
 

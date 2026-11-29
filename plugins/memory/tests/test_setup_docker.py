@@ -73,6 +73,24 @@ class DockerSetupTests(unittest.TestCase):
         self.assertNotIn(password, done.stdout + done.stderr)
         return done.stdout
 
+    def test_pause_and_resume_keep_the_memories(self):
+        self.ready("--port", str(free_port()))
+        saved = self.script("memory.py", "remember", "--title", "Kept", "--body", "through a pause")
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        for expected in ("Memory is paused", "already paused"):
+            done = self.script("setup_db.py", "--pause")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn(expected, done.stdout)
+        state = self.docker("inspect", "--format", "{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}", self.name)
+        self.assertEqual(state.stdout.strip(), "false unless-stopped")
+        self.assertIn("memory is paused: run /memory:resume", self.script("memory.py", "status").stderr)
+        for expected in ("1 memory saved", "already running"):
+            done = self.script("setup_db.py", "--resume")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn(expected, done.stdout)
+        status = self.script("memory.py", "status")
+        self.assertIn("memories: 1", status.stdout, status.stderr)
+
     def users(self):
         """'true' when the temporary setup user can still log in, else 'false'."""
         uri = memconfig.load(self.env)["uri"]

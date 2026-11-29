@@ -25,6 +25,10 @@ again and never deletes the volume. Run it again after updating the plugin: it
 adds what the new version needs and keeps every memory. `AI_AGENCY_MEMORY_URI`,
 when set, is used instead of the file, and Docker is then left alone.
 
+`/memory:pause` and `/memory:resume` only touch a container setup created, not
+a database given in `AI_AGENCY_MEMORY_URI`. While paused, sessions say so.
+Setup also ends a pause.
+
 ## What it does
 
 | Component | Name | Purpose |
@@ -35,6 +39,8 @@ when set, is used instead of the file, and Docker is then left alone.
 | MCP | `history` | Who saved, changed, shared or forgot memories, without their text |
 | Hook | `SessionStart` | Lists project memories, then crew ones, newest first, in at most 8,000 characters; when both do not fit, each gets half (Claude Code only) |
 | Command | `/memory:setup` | Create, upgrade or repair the database |
+| Command | `/memory:pause` | Stop the database setup made; every memory is kept, and it stays stopped until resumed |
+| Command | `/memory:resume` | Start it again and wait until it answers |
 | Command | `/memory:status` | Does it answer, and how many project and crew memories there are |
 | Command | `/memory:export <file>` | Writes the project and crew memories (and a named role's) to a new JSON file that only you can read on Linux and macOS |
 
