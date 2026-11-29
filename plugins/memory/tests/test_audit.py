@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import json
 import types
 import unittest
@@ -27,6 +28,18 @@ class _Instant(dt.datetime):
 
 # the datetime module as records sees it, with the clock stopped
 Frozen = types.SimpleNamespace(datetime=_Instant, timezone=dt.timezone)
+
+
+def ticking():
+    """The same, with a clock that moves a millisecond at every reading, however coarse the machine's is."""
+    ticks = itertools.count()
+
+    class Next(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc) + dt.timedelta(milliseconds=next(ticks))
+
+    return types.SimpleNamespace(datetime=Next, timezone=dt.timezone)
 
 
 class Base(unittest.TestCase):
@@ -123,10 +136,12 @@ class LogTests(Base):
 
 class HistoryTests(Base):
     def test_newest_first_for_all_memories_or_one_and_forgotten_ones_stay(self):
-        first = self.saved()
-        second = self.saved()
-        self.mine.update(first["_id"], 1, body="x")
-        self.mine.forget(first["_id"])
+        # two memories' events of one instant have no order between them, so each change gets its own
+        with mock.patch.object(records, "dt", ticking()):
+            first = self.saved()
+            second = self.saved()
+            self.mine.update(first["_id"], 1, body="x")
+            self.mine.forget(first["_id"])
         self.assertEqual(self.listed(), [("forget", first["_id"], 2), ("update", first["_id"], 2),
                                          ("remember", second["_id"], 1), ("remember", first["_id"], 1)])
         self.assertEqual(self.listed(memory_id=second["_id"]), [("remember", second["_id"], 1)])
