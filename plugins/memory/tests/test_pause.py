@@ -20,7 +20,7 @@ sys.path.insert(0, str(PLUGIN / "scripts"))
 import session_index  # noqa: E402
 
 NAME, VOLUME = setup_db.CONTAINER, setup_db.VOLUME
-CHANGING = ("run", "start", "stop", "rm", "exec")
+CHANGING = ("run", "start", "stop", "rm", "exec", "update")
 
 
 class Case(test_setup.SetupCase):
@@ -41,8 +41,12 @@ class Case(test_setup.SetupCase):
         return found
 
     def kept(self):
-        return (dict(self.machine.containers[NAME], running=None), set(self.machine.volumes),
+        return (dict(self.machine.containers[NAME], running=None, restart=None), set(self.machine.volumes),
                 memconfig.config_path(self.env).read_text(encoding="utf-8"))
+
+    def restart(self):
+        """The container's restart policy; setup creates it as unless-stopped."""
+        return self.machine.containers[NAME].get("restart", "unless-stopped")
 
     @property
     def marker(self):
@@ -59,8 +63,8 @@ class PauseTests(Case):
         before = self.kept()
         self.assertTrue(self.tool().pause())
         self.assertFalse(self.machine.containers[NAME]["running"])
-        self.assertEqual(self.verbs(), ["version", "container", "stop"])
-        self.assertEqual(self.kept(), before)
+        self.assertEqual(self.verbs(), ["version", "container", "update", "stop"])
+        self.assertEqual((self.kept(), self.restart()), (before, "no"))
         self.assertTrue(self.marker.exists())
         self.said("Memory is paused", "/memory:resume")
 
@@ -76,7 +80,8 @@ class PauseTests(Case):
         self.ready()
         self.machine.containers[NAME]["running"] = False
         self.assertTrue(self.tool().pause())
-        self.assertEqual(self.verbs(), ["version", "container"])
+        self.assertEqual(self.verbs(), ["version", "container", "update"])
+        self.assertEqual(self.restart(), "no")  # Docker must not bring it back by itself
         self.assertTrue(self.marker.exists())
 
     def test_a_stop_that_fails_does_not_say_paused(self):
@@ -86,6 +91,17 @@ class PauseTests(Case):
         with self.assertRaises(setup_db.SetupError) as caught:
             self.tool().pause()
         self.assertIn("daemon busy", str(caught.exception))
+        self.assertEqual(self.restart(), "unless-stopped")
+        self.assertFalse(self.marker.exists())
+
+    def test_a_restart_policy_that_cannot_be_changed_stops_nothing(self):
+        self.ready()
+        run = self.machine.run
+        self.machine.run = lambda cmd, **k: (1, "no permission") if cmd[1] == "update" else run(cmd, **k)
+        with self.assertRaises(setup_db.SetupError) as caught:
+            self.tool().pause()
+        self.assertIn("no permission", str(caught.exception))
+        self.assertTrue(self.machine.containers[NAME]["running"])
         self.assertFalse(self.marker.exists())
 
 
@@ -100,6 +116,7 @@ class ResumeTests(Case):
         self.assertTrue(self.tool().resume())
         self.assertTrue(self.machine.containers[NAME]["running"])
         self.assertIn("start", self.verbs())
+        self.assertEqual(self.restart(), "unless-stopped")
         self.assertFalse(self.marker.exists())
         self.said("Memory is ready", "7 memories")
 
@@ -114,6 +131,7 @@ class ResumeTests(Case):
         self.machine.containers[NAME]["running"] = True
         self.assertTrue(self.tool().resume())
         self.assertNotIn("start", self.verbs())
+        self.assertEqual(self.restart(), "unless-stopped")
         self.assertFalse(self.marker.exists())
 
     def failing(self, phrase):
@@ -142,6 +160,7 @@ class ResumeTests(Case):
         self.paused()
         self.setup()
         self.assertTrue(self.machine.containers[NAME]["running"])
+        self.assertEqual(self.restart(), "unless-stopped")
         self.assertFalse(self.marker.exists())
 
 

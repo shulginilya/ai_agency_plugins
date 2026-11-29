@@ -163,9 +163,12 @@ class Setup:
         if not running and mark.exists():
             self.log("Memory is already paused. Nothing changed.")
             return False
+        # "unless-stopped" stays down only after a manual stop, which an already stopped container cannot get
+        self._restart_policy("no")
         if running:
             code, out = self._docker("stop", self.container, timeout=120)
             if code != 0:
+                self._restart_policy("unless-stopped")
                 raise SetupError("could not stop the container: %s" % _last(out))
         mark.write_text("paused\n", encoding="utf-8")
         self.log("Memory is paused%s. Every memory is kept; /memory:resume starts it again."
@@ -197,7 +200,13 @@ class Setup:
     def _unmark(self) -> None:
         mark = memconfig.paused_path(self.env)
         if mark.exists():
+            self._restart_policy("unless-stopped")
             mark.unlink()
+
+    def _restart_policy(self, policy: str) -> None:
+        code, out = self._docker("update", "--restart", policy, self.container)
+        if code != 0:
+            raise SetupError("could not change the container's restart policy: %s" % _last(out))
 
     def _config(self) -> dict:
         try:
