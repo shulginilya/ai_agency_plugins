@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Save, find, read, change, share and forget memories, and list what changed.
+"""Save, find, read, change, share, forget and export memories, and list what changed.
 
     memory.py [--dir DIR] status
     memory.py [--dir DIR] index
@@ -10,6 +10,7 @@
     memory.py [--dir DIR] share ID --version N --to project|crew
     memory.py [--dir DIR] forget ID
     memory.py [--dir DIR] history [ID] [--limit N] [--agent A]
+    memory.py [--dir DIR] export FILE [--agent A]
 
 update, share and forget also take --agent, --session and --approved. DIR picks
 the project (default: CLAUDE_PROJECT_DIR, else the current directory). Run
@@ -32,6 +33,7 @@ from typing import Any, Dict, List, Mapping, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import memconfig  # noqa: E402
+import memexport  # noqa: E402
 import memproject  # noqa: E402
 import records  # noqa: E402
 import store as store_module  # noqa: E402
@@ -143,6 +145,10 @@ class Memory:
             self._id(memory_id)
         return self.store.events(records.visible_events(self.project, records.role(agent)), memory_id, limit)
 
+    def export(self, agent: Any = None) -> List[Dict[str, Any]]:
+        """Every memory this caller can see, however many."""
+        return self.store.everything(self._visible(agent))
+
     def update(self, memory_id: Any, version: Any, title: Any = None, body: Any = None, type: Any = None,
                tags: Any = None, agent: Any = None, approved: Any = False,
                session: Any = None) -> Dict[str, Any]:
@@ -224,6 +230,12 @@ def _run(service: Memory, args: argparse.Namespace) -> None:
         print(records.result_json(memories=[records.summary(d) for d in found]))
     elif command == "get":
         print(records.result_json(memory=records.full(service.get(args.id, args.agent))))
+    elif command == "export":
+        target = Path(os.path.expanduser(args.file)).absolute()
+        memexport.refuse_existing(target)
+        docs = service.export(args.agent)
+        memexport.write_new(target, records.export_json(service.project, docs))
+        print("exported %d %s to %s" % (len(docs), "memory" if len(docs) == 1 else "memories", target))
     elif command == "history":
         events = service.history(args.id, agent=args.agent, limit=args.limit)
         print(records.result_json(events=[records.event_view(e) for e in events]))
@@ -262,6 +274,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     history = commands.add_parser("history")
     history.add_argument("id", nargs="?")
     history.add_argument("--limit", type=int, default=RECALL_MAX)
+    export = commands.add_parser("export")
+    export.add_argument("file", help="a new file; an existing one is never overwritten")
     remember = commands.add_parser("remember")
     update = commands.add_parser("update")
     share = commands.add_parser("share")
@@ -280,7 +294,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     for command in (update, share):
         command.add_argument("--version", type=int, required=True, help="the version you read")
     share.add_argument("--to", required=True, choices=records.SCOPES[1:])
-    for command in (recall, get, history, remember, update, share, forget):
+    for command in (recall, get, history, export, remember, update, share, forget):
         command.add_argument("--agent", help="your role")
     for command in (remember, update, share, forget):
         command.add_argument("--session")
