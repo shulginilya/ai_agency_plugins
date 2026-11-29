@@ -3,8 +3,12 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import itertools
 import json
+import types
 import unittest
+from unittest import mock
 
 from helpers import FakeStore
 import memory
@@ -14,6 +18,28 @@ import store as store_module
 MINE = "github.com/o/mine"
 OTHER = "github.com/o/other"
 FIELDS = {"_id", "action", "memory", "project", "scope", "owner", "actor", "session", "version", "at"}
+
+
+class _Instant(dt.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+
+
+# the datetime module as records sees it, with the clock stopped
+Frozen = types.SimpleNamespace(datetime=_Instant, timezone=dt.timezone)
+
+
+def ticking():
+    """The same, with a clock that moves a millisecond at every reading, however coarse the machine's is."""
+    ticks = itertools.count()
+
+    class Next(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc) + dt.timedelta(milliseconds=next(ticks))
+
+    return types.SimpleNamespace(datetime=Next, timezone=dt.timezone)
 
 
 class Base(unittest.TestCase):
@@ -110,16 +136,32 @@ class LogTests(Base):
 
 class HistoryTests(Base):
     def test_newest_first_for_all_memories_or_one_and_forgotten_ones_stay(self):
-        first = self.saved()
-        second = self.saved()
-        self.mine.update(first["_id"], 1, body="x")
-        self.mine.forget(first["_id"])
+        # two memories' events of one instant have no order between them, so each change gets its own
+        with mock.patch.object(records, "dt", ticking()):
+            first = self.saved()
+            second = self.saved()
+            self.mine.update(first["_id"], 1, body="x")
+            self.mine.forget(first["_id"])
         self.assertEqual(self.listed(), [("forget", first["_id"], 2), ("update", first["_id"], 2),
                                          ("remember", second["_id"], 1), ("remember", first["_id"], 1)])
         self.assertEqual(self.listed(memory_id=second["_id"]), [("remember", second["_id"], 1)])
         self.assertEqual(self.listed(memory_id="0" * 16), [])
         with self.assertRaises(memory.NotFound):
             self.mine.history(memory_id={"$ne": ""})
+
+    def test_events_of_the_same_instant_are_still_newest_first(self):
+        with mock.patch.object(records, "dt", Frozen):
+            doc = self.saved()
+            self.mine.update(doc["_id"], 1, body="x")
+            self.mine.share(doc["_id"], 2, "crew", approved=True)
+            self.mine.forget(doc["_id"], approved=True)
+        newest_first = ["forget", "share", "update", "remember"]
+        self.assertEqual(len({event["at"] for event in self.store.log_book}), 1)
+        self.assertEqual([e["action"] for e in self.mine.history()], newest_first)
+        self.assertEqual([e["action"] for e in self.mine.history(doc["_id"])], newest_first)
+        self.assertEqual([e["action"] for e in self.mine.history(limit=2)], newest_first[:2])
+        self.store.log_book.reverse()  # the order they were stored in is not what sorts them
+        self.assertEqual([e["action"] for e in self.mine.history()], newest_first)
 
     def test_at_most_fifty_at_a_time(self):
         for _ in range(60):

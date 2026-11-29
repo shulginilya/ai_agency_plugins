@@ -86,7 +86,7 @@ class ToolTests(Base):
         memory_id = json.loads(self.ok("remember", title="a", body="b"))["saved"]["id"]
         for name, arguments, phrase in (
                 ("update", {"id": memory_id}, "version"), ("update", {"id": memory_id, "version": 1}, "at least one"),
-                ("update", {"id": memory_id, "version": 9, "body": "x"}, "version 1"),
+                ("update", {"id": memory_id, "version": 9, "body": "x"}, "at version 1 now"),
                 ("share", {"id": memory_id, "version": 1}, "scope"), ("get", {"id": memory_id, "agent": "a b"}, "role"),
                 ("history", {"limit": "x"}, "limit"), ("recall", {"agent": 5}, "role")):
             with self.subTest(name=name, arguments=arguments):
@@ -152,7 +152,7 @@ class CommandTests(Base):
         memory_id = json.loads(self.ok("remember", "--title", "a", "--body", "b"))["saved"]["id"]
         for args, code, phrase in (
                 (("update", memory_id, "--body", "x"), 2, "--version"),
-                (("update", memory_id, "--version", "9", "--body", "x"), 2, "version 1"),
+                (("update", memory_id, "--version", "9", "--body", "x"), 2, "at version 1 now"),
                 (("update", memory_id, "--version", "1", "--tag", "a", "--no-tags"), 2, "not allowed"),
                 (("share", memory_id, "--version", "1", "--to", "agent"), 2, "--to"),
                 (("get", memory_id, "--agent", "a b"), 2, "role"),
@@ -177,7 +177,8 @@ class CommandTests(Base):
         text = (scripts / "store.py").read_text(encoding="utf-8")
         used = {line.split("self._events.", 1)[1].split("(", 1)[0] for line in text.splitlines()
                 if "self._events." in line}
-        self.assertEqual(used, {"insert_one", "find", "create_index"})
+        # indexes may be made and dropped; no event is ever updated, replaced or deleted
+        self.assertEqual(used, {"insert_one", "find", "create_index", "drop_index", "index_information"})
 
 
 if __name__ == "__main__":

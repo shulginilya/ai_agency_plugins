@@ -13,6 +13,17 @@ DATABASE = "agent_memory"
 COLLECTION = "memories"
 EVENTS = "memory_events"  # the audit log: added to and read, never changed or deleted here
 AUTH_CODES = (13, 18)  # Unauthorized, AuthenticationFailed
+# The log, newest first. Times stop at the millisecond, so a memory's version breaks a tie; a forget keeps the
+# version of the change before it, and "forget" sorts ahead of every other action.
+EVENT_ORDER = [("at", -1), ("version", -1), ("action", 1)]
+# each ends in EVENT_ORDER, so history merges already ordered branches instead of sorting the log
+EVENT_INDEXES = {
+    "events_by_project": [("project", 1), ("scope", 1)] + EVENT_ORDER,
+    "events_by_role": [("project", 1), ("scope", 1), ("owner", 1)] + EVENT_ORDER,
+    "events_by_scope": [("scope", 1)] + EVENT_ORDER,
+    "events_by_memory": [("memory", 1)] + EVENT_ORDER,
+}
+OLD_EVENT_INDEXES = ("project_events", "scope_events", "memory_events")  # 0.2.0's, which ended in the time
 
 
 class Unavailable(Exception):
@@ -76,9 +87,10 @@ class MongoStore:
                 [("project", 1), ("title", "text"), ("body", "text"), ("tags", "text")],
                 name="project_text", weights={"title": 10, "tags": 5, "body": 1})
             self._memories.create_index([("project", 1), ("pinned", -1), ("confirmedAt", -1)], name="project_recent")
-            self._events.create_index([("project", 1), ("at", -1)], name="project_events")
-            self._events.create_index([("scope", 1), ("at", -1)], name="scope_events")
-            self._events.create_index([("memory", 1), ("at", -1)], name="memory_events")
+            for name, keys in EVENT_INDEXES.items():
+                self._events.create_index(keys, name=name)
+            for name in set(self._events.index_information()) & set(OLD_EVENT_INDEXES):
+                self._events.drop_index(name)
             return present() != before
 
     def insert(self, doc: Dict[str, Any]) -> None:
@@ -133,12 +145,15 @@ class MongoStore:
         with self._errors():
             self._events.insert_one(dict(event))
 
-    def events(self, visible: Clauses, memory_id: Optional[str], limit: int) -> List[Dict[str, Any]]:
+    def _event_cursor(self, visible: Clauses, memory_id: Optional[str], limit: int) -> Any:
         query: Dict[str, Any] = {"$or": visible}
         if memory_id is not None:
             query["memory"] = memory_id
+        return self._events.find(query).sort(EVENT_ORDER).limit(limit)
+
+    def events(self, visible: Clauses, memory_id: Optional[str], limit: int) -> List[Dict[str, Any]]:
         with self._errors():
-            return list(self._events.find(query).sort([("at", -1), ("version", -1)]).limit(limit))
+            return list(self._event_cursor(visible, memory_id, limit))
 
     def mark_used(self, visible: Clauses, memory_id: str, when: Any) -> None:
         with self._errors():

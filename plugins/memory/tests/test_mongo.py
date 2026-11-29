@@ -20,9 +20,11 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 from urllib.parse import urlsplit, urlunsplit
 
-from helpers import PLUGIN, isolated_env
+from helpers import PLUGIN, FakeStore, isolated_env
+from test_audit import Frozen
 import memory
 import records
 import store as store_module
@@ -48,6 +50,16 @@ class PreconditionTests(unittest.TestCase):
     def test_the_database_tests_are_not_silently_skipped_where_required(self):
         if REQUIRED:
             self.assertIsNone(REASON)
+
+
+def _stages(plan):
+    """Every stage name in an explained plan."""
+    if isinstance(plan, dict):
+        own = [plan["stage"]] if isinstance(plan.get("stage"), str) else []
+        return own + [name for value in plan.values() for name in _stages(value)]
+    if isinstance(plan, list):
+        return [name for item in plan for name in _stages(item)]
+    return []
 
 
 @unittest.skipIf(REASON is not None, "database tests skipped: %s" % REASON)
@@ -134,6 +146,7 @@ class MongoTests(unittest.TestCase):
         self.assertEqual(self.other.get(wide["_id"])["origin"], "github.com/o/other")
 
     def test_a_memory_is_updated_shared_and_forgotten_with_its_history(self):
+        unrelated = self.mine.remember(title="Unrelated", body="stays out of the other one's history")
         doc = self.mine.remember(title="Seed", body="42", agent="developer", session="s1")
         changed = self.mine.update(doc["_id"], 1, body="43", agent="developer")
         self.assertEqual((changed["body"], changed["version"]), ("43", 2))
@@ -150,6 +163,7 @@ class MongoTests(unittest.TestCase):
         self.assertEqual([e["action"] for e in self.mine.history(doc["_id"])], ["forget", "share"])
         self.assertEqual([e["action"] for e in self.other.history()], ["forget", "share"])
         records.result_json(events=[records.event_view(e) for e in self.mine.history()])
+        self.assertEqual([e["memory"] for e in self.mine.history(unrelated["_id"])], [unrelated["_id"]])
         self.assertEqual(len(self.mine.history(limit=1)), 1)
 
     def test_of_many_updates_from_one_version_exactly_one_succeeds(self):
@@ -164,17 +178,91 @@ class MongoTests(unittest.TestCase):
                 try:
                     service.update(doc["_id"], 1, body=str(number))
                     outcomes.append("won")
-                except memory.StaleVersion:
-                    outcomes.append("stale")
+                except memory.StaleVersion as exc:
+                    outcomes.append("stale at 2" if "at version 2 now" in str(exc) else str(exc))
 
         writers = [threading.Thread(target=write, args=(n,)) for n in range(1, 9)]
         for writer in writers:
             writer.start()
         for writer in writers:
             writer.join(timeout=60)
-        self.assertEqual(sorted(outcomes), ["stale"] * 7 + ["won"])
+        self.assertEqual(sorted(outcomes), ["stale at 2"] * 7 + ["won"])
         self.assertEqual(self.mine.get(doc["_id"])["version"], 2)
         self.assertEqual([e["action"] for e in self.mine.history()], ["update", "remember"])
+
+    def test_search_puts_the_better_match_first_whichever_group_it_is_in(self):
+        weak = self.other.remember(title="Notes", body="one passing word about the kestrel among many others here")
+        self.other.share(weak["_id"], 1, "crew", approved=True)
+        strong = self.mine.remember(title="Kestrel", body="kestrel kestrel", tags=["kestrel"])
+        self.assertEqual([d["_id"] for d in self.mine.recall("kestrel")], [strong["_id"], weak["_id"]])
+        self.assertEqual([d["_id"] for d in self.mine.recall("kestrel", limit=1)], [strong["_id"]])
+
+    def test_forget_leaves_a_memory_that_moved_on_since_it_was_read(self):
+        doc = self.mine.remember(title="Seed", body="1")
+        read = self.store.get
+
+        def raced(visible, memory_id):
+            found = read(visible, memory_id)
+            self.store.get = read
+            self.store.database["memories"].update_one({"_id": memory_id}, {"$inc": {"version": 2}})
+            return found
+
+        self.store.get = raced
+        with self.assertRaises(memory.StaleVersion) as caught:
+            self.mine.forget(doc["_id"])
+        self.assertIn("at version 3 now", str(caught.exception))
+        self.assertEqual(self.mine.get(doc["_id"])["version"], 3)
+        self.assertEqual([e["action"] for e in self.mine.history()], ["remember"])
+
+    def test_events_of_the_same_instant_are_still_newest_first(self):
+        with mock.patch.object(records, "dt", Frozen):
+            doc = self.mine.remember(title="Seed", body="1")
+            self.mine.update(doc["_id"], 1, body="2")
+            self.mine.share(doc["_id"], 2, "crew", approved=True)
+            self.mine.forget(doc["_id"], approved=True)
+        newest_first = ["forget", "share", "update", "remember"]
+        self.assertEqual([e["action"] for e in self.mine.history()], newest_first)
+        self.assertEqual([e["action"] for e in self.mine.history(doc["_id"])], newest_first)
+        self.assertEqual([e["action"] for e in self.mine.history(limit=2)], newest_first[:2])
+
+    def test_history_reads_its_indexes_in_order_without_sorting_the_log(self):
+        start = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        events = []
+        for n in range(6000):
+            scope = ("project", "agent", "crew")[n % 3]
+            events.append({"_id": "%016x" % n, "action": "update", "memory": "m%d" % (n % 50), "scope": scope,
+                           "project": "github.com/o/%s" % ("mine" if n % 2 else "other"),
+                           "owner": ("developer", "qa")[n % 5 % 2], "actor": "user", "session": None,
+                           "version": n % 7 + 1, "at": start + dt.timedelta(milliseconds=n // 4)})
+        self.store.database["memory_events"].insert_many(events)
+        for role in (None, "developer"):
+            with self.subTest(role=role):
+                visible = records.visible_events("github.com/o/mine", role)
+                plan = self.store._event_cursor(visible, None, 50).explain()["queryPlanner"]["winningPlan"]
+                stages = _stages(plan)
+                self.assertIn("IXSCAN", stages)
+                self.assertNotIn("SORT", stages, stages)
+                seen = [e for e in events if FakeStore.matches(e, visible)]
+                for key, direction in reversed(store_module.EVENT_ORDER):
+                    seen.sort(key=lambda e, k=key: e[k], reverse=direction < 0)
+                found = self.store.events(visible, None, 50)
+                keys = [key for key, _ in store_module.EVENT_ORDER]
+                self.assertEqual([[e[k] for k in keys] for e in found], [[e[k] for k in keys] for e in seen[:50]])
+
+    def test_a_0_2_0_database_gets_the_new_log_indexes_and_loses_the_old(self):
+        log = self.store.database["memory_events"]
+        self.store.database.client.drop_database(self.database)
+        self.store.ensure_indexes()
+        for name in list(log.index_information()):
+            if name != "_id_":
+                log.drop_index(name)
+        log.create_index([("project", 1), ("at", -1)], name="project_events")
+        log.create_index([("scope", 1), ("at", -1)], name="scope_events")
+        log.create_index([("memory", 1), ("at", -1)], name="memory_events")
+        self.assertTrue(self.store.ensure_indexes())
+        self.assertEqual(set(log.index_information()),
+                         {"_id_", "events_by_project", "events_by_role", "events_by_scope", "events_by_memory"})
+        self.assertFalse(self.store.ensure_indexes())
 
     def test_a_phase_one_database_is_upgraded_without_losing_a_memory(self):
         # as 0.1.x left it: the two memory indexes, no log, and documents with project scope at version 1
