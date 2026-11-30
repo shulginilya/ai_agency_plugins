@@ -179,11 +179,79 @@ class FileTests(Base):
         self.assertEqual(self.target.read_text(encoding="utf-8"), "someone else's")
         self.assertEqual(self.left(), ["memories.json"])
 
+    def test_a_path_that_names_a_folder_is_refused_before_anything_is_read(self):
+        start = os.getcwd()
+        os.chdir(self.dir)  # a relative name that slipped through would land here
+        self.addCleanup(os.chdir, start)
+        home = {"HOME": str(self.dir), "USERPROFILE": str(self.dir)}
+        with mock.patch.dict(os.environ, home), mock.patch.object(
+                FakeStore, "everything", side_effect=AssertionError("read")):
+            for name in ("backups/", "backups" + os.sep, "no/backups/", "backups/.", "..", "~/", ""):
+                with self.subTest(name=name):
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        code = memory.main(["--dir", str(self.dir), "export", name])
+                    self.assertEqual((code, out.getvalue()), (2, ""), err.getvalue())
+                    self.assertIn("names a folder, not a file: nothing was written", err.getvalue())
+        self.assertEqual(self.left(), [])
+
     def test_a_home_relative_path_is_expanded(self):
         with mock.patch.dict(os.environ, {"HOME": str(self.dir), "USERPROFILE": str(self.dir)}):
             code, out, err = self.export(path="~/home.json")
         self.assertEqual(code, 0, err)
         self.assertEqual(self.left(), ["home.json"])
+
+
+class WarningTests(Base):
+    """A file system may ignore the owner-only mode: the command says who else can read the file (#173)."""
+
+    def setUp(self):
+        super().setUp()
+        self.mine.remember(title="t", body="b")
+
+    def written_as(self, mode):
+        """Export onto a file system that leaves the file with this mode."""
+        real = memexport._publish
+
+        def published(temp, path, data):
+            real(temp, path, data)
+            os.chmod(str(path), mode)
+
+        if self.target.exists():
+            self.target.unlink()
+        with mock.patch.object(memexport, "_publish", published):
+            code, out, err = self.export()
+        self.assertEqual(code, 0, err)
+        self.assertIn("exported 1 memory to %s" % self.target, out)
+        return err
+
+    @unittest.skipIf(os.name == "nt", "Windows has no such modes")
+    def test_a_file_others_can_read_is_written_with_a_warning(self):
+        for mode in (0o644, 0o640, 0o604, 0o620, 0o777):
+            with self.subTest(mode=oct(mode)):
+                self.assertIn("memory: warning: others may be able to read or change %s" % self.target,
+                              self.written_as(mode))
+                self.assertTrue(self.target.is_file())
+
+    @unittest.skipIf(os.name == "nt", "Windows has no such modes")
+    def test_an_owner_only_file_gets_no_warning(self):
+        for mode in (0o600, 0o400):
+            with self.subTest(mode=oct(mode)):
+                self.assertEqual(self.written_as(mode), "")
+
+    def test_on_windows_the_folder_decides_and_the_command_says_so(self):
+        with mock.patch.object(memexport, "WINDOWS", True, create=True):
+            code, _, err = self.export()
+        self.assertEqual(code, 0, err)
+        self.assertIn("memory: warning: Windows takes who can read %s from its folder" % self.target, err)
+
+    def test_permissions_that_cannot_be_checked_are_reported_and_the_file_is_kept(self):
+        with mock.patch.object(memexport, "WINDOWS", False, create=True), mock.patch.object(
+                memexport, "_mode", side_effect=OSError(5, "Input/output error"), create=True):
+            code, out, err = self.export()
+        self.assertEqual(code, 0, err)
+        self.assertIn("exported 1 memory", out)
+        self.assertIn("memory: warning: cannot check who can read %s: Input/output error" % self.target, err)
 
 
 if __name__ == "__main__":

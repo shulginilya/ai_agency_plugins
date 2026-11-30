@@ -290,10 +290,11 @@ def _run(service: Memory, args: argparse.Namespace) -> None:
     elif command == "get":
         print(records.result_json(memory=records.full(service.get(args.id, args.agent))))
     elif command == "export":
+        memexport.refuse_folder(args.file)  # before Path drops a trailing separator
         target = Path(os.path.expanduser(args.file)).absolute()
         memexport.refuse_existing(target)
         docs = service.export(args.agent)
-        memexport.write_new(target, records.export_json(service.project, docs))
+        service.warning = memexport.write_new(target, records.export_json(service.project, docs))
         print("exported %d %s to %s" % (len(docs), "memory" if len(docs) == 1 else "memories", target))
     elif command == "import":
         if args.approved_crew and args.approved is None:

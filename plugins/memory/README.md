@@ -62,7 +62,7 @@ These steps do not apply to a database set in `AI_AGENCY_MEMORY_URI`.
 | Command | `/memory:pause` | Stop the database setup made; every memory is kept, and it stays stopped until resumed |
 | Command | `/memory:resume` | Start it again and wait until it answers |
 | Command | `/memory:status` | Does it answer, and how many project and crew memories there are |
-| Command | `/memory:export <file>` | Writes the project and crew memories (and a named role's) to a new JSON file that only you can read on Linux and macOS |
+| Command | `/memory:export <file>` | Writes the project and crew memories (and a named role's) to a new JSON file for you alone, and warns when others may be able to read it |
 | Command | `/memory:import <file>` | Lists what an exported file would add and skip, and writes only after you approve |
 
 A project is its git `origin` remote (HTTPS and SSH forms are the same
@@ -102,6 +102,10 @@ and the write is refused if the file changed since it was listed.
 - `remember` refuses common shapes of keys, tokens and passwords. It cannot
   recognise every secret.
 - `forget` deletes permanently.
+- An export is readable by you only where the file system keeps Unix
+  permissions, as on Linux and macOS disks. Some do not, such as `/mnt/c` in
+  WSL, and on Windows the folder decides who can read it. The command warns
+  then.
 - Nothing backs the volume up by itself: `/memory:export` writes a copy that
   `/memory:import` can load. It holds neither other projects' memories nor the
   log. Memory files in other formats cannot be imported.

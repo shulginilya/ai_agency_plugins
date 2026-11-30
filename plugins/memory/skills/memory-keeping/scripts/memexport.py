@@ -1,12 +1,16 @@
-"""Write a new file that only its owner can read: never over an existing one, and never half of it."""
+"""Write a new file for its owner alone: never over an existing one, never half of it, and say when the
+file system or the platform cannot keep others out."""
 
 from __future__ import annotations
 
 import os
 import tempfile
 from pathlib import Path
+from typing import Optional
 
 import records
+
+WINDOWS = os.name == "nt"  # who reads a file there comes from its folder; the mode says nothing
 
 
 class ExportError(records.RecordError):
@@ -21,6 +25,31 @@ def refuse_existing(path: Path) -> None:
     # lexists: a link counts, even one that points nowhere
     if os.path.lexists(str(path)):
         raise _exists(path)
+
+
+def refuse_folder(name: str) -> None:
+    """Refuse a name that ends in a separator, ".", or "..": a path object would drop it and write a file."""
+    if os.path.basename(name) in ("", ".", ".."):
+        raise ExportError('"%s" names a folder, not a file: nothing was written' % name)
+
+
+def _mode(path: Path) -> int:
+    return os.stat(str(path)).st_mode
+
+
+def _who_else(path: Path) -> Optional[str]:
+    """What to warn about a written file, or None when only its owner can open it."""
+    if WINDOWS:
+        return ("Windows takes who can read %s from its folder, not from this command: check the folder is private"
+                % path)
+    try:
+        mode = _mode(path)
+    except OSError as exc:
+        return "cannot check who can read %s: %s" % (path, exc.strerror or exc)
+    if mode & 0o077:
+        return ("others may be able to read or change %s: its file system did not keep the owner-only permission, "
+                "as /mnt/c in WSL does not. Move it somewhere private, or delete it when you are done" % path)
+    return None
 
 
 def _fill(handle: int, data: bytes) -> None:
@@ -49,7 +78,8 @@ def _publish(temp: str, path: Path, data: bytes) -> None:
             raise
 
 
-def write_new(path: Path, text: str) -> None:
+def write_new(path: Path, text: str) -> Optional[str]:
+    """Write the file. Returns a warning when others may be able to open it, else None."""
     refuse_existing(path)
     data = text.encode("utf-8")
     try:
@@ -65,3 +95,4 @@ def write_new(path: Path, text: str) -> None:
         raise _exists(path)
     except OSError as exc:
         raise ExportError("cannot write %s: %s" % (path, exc.strerror or exc))
+    return _who_else(path)
