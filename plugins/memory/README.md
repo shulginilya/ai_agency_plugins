@@ -103,9 +103,9 @@ and the write is refused if the file changed since it was listed.
   recognise every secret.
 - `forget` deletes permanently.
 - An export is readable by you only where the file system keeps Unix
-  permissions, as on Linux and macOS disks. Some do not, such as `/mnt/c` in
-  WSL, and on Windows the folder decides who can read it. The command warns
-  then.
+  permissions, as on Linux and macOS disks. Some do not, and on Windows, or on
+  a Windows drive in WSL such as `/mnt/c`, the folder decides who can read it,
+  however the drive is mounted. The command warns then.
 - Nothing backs the volume up by itself: `/memory:export` writes a copy that
   `/memory:import` can load. It holds neither other projects' memories nor the
   log. Memory files in other formats cannot be imported.

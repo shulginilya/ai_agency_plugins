@@ -4,6 +4,7 @@ file system or the platform cannot keep others out."""
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Optional
@@ -11,6 +12,7 @@ from typing import Optional
 import records
 
 WINDOWS = os.name == "nt"  # who reads a file there comes from its folder; the mode says nothing
+MOUNTS = "/proc/mounts"
 
 
 class ExportError(records.RecordError):
@@ -37,6 +39,33 @@ def _mode(path: Path) -> int:
     return os.stat(str(path)).st_mode
 
 
+def _unescaped(point: str) -> str:
+    """A mount point as the mount table writes it, with a space or backslash as three octal digits."""
+    return re.sub(r"\\([0-7]{3})", lambda found: chr(int(found.group(1), 8)), point)
+
+
+def _on_windows_drive(path: Path) -> bool:
+    """Whether the file is on a Windows drive mounted into WSL, where Windows decides who reads it."""
+    try:
+        with open(MOUNTS, encoding="utf-8", errors="surrogateescape") as table:
+            lines = table.read().split("\n")
+    except OSError:
+        return False  # no mount table, as on macOS
+    folder = os.path.realpath(str(path.parent))
+    longest, found = 0, False
+    for line in lines:
+        fields = line.split(" ")
+        if len(fields) < 4:
+            continue
+        source, point, kind, options = fields[0], _unescaped(fields[1]), fields[2], fields[3]
+        # the deepest mount holding the folder decides, and a later one covers an earlier one
+        if len(point) >= longest and (folder == point or folder.startswith(point.rstrip("/") + "/")):
+            longest = len(point)
+            found = (kind == "drvfs" or (kind == "9p" and "aname=drvfs" in options)
+                     or (kind == "virtiofs" and source.startswith("drvfs")))
+    return found
+
+
 def _who_else(path: Path) -> Optional[str]:
     """What to warn about a written file, or None when only its owner can open it."""
     if WINDOWS:
@@ -49,6 +78,9 @@ def _who_else(path: Path) -> Optional[str]:
     if mode & 0o077:
         return ("others may be able to read or change %s: its file system did not keep the owner-only permission, "
                 "as /mnt/c in WSL does not. Move it somewhere private, or delete it when you are done" % path)
+    if _on_windows_drive(path):
+        return ("%s is on a Windows drive, where Windows decides who can read it whatever Linux permissions show: "
+                "check the folder is private" % path)
     return None
 
 
