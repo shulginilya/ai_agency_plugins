@@ -31,7 +31,7 @@ EXPORTED = ("id", "scope", "project", "owner", "type", "title", "body", "tags", 
             "version", "createdAt", "confirmedAt", "usedAt", "reviewAfter", "supersededBy", "purgeAt")
 # how memproject writes an id: a directory or a local remote as "dir:/x" or "path:C:/x", else host/path
 PROJECT_ID = re.compile(r"(?:dir|path):(?:[A-Za-z]:)?/.*"
-                        r"|(?:\[[0-9a-f:.]+\]|[a-z0-9_-]+(?:\.[a-z0-9_-]+)+)/(?!/).*", re.S)
+                        r"|(?:\[[0-9a-f:.]+\]|[a-z0-9_-]+(?:\.[a-z0-9_-]+)*)/(?!/).*", re.S)
 CLOCK_SKEW = dt.timedelta(days=1)  # how far ahead the exporting machine's clock may have been
 ORIGIN_SHOWN = 100  # characters of a crew memory's origin in an import's list
 INDEX_MAX = 8000  # characters, about 2,000 tokens

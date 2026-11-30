@@ -255,7 +255,10 @@ class OwnExportTests(Base):
         self.assertEqual(self.store.docs, before)
 
     def test_the_projects_own_name_never_blocks_its_export(self):
-        for name in ("dir:/home/u/My  Notes ", "github.com/acme/sk-learn-examples-2024-v2"):
+        # the last two are remotes through an SSH alias and a local server, whose hosts have no dot
+        for name in ("dir:/home/u/My  Notes ", "github.com/acme/sk-learn-examples-2024-v2",
+                     "github-work/acme/sk-learn-pipeline-examples-2024",
+                     "localhost/acme/sk-learn-pipeline-examples-2024"):
             with self.subTest(name=name):
                 self.project = name
                 self.store.docs.clear()
@@ -402,6 +405,13 @@ class BadFileTests(Base):
         self.write([], extra=1)
         self.refused("is not an export")
 
+    def test_a_clock_a_little_ahead_is_allowed_but_not_days_ahead(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        self.write([self.entry(confirmedAt=(now + dt.timedelta(hours=2)).isoformat())])
+        self.assertIn("would add 1", self.imported())
+        self.write([self.entry(confirmedAt=(now + dt.timedelta(days=2)).isoformat())])
+        self.refused("is in the future")
+
     def test_an_editors_byte_order_mark_is_accepted(self):
         self.write([self.entry()])
         self.file.write_bytes(b"\xef\xbb\xbf" + self.file.read_bytes())
@@ -474,6 +484,30 @@ class BadFileTests(Base):
             self.refused("it is larger than")
         with mock.patch.object(memimport, "SIZE_MAX", size, create=True):
             self.assertIn("would add 1", self.imported())
+
+    def test_no_more_than_the_limit_is_read(self):
+        self.write([self.entry()])
+        asked, real = [], Path.open
+
+        class Spied:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.stream.close()
+
+            def read(self, *size):
+                asked.append(size)
+                return self.stream.read(*size)
+
+        with mock.patch.object(memimport, "SIZE_MAX", 10), mock.patch.object(
+                Path, "open", lambda path, *a, **k: Spied(real(path, *a, **k))):
+            code, _, err = self.run_main("import", str(self.file))
+        self.assertEqual(code, 2, err)
+        self.assertEqual(asked, [(11,)])
 
     def test_the_file_is_checked_before_the_database_is_asked(self):
         self.file.write_text("not json", encoding="utf-8")
