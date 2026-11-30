@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Set
 
 import memconfig
 
@@ -96,6 +96,20 @@ class MongoStore:
     def insert(self, doc: Dict[str, Any]) -> None:
         with self._errors():
             self._memories.insert_one(dict(doc))
+
+    def existing(self, ids: List[str]) -> Set[str]:
+        """Which of these ids are taken, by any project or role. Only the ids are read."""
+        with self._errors():
+            return {doc["_id"] for doc in self._memories.find({"_id": {"$in": ids}}, {"_id": 1})}
+
+    def add(self, doc: Dict[str, Any]) -> bool:
+        """Insert unless the id is taken: False then, and nothing changes."""
+        with self._errors():
+            try:
+                self._memories.insert_one(dict(doc))
+            except self._pymongo.errors.DuplicateKeyError:
+                return False
+        return True
 
     # "visible" is records.visible(): a document counts when it matches one of its clauses
     def get(self, visible: Clauses, memory_id: str) -> Optional[Dict[str, Any]]:

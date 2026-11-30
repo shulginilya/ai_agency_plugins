@@ -49,6 +49,15 @@ class FakeStore:
         self.inserts += 1
         self.docs[doc["_id"]] = dict(doc)
 
+    def existing(self, ids):
+        return set(ids) & set(self.docs)
+
+    def add(self, doc):
+        if doc["_id"] in self.docs:
+            return False
+        self.insert(doc)
+        return True
+
     @staticmethod
     def matches(doc, visible):
         return any(all(doc.get(key) == value for key, value in clause.items()) for clause in visible)

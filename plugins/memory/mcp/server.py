@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 SERVER_NAME = "memory"
-SERVER_VERSION = "0.4.0"
+SERVER_VERSION = "0.5.0"
 DEFAULT_PROTOCOL = "2025-06-18"
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -102,8 +102,8 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "history",
-        "description": ("List who saved, changed, shared or forgot memories, newest first: all you can see, or one "
-                        "memory's. It holds no memory text."),
+        "description": ("List who saved, changed, shared, forgot or imported memories, newest first: all you can "
+                        "see, or one memory's. It holds no memory text."),
         "inputSchema": _schema({"id": ID, "agent": AGENT,
                                 "limit": {"type": "integer", "description": "Default and most: 50."}}),
     },
