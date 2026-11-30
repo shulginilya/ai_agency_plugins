@@ -27,6 +27,7 @@ class Machine:
         self.users = {}  # volume -> password: the database's users live in the volume
         self.temporary = set()  # volumes where the temporary setup user is still there
         self.taken = set()  # ports someone else listens on
+        self.drops_networks = False  # Docker 29.0 to 29.9: a start that fails on the port loses the network
         self.driver = None
         self.can_venv = True
         self.indexed = set()
@@ -52,12 +53,15 @@ class Machine:
             c = self.containers.get(cmd[-1])
             if c is None:
                 return 1, "Error: No such container: %s" % cmd[-1]
-            return 0, "%s|%s|%s" % ("true" if c["running"] else "false", c["port"], c["label"])
+            flags = ["true" if c.get(key) else "false" for key in ("running", "frozen")]
+            rest = [c.get("restart", "unless-stopped"), str(c.get("networks", 1)), str(c["port"]), c["label"]]
+            return 0, "|".join(flags + rest)
         if verb == "run":
             name = cmd[cmd.index("--name") + 1]
             port = int(cmd[cmd.index("-p") + 1].split(":")[1])
             self.volumes.add(cmd[cmd.index("-v") + 1].split(":")[0])
-            self.containers[name] = {"running": port not in self.taken, "port": port, "label": "1"}
+            self.containers[name] = {"running": port not in self.taken, "port": port, "label": "1",
+                                     "restart": cmd[cmd.index("--restart") + 1]}
             if port in self.taken:
                 return 125, "Bind for 127.0.0.1:%d failed: port is already allocated" % port
             return 0, "abc123"
@@ -66,17 +70,32 @@ class Machine:
             return 0, cmd[-1]
         if verb == "stop":
             self.containers[cmd[-1]]["running"] = False
+            self.containers[cmd[-1]].pop("frozen", None)
+            return 0, cmd[-1]
+        if verb == "unpause":
+            self.containers[cmd[-1]].pop("frozen", None)
             return 0, cmd[-1]
         if verb == "start":
             c = self.containers[cmd[-1]]
+            if c.get("frozen"):
+                return 1, "Error response from daemon: cannot start a paused container, try unpause instead"
             if c["port"] in self.taken:
+                if self.drops_networks:
+                    c["networks"] = 0
                 return 1, "listen tcp4 127.0.0.1: bind: address already in use"
             c["running"] = True
             return 0, cmd[-1]
+        if verb == "network":
+            if cmd[2:4] != ["connect", "bridge"]:
+                raise AssertionError("unexpected docker command %r" % cmd)
+            self.containers[cmd[-1]].pop("networks", None)
+            return 0, ""
         if verb == "rm":
             del self.containers[cmd[-1]]
             return 0, cmd[-1]
         if verb == "exec":
+            if any(c.get("frozen") and name in cmd for name, c in self.containers.items()):
+                return 1, "Error response from daemon: the container is paused, unpause it before exec"
             if "-i" in cmd and cmd[-1] == setup_db.REMOVE_SETUP_USER:
                 if VOLUME in self.temporary and self.users.get(VOLUME) == input.strip():
                     self.temporary.discard(VOLUME)
@@ -109,7 +128,8 @@ class Machine:
 
     def check(self, uri):
         parts = urlsplit(uri)
-        running = any(c["running"] and c["port"] == parts.port for c in self.containers.values())
+        running = any(c["running"] and not c.get("frozen") and c.get("networks", 1) and c["port"] == parts.port
+                      for c in self.containers.values())
         if parts.hostname == "elsewhere":
             return "ok"
         if not running:
