@@ -29,6 +29,24 @@ when set, is used instead of the file, and Docker is then left alone.
 a database given in `AI_AGENCY_MEMORY_URI`. While paused, sessions say so.
 Setup also ends a pause.
 
+## Starting over
+
+There is no reset command. To delete every memory and start empty, run these
+steps yourself:
+
+1. Back up what you want to keep. If memory is paused, run `/memory:resume`
+   first. In each project run `/memory:export <new-file>`, and for a role's
+   private memories run it again with `--agent <role>` and another new file.
+2. Remove the container: `docker rm -f ai-agency-memory`
+3. Delete the data:
+   `docker volume rm ai-agency-memory-data ai-agency-memory-config`
+4. Run `/memory:setup`, then restart the session.
+
+**Step 3 cannot be undone** and deletes the memories and history of every
+project. A backup is a copy to read: it cannot be imported yet, and it holds no
+history. Setup keeps the config file, so the port and password stay the same.
+These steps do not apply to a database set in `AI_AGENCY_MEMORY_URI`.
+
 ## What it does
 
 | Component | Name | Purpose |
