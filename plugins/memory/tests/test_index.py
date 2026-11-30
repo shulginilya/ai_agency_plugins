@@ -12,7 +12,7 @@ import records
 
 MINE = "github.com/o/mine"
 OTHER = "github.com/o/other"
-START = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+START = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)  # recent, so none is marked unverified
 
 
 class IndexRoomTests(unittest.TestCase):

@@ -25,6 +25,9 @@ TAG_MAX = 50
 OWNER_MAX = 50
 SOURCE_MAX = 200
 ID_RE = re.compile(r"[0-9a-f]{16}")
+# days after which a memory not confirmed is stale; a preference, feedback or pinned one never is
+STALE_DAYS = {"status": 30, "fact": 90, "reference": 90}
+KEPT_BY_USE = ("fact", "reference")  # for these a read counts too, until they are stale
 VERSION_MAX = 2 ** 31 - 1  # far past any real one, and every database number holds it
 # the fields of one memory in an export file, as full() shows it
 EXPORTED = ("id", "scope", "project", "owner", "type", "title", "body", "tags", "source", "status", "pinned",
@@ -351,6 +354,28 @@ def full(doc: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def stale(doc: Dict[str, Any], now: Optional[dt.datetime] = None) -> bool:
+    """Whether a memory has gone unconfirmed so long that it should be checked before it is relied on."""
+    limit = STALE_DAYS.get(doc["type"])
+    if limit is None or doc.get("pinned"):
+        return False
+    last = doc["confirmedAt"]
+    if doc["type"] in KEPT_BY_USE and doc.get("usedAt"):
+        last = max(last, doc["usedAt"])
+    return ((now or dt.datetime.now(dt.timezone.utc)) - last).days >= limit
+
+
+def _marked(doc: Dict[str, Any], shown: Dict[str, Any]) -> Dict[str, Any]:
+    if stale(doc):
+        shown["unverified"] = True
+    return shown
+
+
+def read_view(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """One memory in full as "get" shows it. An export holds full() alone: the mark is judged when read."""
+    return _marked(doc, full(doc))
+
+
 def summary(doc: Dict[str, Any]) -> Dict[str, Any]:
     body = doc["body"]
     out = {"id": doc["_id"], "type": doc["type"], "title": doc["title"], "tags": doc["tags"],
@@ -359,7 +384,7 @@ def summary(doc: Dict[str, Any]) -> Dict[str, Any]:
            "confirmedAt": _plain(doc["confirmedAt"])}
     if doc["scope"] == "crew":
         out["project"] = doc["origin"]
-    return out
+    return _marked(doc, out)
 
 
 def session(value: Any) -> Optional[str]:
@@ -399,7 +424,7 @@ def result_json(**fields: Any) -> str:
 
 
 def export_json(project: str, docs: List[Dict[str, Any]]) -> str:
-    """The export file: every given memory in full, as "get" shows one."""
+    """The export file: every given memory in full."""
     exported = dt.datetime.now(dt.timezone.utc)
     return result_json(project=project, exportedAt=_plain(exported), memories=[full(doc) for doc in docs]) + "\n"
 
@@ -412,6 +437,8 @@ def _shown(text: Any) -> str:
 def _entry(doc: Dict[str, Any]) -> str:
     tags = "".join(" #" + _shown(tag) for tag in doc["tags"])
     kind = _shown(doc["type"]) + (", crew" if doc.get("scope") == "crew" else "")
+    if stale(doc):
+        kind += ", unverified"
     return ("- [%s] (%s) %s%s" % (_shown(doc["_id"]), kind, _shown(doc["title"]), tags))[:LINE_MAX]
 
 

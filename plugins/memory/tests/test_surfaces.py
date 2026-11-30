@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import io
 import json
 import tempfile
@@ -18,7 +19,7 @@ import sys
 sys.path.insert(0, str(PLUGIN / "mcp"))
 import server  # noqa: E402
 
-ACTIONS = ["forget", "get", "history", "recall", "remember", "share", "update"]
+ACTIONS = ["confirm", "forget", "get", "history", "recall", "remember", "share", "update"]
 
 
 class Base(unittest.TestCase):
@@ -54,10 +55,11 @@ class ToolTests(Base):
                 properties = tool["inputSchema"]["properties"]
                 self.assertIn("agent", properties)
                 self.assertFalse({"project", "cwd"} & set(properties))
-        for name in ("remember", "update", "share", "forget"):
+        for name in ("remember", "update", "confirm", "share", "forget"):
             self.assertIn("only when the user explicitly asks", tools[name]["description"])
-        for name in ("update", "share", "forget"):
+        for name in ("update", "confirm", "share", "forget"):
             self.assertIn("approved", tools[name]["inputSchema"]["properties"])
+        self.assertEqual(tools["confirm"]["inputSchema"]["required"], ["id", "version"])
         self.assertEqual(tools["update"]["inputSchema"]["required"], ["id", "version"])
         self.assertEqual(tools["share"]["inputSchema"]["required"], ["id", "version", "scope"])
         self.assertEqual(tools["history"]["inputSchema"]["required"], [])
@@ -82,12 +84,30 @@ class ToolTests(Base):
         self.assertEqual(events[1]["session"], "s9")
         self.assertEqual(len(json.loads(self.ok("history", limit=1))["events"]), 1)
 
+    def test_an_old_memory_is_marked_until_it_is_confirmed(self):
+        memory_id = json.loads(self.ok("remember", title="Sprint", body="42", type="status"))["saved"]["id"]
+        self.store.docs[memory_id]["confirmedAt"] -= dt.timedelta(days=30)
+        self.assertTrue(json.loads(self.ok("recall"))["memories"][0].get("unverified"))
+        self.assertTrue(json.loads(self.ok("get", id=memory_id))["memory"].get("unverified"))
+        done = json.loads(self.ok("confirm", id=memory_id, version=1, session="s2"))["saved"]
+        self.assertEqual((done["version"], "unverified" in done), (2, False))
+        self.assertNotIn("unverified", json.loads(self.ok("get", id=memory_id))["memory"])
+        events = json.loads(self.ok("history", id=memory_id))["events"]
+        self.assertEqual((events[0]["action"], events[0]["session"]), ("reconfirm", "s2"))
+        self.ok("share", id=memory_id, version=2, scope="crew", approved=True)
+        text, error = self.call("confirm", id=memory_id, version=3)
+        self.assertTrue(error)
+        self.assertIn("approval", text)
+        self.assertEqual(json.loads(self.ok("confirm", id=memory_id, version=3, approved=True))["saved"]["version"], 4)
+
     def test_bad_arguments_are_clear_tool_errors(self):
         memory_id = json.loads(self.ok("remember", title="a", body="b"))["saved"]["id"]
         for name, arguments, phrase in (
                 ("update", {"id": memory_id}, "version"), ("update", {"id": memory_id, "version": 1}, "at least one"),
                 ("update", {"id": memory_id, "version": 9, "body": "x"}, "at version 1 now"),
-                ("share", {"id": memory_id, "version": 1}, "scope"), ("get", {"id": memory_id, "agent": "a b"}, "role"),
+                ("share", {"id": memory_id, "version": 1}, "scope"), ("confirm", {"id": memory_id}, "version"),
+                ("confirm", {"id": memory_id, "version": 9}, "at version 1 now"),
+                ("get", {"id": memory_id, "agent": "a b"}, "role"),
                 ("history", {"limit": "x"}, "limit"), ("recall", {"agent": 5}, "role")):
             with self.subTest(name=name, arguments=arguments):
                 text, error = self.call(name, **arguments)
@@ -102,7 +122,8 @@ class ToolTests(Base):
         self.store.log = broken
         for text in (self.ok("remember", title="c", body="d"),
                      self.ok("update", id=memory_id, version=1, body="x"),
-                     self.ok("share", id=memory_id, version=2, scope="crew", approved=True)):
+                     self.ok("confirm", id=memory_id, version=2),
+                     self.ok("share", id=memory_id, version=3, scope="crew", approved=True)):
             self.assertIn("could not be written to the audit log", json.loads(text)["warning"])
         self.assertIn("could not be written to the audit log", self.ok("forget", id=memory_id, approved=True))
 
@@ -148,6 +169,21 @@ class CommandTests(Base):
         self.assertEqual([e["session"] for e in events], ["s3", "s2", None, None, "s1"])
         self.assertEqual(len(json.loads(self.ok("history", "--limit", "1"))["events"]), 1)
 
+    def test_an_old_memory_is_marked_until_it_is_confirmed(self):
+        memory_id = json.loads(self.ok("remember", "--title", "Sprint", "--body", "42", "--type", "status"))
+        memory_id = memory_id["saved"]["id"]
+        self.store.docs[memory_id]["confirmedAt"] -= dt.timedelta(days=30)
+        self.assertTrue(json.loads(self.ok("get", memory_id))["memory"].get("unverified"))
+        self.assertIn("(status, unverified) Sprint", self.ok("index"))
+        self.ok("share", memory_id, "--version", "1", "--to", "crew", "--approved")
+        code, _, err = self.run_cli("confirm", memory_id, "--version", "2")
+        self.assertEqual(code, 2)
+        self.assertIn("approval", err)
+        done = json.loads(self.ok("confirm", memory_id, "--version", "2", "--approved", "--session", "s2"))["saved"]
+        self.assertEqual((done["version"], "unverified" in done), (3, False))
+        self.assertNotIn("unverified", json.loads(self.ok("get", memory_id))["memory"])
+        self.assertEqual(json.loads(self.ok("history", memory_id))["events"][0]["session"], "s2")
+
     def test_bad_input_exits_with_a_reason(self):
         memory_id = json.loads(self.ok("remember", "--title", "a", "--body", "b"))["saved"]["id"]
         for args, code, phrase in (
@@ -155,6 +191,8 @@ class CommandTests(Base):
                 (("update", memory_id, "--version", "9", "--body", "x"), 2, "at version 1 now"),
                 (("update", memory_id, "--version", "1", "--tag", "a", "--no-tags"), 2, "not allowed"),
                 (("share", memory_id, "--version", "1", "--to", "agent"), 2, "--to"),
+                (("confirm", memory_id), 2, "--version"),
+                (("confirm", memory_id, "--version", "9"), 2, "at version 1 now"),
                 (("get", memory_id, "--agent", "a b"), 2, "role"),
                 (("forget", "0" * 16), 1, "no memory")):
             with self.subTest(args=args):

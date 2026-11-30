@@ -110,7 +110,8 @@ class ServerTests(unittest.TestCase):
     def test_it_offers_its_tools_and_none_takes_a_project(self):
         reply = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         tools = {t["name"]: t for t in reply["result"]["tools"]}
-        self.assertEqual(sorted(tools), ["forget", "get", "history", "recall", "remember", "share", "update"])
+        self.assertEqual(sorted(tools), ["confirm", "forget", "get", "history", "recall", "remember", "share",
+                                         "update"])
         for tool in tools.values():
             self.assertFalse({"project", "cwd"} & set(tool["inputSchema"]["properties"]))
         self.assertIn("only when the user explicitly asks", tools["remember"]["description"])

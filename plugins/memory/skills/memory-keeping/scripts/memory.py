@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Save, find, read, change, share, forget, export and import memories, and list what changed.
+"""Save, find, read, change, confirm, share, forget, export and import memories, and list what changed.
 
     memory.py [--dir DIR] status
     memory.py [--dir DIR] index
@@ -7,6 +7,7 @@
     memory.py [--dir DIR] get ID [--agent A]
     memory.py [--dir DIR] remember --title T --body B|- [--type TYPE] [--tag T]... [--agent A] [--session S]
     memory.py [--dir DIR] update ID --version N [--title T] [--body B|-] [--type TYPE] [--tag T... | --no-tags]
+    memory.py [--dir DIR] confirm ID --version N
     memory.py [--dir DIR] share ID --version N --to project|crew
     memory.py [--dir DIR] forget ID
     memory.py [--dir DIR] history [ID] [--limit N] [--agent A]
@@ -16,10 +17,11 @@
 import writes nothing without --approved and the code its preview printed, so only
 the listed file is written, and no crew memory without --approved-crew too: give
 each only after the user saw the list and approved it.
-update, share and forget also take --agent, --session and --approved. DIR picks
-the project (default: CLAUDE_PROJECT_DIR, else the current directory). Run
-remember, update, share and forget only when the user explicitly asks, and give
---approved only after the user approved a change to a crew memory.
+update, confirm, share and forget also take --agent, --session and --approved.
+DIR picks the project (default: CLAUDE_PROJECT_DIR, else the current
+directory). Run remember, update, confirm, share and forget only when the user
+explicitly asks, and give --approved only after the user approved a change to a
+crew memory.
 
 Exit status: 0 done, 1 memory is unavailable or there is no such memory, 2 bad input.
 """
@@ -122,7 +124,8 @@ class Memory:
     def get(self, memory_id: Any, agent: Any = None) -> Dict[str, Any]:
         visible = self._visible(agent)
         doc = self._find(visible, memory_id)
-        self.store.mark_used(visible, memory_id, dt.datetime.now(dt.timezone.utc))
+        if not records.stale(doc):  # a read keeps a memory in use; it never makes a stale one fresh
+            self.store.mark_used(visible, memory_id, dt.datetime.now(dt.timezone.utc))
         return doc
 
     @staticmethod
@@ -217,6 +220,21 @@ class Memory:
         self._log("update", changed, role, session)
         return changed
 
+    def confirm(self, memory_id: Any, version: Any, agent: Any = None, approved: Any = False,
+                session: Any = None) -> Dict[str, Any]:
+        """Say a memory is still true: it counts as confirmed from now, at its next version."""
+        role, session = records.role(agent), records.session(session)
+        visible = records.visible(self.project, role)
+        version = self._version(version)
+        doc = self._find(visible, memory_id)
+        if doc["scope"] == "crew" and approved is not True:
+            raise NotApproved("confirming")
+        if doc["version"] != version:
+            raise StaleVersion(doc["version"])
+        changed = self._change(visible, memory_id, version, {"confirmedAt": dt.datetime.now(dt.timezone.utc)})
+        self._log("reconfirm", changed, role, session)  # not "confirm": see store.EVENT_ORDER
+        return changed
+
     def share(self, memory_id: Any, version: Any, scope: Any, agent: Any = None,
               approved: Any = False, session: Any = None) -> Dict[str, Any]:
         """Widen who sees a memory: agent, then project, then crew."""
@@ -288,7 +306,7 @@ def _run(service: Memory, args: argparse.Namespace) -> None:
         found = service.recall(args.query, limit=args.limit, agent=args.agent)
         print(records.result_json(memories=[records.summary(d) for d in found]))
     elif command == "get":
-        print(records.result_json(memory=records.full(service.get(args.id, args.agent))))
+        print(records.result_json(memory=records.read_view(service.get(args.id, args.agent))))
     elif command == "export":
         memexport.refuse_folder(args.file)  # before Path drops a trailing separator
         target = Path(os.path.expanduser(args.file)).absolute()
@@ -319,6 +337,9 @@ def _run(service: Memory, args: argparse.Namespace) -> None:
         if command == "share":
             doc = service.share(args.id, args.version, args.to, agent=args.agent, approved=args.approved,
                                 session=args.session)
+        elif command == "confirm":
+            doc = service.confirm(args.id, args.version, agent=args.agent, approved=args.approved,
+                                  session=args.session)
         else:
             body = sys.stdin.read() if args.body == "-" else args.body
             if command == "remember":
@@ -356,9 +377,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     importing.add_argument("--approved-crew", action="store_true", help="the user also approved its crew memories")
     remember = commands.add_parser("remember")
     update = commands.add_parser("update")
+    confirm = commands.add_parser("confirm")
     share = commands.add_parser("share")
     forget = commands.add_parser("forget")
-    for command in (get, update, share, forget):
+    for command in (get, update, confirm, share, forget):
         command.add_argument("id")
     for command in (remember, update):
         new = command is remember
@@ -369,14 +391,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     tags = update.add_mutually_exclusive_group()
     tags.add_argument("--tag", action="append", help="repeat; replaces every tag")
     tags.add_argument("--no-tags", action="store_true")
-    for command in (update, share):
+    for command in (update, confirm, share):
         command.add_argument("--version", type=int, required=True, help="the version you read")
     share.add_argument("--to", required=True, choices=records.SCOPES[1:])
-    for command in (recall, get, history, export, importing, remember, update, share, forget):
+    for command in (recall, get, history, export, importing, remember, update, confirm, share, forget):
         command.add_argument("--agent", help="your role")
-    for command in (importing, remember, update, share, forget):
+    for command in (importing, remember, update, confirm, share, forget):
         command.add_argument("--session")
-    for command in (update, share, forget):
+    for command in (update, confirm, share, forget):
         command.add_argument("--approved", action="store_true", help="the user approved this crew change")
     args = parser.parse_args(argv)
     args.dir = args.dir or os.getcwd()
