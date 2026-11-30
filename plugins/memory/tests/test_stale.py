@@ -134,6 +134,7 @@ class ConfirmTests(Base):
         for agent in ("qa", None):
             self.refused(memory.NotFound, memory_id, agent=agent)
         self.assertEqual(self.mine.confirm(memory_id, 1, agent="developer")["version"], 2)
+        self.assertEqual(self.store.log_book[-1]["actor"], "developer")
 
     def test_a_crew_memory_needs_the_users_approval(self):
         memory_id = self.saved("status", confirmed=31)

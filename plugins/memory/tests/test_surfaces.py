@@ -100,6 +100,12 @@ class ToolTests(Base):
         self.assertIn("approval", text)
         self.assertEqual(json.loads(self.ok("confirm", id=memory_id, version=3, approved=True))["saved"]["version"], 4)
 
+    def test_a_role_confirms_its_own_memory(self):
+        memory_id = json.loads(self.ok("remember", title="a", body="b", agent="developer"))["saved"]["id"]
+        self.ok("confirm", id=memory_id, version=1, agent="developer")
+        event = json.loads(self.ok("history", id=memory_id, agent="developer"))["events"][0]
+        self.assertEqual((event["action"], event["actor"]), ("reconfirm", "developer"))
+
     def test_bad_arguments_are_clear_tool_errors(self):
         memory_id = json.loads(self.ok("remember", title="a", body="b"))["saved"]["id"]
         for name, arguments, phrase in (
@@ -183,6 +189,13 @@ class CommandTests(Base):
         self.assertEqual((done["version"], "unverified" in done), (3, False))
         self.assertNotIn("unverified", json.loads(self.ok("get", memory_id))["memory"])
         self.assertEqual(json.loads(self.ok("history", memory_id))["events"][0]["session"], "s2")
+
+    def test_a_role_confirms_its_own_memory(self):
+        memory_id = json.loads(self.ok("remember", "--title", "a", "--body", "b", "--agent", "developer"))
+        memory_id = memory_id["saved"]["id"]
+        self.ok("confirm", memory_id, "--version", "1", "--agent", "developer")
+        event = json.loads(self.ok("history", memory_id, "--agent", "developer"))["events"][0]
+        self.assertEqual((event["action"], event["actor"]), ("reconfirm", "developer"))
 
     def test_bad_input_exits_with_a_reason(self):
         memory_id = json.loads(self.ok("remember", "--title", "a", "--body", "b"))["saved"]["id"]
