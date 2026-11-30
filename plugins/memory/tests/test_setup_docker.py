@@ -204,9 +204,14 @@ class DockerSetupTests(unittest.TestCase):
         broken = Path(self.tmp.name) / "broken-docker"
         broken.mkdir()
         (broken / "config.json").write_text("{", encoding="utf-8")  # the CLI warns on stderr and carries on
-        self.env["DOCKER_CONFIG"] = str(broken)
+        # the broken config also loses the current context, so this step names the daemon itself
+        host = self.docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}").stdout.strip()
+        self.assertTrue(host, "the current Docker context names no daemon")
+        usual = dict(self.env)
+        self.env.pop("DOCKER_CONTEXT", None)  # it would be looked up in the broken directory
+        self.env.update(DOCKER_CONFIG=str(broken), DOCKER_HOST=host)
         self.assertIn("Nothing changed", self.ready())
-        del self.env["DOCKER_CONFIG"]
+        self.env = usual
 
         self.docker("stop", self.name)
         down = self.script("memory.py", "status")

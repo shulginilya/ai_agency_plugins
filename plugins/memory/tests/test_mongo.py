@@ -230,6 +230,13 @@ class MongoTests(unittest.TestCase):
         self.assertEqual([d["_id"] for d in self.mine.recall("kestrel")], [strong["_id"], weak["_id"]])
         self.assertEqual([d["_id"] for d in self.mine.recall("kestrel", limit=1)], [strong["_id"]])
 
+    def test_search_cuts_a_projects_surplus_matches_by_score(self):
+        for n in range(10):
+            self.mine.remember(title="Notes %d" % n, body="one passing word about the kestrel among many others here")
+        strong = self.mine.remember(title="Kestrel", body="kestrel kestrel", tags=["kestrel"])  # saved last
+        found = self.mine.recall("kestrel", limit=3)
+        self.assertEqual((len(found), found[0]["_id"]), (3, strong["_id"]))
+
     def test_forget_leaves_a_memory_that_moved_on_since_it_was_read(self):
         doc = self.mine.remember(title="Seed", body="1")
         read = self.store.get
@@ -237,17 +244,18 @@ class MongoTests(unittest.TestCase):
         def raced(visible, memory_id):
             found = read(visible, memory_id)
             self.store.get = read
-            self.store.database["memories"].update_one({"_id": memory_id}, {"$inc": {"version": 2}})
+            self.store.database["memories"].update_one({"_id": memory_id}, {"$inc": {"version": 3}})
             return found
 
         self.store.get = raced
         with self.assertRaises(memory.StaleVersion) as caught:
             self.mine.forget(doc["_id"])
-        self.assertIn("at version 3 now", str(caught.exception))
-        self.assertEqual(self.mine.get(doc["_id"])["version"], 3)
+        self.assertIn("at version 4 now", str(caught.exception))
+        self.assertEqual(self.mine.get(doc["_id"])["version"], 4)
         self.assertEqual([e["action"] for e in self.mine.history()], ["remember"])
 
     def test_events_of_the_same_instant_are_still_newest_first(self):
+        self.store.database["memory_events"].drop_indexes()  # they end in the same order, and would hide the sort
         with mock.patch.object(records, "dt", Frozen):
             doc = self.mine.remember(title="Seed", body="1")
             self.mine.update(doc["_id"], 1, body="2")

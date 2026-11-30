@@ -113,6 +113,8 @@ class CiTests(unittest.TestCase):
         job = self.job()
         self.assertNotIn("continue-on-error", job)
         self.assertNotIn("||", job)
+        # no job or step condition: a skipped step leaves the job green
+        self.assertNotRegex(job, r"""(?m)^[^#\n]*(?<![\w-])["']?if["']?[ \t]*:""")
         self.assertEqual(job.count('AI_AGENCY_MEMORY_TEST_REQUIRED: "1"'), 2)  # both test steps
         self.assertIn('AI_AGENCY_MEMORY_TEST_DOCKER: "1"', job)
 
