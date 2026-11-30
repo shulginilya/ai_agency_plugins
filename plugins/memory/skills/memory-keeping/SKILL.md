@@ -97,6 +97,7 @@ first. It holds no memory text.
 Run `export` only on an explicit request from the user, to the file they name. It
 writes every memory you can see, in full, to a new JSON file and never
 overwrites one. There is no tool for it: use the script or `/memory:export`.
+Tell the user any warning it prints: others may be able to read the file.
 
 ## Importing
 

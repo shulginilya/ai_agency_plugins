@@ -179,11 +179,148 @@ class FileTests(Base):
         self.assertEqual(self.target.read_text(encoding="utf-8"), "someone else's")
         self.assertEqual(self.left(), ["memories.json"])
 
+    def test_a_path_that_names_a_folder_is_refused_before_anything_is_read(self):
+        start = os.getcwd()
+        os.chdir(self.dir)  # a relative name that slipped through would land here
+        self.addCleanup(os.chdir, start)
+        home = {"HOME": str(self.dir), "USERPROFILE": str(self.dir)}
+        with mock.patch.dict(os.environ, home), mock.patch.object(
+                FakeStore, "everything", side_effect=AssertionError("read")):
+            for name in ("backups/", "backups" + os.sep, "no/backups/", "backups/.", "..", "~/", ""):
+                with self.subTest(name=name):
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        code = memory.main(["--dir", str(self.dir), "export", name])
+                    self.assertEqual((code, out.getvalue()), (2, ""), err.getvalue())
+                    self.assertIn("names a folder, not a file: nothing was written", err.getvalue())
+        self.assertEqual(self.left(), [])
+
     def test_a_home_relative_path_is_expanded(self):
         with mock.patch.dict(os.environ, {"HOME": str(self.dir), "USERPROFILE": str(self.dir)}):
             code, out, err = self.export(path="~/home.json")
         self.assertEqual(code, 0, err)
         self.assertEqual(self.left(), ["home.json"])
+
+
+class WarningTests(Base):
+    """A file system may ignore the owner-only mode: the command says who else can read the file (#173)."""
+
+    def setUp(self):
+        super().setUp()
+        self.mine.remember(title="t", body="b")
+
+    def written_as(self, mode):
+        """Export onto a file system that leaves the file with this mode."""
+        real = memexport._publish
+
+        def published(temp, path, data):
+            real(temp, path, data)
+            os.chmod(str(path), mode)
+
+        if self.target.exists():
+            self.target.unlink()
+        with mock.patch.object(memexport, "_publish", published):
+            code, out, err = self.export()
+        self.assertEqual(code, 0, err)
+        self.assertIn("exported 1 memory to %s" % self.target, out)
+        return err
+
+    @unittest.skipIf(os.name == "nt", "Windows has no such modes")
+    def test_a_file_others_can_read_is_written_with_a_warning(self):
+        for mode in (0o644, 0o640, 0o604, 0o620, 0o777):
+            with self.subTest(mode=oct(mode)):
+                self.assertIn("memory: warning: others may be able to read or change %s" % self.target,
+                              self.written_as(mode))
+                self.assertTrue(self.target.is_file())
+
+    @unittest.skipIf(os.name == "nt", "Windows has no such modes")
+    def test_an_owner_only_file_gets_no_warning(self):
+        for mode in (0o600, 0o400):
+            with self.subTest(mode=oct(mode)):
+                self.assertEqual(self.written_as(mode), "")
+
+    def test_on_windows_the_folder_decides_and_the_command_says_so(self):
+        with mock.patch.object(memexport, "WINDOWS", True, create=True):
+            code, _, err = self.export()
+        self.assertEqual(code, 0, err)
+        self.assertIn("memory: warning: Windows takes who can read %s from its folder" % self.target, err)
+
+    def test_permissions_that_cannot_be_checked_are_reported_and_the_file_is_kept(self):
+        with mock.patch.object(memexport, "WINDOWS", False, create=True), mock.patch.object(
+                memexport, "_mode", side_effect=OSError(5, "Input/output error"), create=True):
+            code, out, err = self.export()
+        self.assertEqual(code, 0, err)
+        self.assertIn("exported 1 memory", out)
+        self.assertIn("memory: warning: cannot check who can read %s: Input/output error" % self.target, err)
+
+
+@unittest.skipIf(os.name == "nt", "mounts are read on Linux")
+class WindowsDriveTests(Base):
+    """WSL mounts a Windows drive where Windows decides who reads a file, whatever mode Linux shows (#173)."""
+
+    # as /proc/mounts writes them, the mount point left open
+    DRIVES = (r"C:\134 %s 9p rw,noatime,aname=drvfs;path=C:\134;metadata;uid=1000 0 0",
+              r"C: %s drvfs rw,noatime,metadata,umask=77 0 0",
+              r"drvfsaC %s virtiofs rw,noatime 0 0")
+    LINUX = "/dev/sdd / ext4 rw,relatime 0 0"
+
+    def setUp(self):
+        super().setUp()
+        self.mine.remember(title="t", body="b")
+        self.folder = Path(os.path.realpath(str(self.dir))) / "out"
+        self.folder.mkdir()
+
+    @staticmethod
+    def written(point):
+        return str(point).replace("\\", r"\134").replace(" ", r"\040")
+
+    def warned(self, *lines, folder=None):
+        table = self.dir / "mounts"
+        table.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+        target = (folder or self.folder) / "m.json"
+        if target.exists():
+            target.unlink()
+        with mock.patch.object(memexport, "MOUNTS", str(table), create=True):
+            code, _, err = self.export(path=target)
+        self.assertEqual(code, 0, err)
+        return err
+
+    def test_a_windows_drive_is_warned_about_though_the_mode_looks_private(self):
+        for drive in self.DRIVES:
+            for point in (self.folder, self.folder.parent):
+                with self.subTest(drive=drive, point=point):
+                    err = self.warned(self.LINUX, drive % self.written(point))
+                    self.assertIn("memory: warning: %s is on a Windows drive" % (self.folder / "m.json"), err)
+
+    def test_the_deepest_mount_decides_wherever_the_table_lists_it(self):
+        drive = self.DRIVES[0] % self.written(self.folder)
+        self.assertIn("is on a Windows drive", self.warned(drive, self.LINUX))
+
+    def test_a_linux_folder_and_other_mounts_get_no_warning(self):
+        drive = self.DRIVES[0]
+        for lines in (
+                [self.LINUX],
+                [self.LINUX, drive % self.written(str(self.folder) + "-other")],
+                [self.LINUX, drive % self.written(str(self.folder)[:-1])],  # a name the folder only starts with
+                [self.LINUX, "drivers %s 9p ro,aname=drivers;fmask=222 0 0" % self.written(self.folder)],
+                [self.LINUX, "share %s virtiofs rw 0 0" % self.written(self.folder)],
+                # a Linux file system mounted inside a drive, and one mounted over it
+                [drive % self.written(self.folder.parent), "/dev/sde %s ext4 rw 0 0" % self.written(self.folder)],
+                [drive % self.written(self.folder), "tmpfs %s tmpfs rw 0 0" % self.written(self.folder)],
+                ["", "short line", "a b c"]):
+            with self.subTest(lines=lines):
+                self.assertEqual(self.warned(*lines), "")
+
+    def test_a_mount_point_with_a_space_is_recognised(self):
+        folder = self.folder / "my drive"
+        folder.mkdir()
+        err = self.warned(self.LINUX, self.DRIVES[0] % self.written(folder), folder=folder)
+        self.assertIn("is on a Windows drive", err)
+
+    def test_a_system_without_a_mount_table_gets_no_warning(self):
+        with mock.patch.object(memexport, "MOUNTS", str(self.dir / "none"), create=True):
+            code, _, err = self.export()
+        self.assertEqual((code, err), (0, ""))
 
 
 if __name__ == "__main__":
