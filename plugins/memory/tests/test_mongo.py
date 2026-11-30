@@ -231,11 +231,15 @@ class MongoTests(unittest.TestCase):
         self.assertEqual([d["_id"] for d in self.mine.recall("kestrel", limit=1)], [strong["_id"]])
 
     def test_search_cuts_a_projects_surplus_matches_by_score(self):
-        for n in range(10):
-            self.mine.remember(title="Notes %d" % n, body="one passing word about the kestrel among many others here")
-        strong = self.mine.remember(title="Kestrel", body="kestrel kestrel", tags=["kestrel"])  # saved last
-        found = self.mine.recall("kestrel", limit=3)
-        self.assertEqual((len(found), found[0]["_id"]), (3, strong["_id"]))
+        # Unsorted matches come back in an order that differs between MongoDB processes. Three strong ones among
+        # thirty weak ones make it very unlikely that such an order keeps exactly the strong three.
+        strong = set()
+        for n in range(33):
+            if n in (15, 16, 17):
+                strong.add(self.mine.remember(title="Kestrel %d" % n, body="kestrel kestrel", tags=["kestrel"])["_id"])
+            else:
+                self.mine.remember(title="Notes %d" % n, body="one passing word about the kestrel among many others here")
+        self.assertEqual({d["_id"] for d in self.mine.recall("kestrel", limit=3)}, strong)
 
     def test_forget_leaves_a_memory_that_moved_on_since_it_was_read(self):
         doc = self.mine.remember(title="Seed", body="1")
