@@ -258,14 +258,37 @@ class MongoTests(unittest.TestCase):
         self.assertEqual(self.mine.get(doc["_id"])["version"], 4)
         self.assertEqual([e["action"] for e in self.mine.history()], ["remember"])
 
+    def test_a_stale_memory_stays_marked_through_reads_until_it_is_confirmed(self):
+        doc = self.mine.remember(title="Sprint goal", body="Ship it.", type="status")
+        kept = self.mine.remember(title="Port", body="Use 8080.")
+        collection = self.store.database["memories"]
+        ago = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=91)
+        collection.update_one({"_id": doc["_id"]}, {"$set": {"confirmedAt": ago}})
+        collection.update_one({"_id": kept["_id"]},
+                              {"$set": {"confirmedAt": ago, "usedAt": ago + dt.timedelta(days=2)}})
+        for _ in range(2):
+            self.assertTrue(records.read_view(self.mine.get(doc["_id"]))["unverified"])
+        self.assertIsNone(collection.find_one({"_id": doc["_id"]})["usedAt"])
+        self.assertIn("(status, unverified) Sprint goal", self.mine.index())
+        self.assertTrue(records.summary(self.mine.recall("sprint")[0])["unverified"])
+        # a fact read 89 days ago is still in use, and this read renews that
+        self.assertNotIn("unverified", records.read_view(self.mine.get(kept["_id"])))
+        self.assertGreater(collection.find_one({"_id": kept["_id"]})["usedAt"], ago + dt.timedelta(days=90))
+        with self.assertRaises(memory.StaleVersion):
+            self.mine.confirm(doc["_id"], 2)
+        self.assertNotIn("unverified", records.summary(self.mine.confirm(doc["_id"], 1)))
+        self.assertNotIn("unverified", records.read_view(self.mine.get(doc["_id"])))
+        self.assertEqual(self.mine.history(doc["_id"])[0]["action"], "reconfirm")
+
     def test_events_of_the_same_instant_are_still_newest_first(self):
         self.store.database["memory_events"].drop_indexes()  # they end in the same order, and would hide the sort
         with mock.patch.object(records, "dt", Frozen):
             doc = self.mine.remember(title="Seed", body="1")
             self.mine.update(doc["_id"], 1, body="2")
             self.mine.share(doc["_id"], 2, "crew", approved=True)
+            self.mine.confirm(doc["_id"], 3, approved=True)
             self.mine.forget(doc["_id"], approved=True)
-        newest_first = ["forget", "share", "update", "remember"]
+        newest_first = ["forget", "reconfirm", "share", "update", "remember"]
         self.assertEqual([e["action"] for e in self.mine.history()], newest_first)
         self.assertEqual([e["action"] for e in self.mine.history(doc["_id"])], newest_first)
         self.assertEqual([e["action"] for e in self.mine.history(limit=2)], newest_first[:2])

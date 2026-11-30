@@ -62,7 +62,8 @@ These steps do not apply to a database set in `AI_AGENCY_MEMORY_URI`.
 | Skill | `memory-keeping` | When to save, change or share, what never to save, how to treat what is recalled |
 | MCP | `remember`, `recall`, `get`, `forget` | Save, search, read and delete |
 | MCP | `update`, `share` | Change a memory, or widen who sees it, both checked against its version |
-| MCP | `history` | Who saved, changed, shared, forgot or imported memories, without their text |
+| MCP | `confirm` | Say a memory is still true, checked against its version |
+| MCP | `history` | Who saved, changed, confirmed (`reconfirm`), shared, forgot or imported memories, without their text |
 | Hook | `SessionStart` | Lists project memories, then crew ones, newest first, in at most 8,000 characters; when both do not fit, each gets half (Claude Code only) |
 | Command | `/memory:setup` | Create, upgrade or repair the database |
 | Command | `/memory:pause` | Stop the database setup made; every memory is kept, and it stays stopped until resumed |
@@ -82,10 +83,27 @@ project), or its root directory when it has no remote.
 | `project` | Every agent on the repository | `remember` without a role, or `share` |
 | `crew` | Every agent on every repository | `share`, approved by you |
 
-Sharing only widens. Changing or forgetting a crew memory needs your approval
-too. Two changes from one version never overwrite each other: the second is
+Sharing only widens. Changing, confirming or forgetting a crew memory needs
+your approval too. Two changes from one version never overwrite each other: the second is
 refused. Every change adds one entry to the log, which the plugin never edits or
 deletes. A change that cannot be logged still happens, and the result says so.
+
+## Unverified memories
+
+A memory nobody has confirmed for a while is still returned, marked
+`unverified` in the session list, `recall` and `get`, so it is checked before it
+is trusted.
+
+| Type | Marked |
+| --- | --- |
+| `status` | 30 days after it was saved, updated or confirmed |
+| `fact`, `reference` | When it has been neither confirmed nor read with `get` for 90 days |
+| `preference`, `feedback`, and pinned memories | Never |
+
+`confirm` or `update` removes the mark. Reading never changes the confirmation
+date: it keeps a fact that is not yet marked in use, and leaves a marked one
+marked. Search and the session list do not count as use. Nothing is archived or
+deleted, an export holds no mark, and the limits cannot be changed.
 
 ## Importing
 
@@ -115,7 +133,7 @@ and the write is refused if the file changed since it was listed.
 - Nothing backs the volume up by itself: `/memory:export` writes a copy that
   `/memory:import` can load. It holds neither other projects' memories nor the
   log. Memory files in other formats cannot be imported.
-- Confirming, expiry, cleanup and restoring archived memories are later phases.
+- Archiving old memories, cleanup and restoring them are later phases.
 
 ## Tests
 

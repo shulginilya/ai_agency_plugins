@@ -14,7 +14,8 @@ COLLECTION = "memories"
 EVENTS = "memory_events"  # the audit log: added to and read, never changed or deleted here
 AUTH_CODES = (13, 18)  # Unauthorized, AuthenticationFailed
 # The log, newest first. Times stop at the millisecond, so a memory's version breaks a tie; a forget keeps the
-# version of the change before it, and "forget" sorts ahead of every other action.
+# version of the change before it, and "forget" sorts ahead of every other action: a new action must too, which
+# is why a confirmation is logged as "reconfirm".
 EVENT_ORDER = [("at", -1), ("version", -1), ("action", 1)]
 # each ends in EVENT_ORDER, so history merges already ordered branches instead of sorting the log
 EVENT_INDEXES = {
