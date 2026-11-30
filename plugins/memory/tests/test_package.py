@@ -30,12 +30,12 @@ class SkillTests(unittest.TestCase):
         self.assertIn("Never save on your own initiative", text)
 
     def test_changing_and_sharing_need_an_explicit_request(self):
-        self.assertIn("Call `update`, `confirm`, `share` and `forget` only on an explicit request from the user",
-                      flat(SKILL))
+        self.assertIn("Call `update`, `confirm`, `share`, `archive`, `restore` and `forget` only on an explicit "
+                      "request from the user", flat(SKILL))
 
     def test_a_crew_change_is_named_to_the_user_before_it_is_approved(self):
-        self.assertIn("Before any change to a crew memory (sharing one to the crew, updating, confirming or "
-                      "forgetting it), tell the user its title and what will happen, and pass `approved` only after they say yes",
+        self.assertIn("Before any change to a crew memory (sharing one to the crew, updating, confirming, "
+                      "archiving, restoring or forgetting it), tell the user its title and what will happen, and pass `approved` only after they say yes",
                       flat(SKILL))
 
     def test_an_unverified_memory_is_checked_and_the_limits_are_the_codes(self):
@@ -44,6 +44,15 @@ class SkillTests(unittest.TestCase):
         self.assertIn("neither confirmed nor read with `get` for %d days" % records.STALE_DAYS["fact"], text)
         self.assertEqual(records.STALE_DAYS["fact"], records.STALE_DAYS["reference"])
         self.assertIn("Check it before relying on it and tell the user it is unverified", text)
+
+    def test_cleaning_up_changes_only_what_the_user_approves(self):
+        skill, command = flat(SKILL), flat(PLUGIN / "commands" / "clean.md")
+        self.assertIn("`clean` changes nothing. Show its list and archive only the memories the user approves", skill)
+        self.assertIn("%d days after its last confirmation" % (records.STALE_DAYS["status"]
+                                                             + records.ARCHIVE_AFTER_STALE), skill)
+        self.assertIn("Archive only the memories the user approved", command)
+        self.assertIn("ask about crew memories separately", command)
+        self.assertIn("Add `--approved` only for a crew memory the user said yes to", command)
 
     def test_exporting_needs_an_explicit_request(self):
         self.assertIn("Run `export` only on an explicit request from the user", flat(SKILL))
@@ -65,7 +74,7 @@ class SkillTests(unittest.TestCase):
     def test_every_action_has_a_script_form(self):
         text = SKILL.read_text(encoding="utf-8")
         for action in ("recall", "get", "remember", "update", "confirm", "share", "forget", "history", "export",
-                       "import"):
+                       "import", "clean", "archive", "restore"):
             with self.subTest(action=action):
                 self.assertIn('scripts/memory.py --dir "$PWD" %s' % action, text)
 
@@ -94,7 +103,7 @@ class SkillTests(unittest.TestCase):
 
     def test_the_commands_run_scripts_that_exist(self):
         for command, script in (("setup", "setup_db.py"), ("status", "memory.py"), ("export", "memory.py"),
-                                ("import", "memory.py"),
+                                ("import", "memory.py"), ("clean", "memory.py"),
                                 ("pause", "setup_db.py"), ("resume", "setup_db.py")):
             with self.subTest(command=command):
                 self.assertIn("{{PLUGIN_ROOT}}/skills/memory-keeping/scripts/%s" % script,

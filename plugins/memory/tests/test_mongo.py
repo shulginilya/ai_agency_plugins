@@ -280,6 +280,35 @@ class MongoTests(unittest.TestCase):
         self.assertNotIn("unverified", records.read_view(self.mine.get(doc["_id"])))
         self.assertEqual(self.mine.history(doc["_id"])[0]["action"], "reconfirm")
 
+    def test_an_archived_memory_is_hidden_until_it_is_restored(self):
+        doc = self.mine.remember(title="Kestrel goal", body="kestrel", type="status", tags=["kestrel"])
+        live = self.mine.remember(title="Kestrel port", body="kestrel")
+        collection = self.store.database["memories"]
+        ago = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=61)
+        collection.update_one({"_id": doc["_id"]}, {"$set": {"confirmedAt": ago}})
+        self.assertEqual([c["id"] for c in self.mine.clean()], [doc["_id"]])
+        before = collection.find_one({"_id": doc["_id"]})
+        self.mine.archive(doc["_id"], 1)
+        for query in ("kestrel", ""):
+            with self.subTest(query=query):
+                self.assertEqual([d["_id"] for d in self.mine.recall(query)], [live["_id"]])
+                self.assertEqual([d["_id"] for d in self.mine.recall(query, archived=True)], [doc["_id"]])
+        self.assertEqual((self.mine.count(), self.mine.clean()), (1, []))
+        self.assertNotIn(doc["_id"], self.mine.index())
+        with self.assertRaises(memory.Archived):
+            self.mine.get(doc["_id"])
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "m.json"
+            target.write_text(records.export_json("github.com/o/mine", self.mine.export()), encoding="utf-8")
+            docs, _ = memimport.read(target)
+        away = collection.find_one({"_id": doc["_id"]})
+        collection.delete_many({})
+        self.mine.import_memories(docs)
+        self.assertEqual(collection.find_one({"_id": doc["_id"]}), away)
+        self.mine.restore(doc["_id"], 2)
+        self.assertEqual(collection.find_one({"_id": doc["_id"]}), dict(before, version=3))
+        self.assertEqual(self.mine.count(), 2)
+
     def test_events_of_the_same_instant_are_still_newest_first(self):
         self.store.database["memory_events"].drop_indexes()  # they end in the same order, and would hide the sort
         with mock.patch.object(records, "dt", Frozen):
@@ -287,8 +316,10 @@ class MongoTests(unittest.TestCase):
             self.mine.update(doc["_id"], 1, body="2")
             self.mine.share(doc["_id"], 2, "crew", approved=True)
             self.mine.confirm(doc["_id"], 3, approved=True)
+            self.mine.archive(doc["_id"], 4, approved=True)
+            self.mine.restore(doc["_id"], 5, approved=True)
             self.mine.forget(doc["_id"], approved=True)
-        newest_first = ["forget", "reconfirm", "share", "update", "remember"]
+        newest_first = ["forget", "restore", "shelve", "reconfirm", "share", "update", "remember"]
         self.assertEqual([e["action"] for e in self.mine.history()], newest_first)
         self.assertEqual([e["action"] for e in self.mine.history(doc["_id"])], newest_first)
         self.assertEqual([e["action"] for e in self.mine.history(limit=2)], newest_first[:2])

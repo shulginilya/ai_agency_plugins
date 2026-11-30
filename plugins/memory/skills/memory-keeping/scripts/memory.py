@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Save, find, read, change, confirm, share, forget, export and import memories, and list what changed.
+"""Save, find, read, change, confirm, archive, share, forget, export and import memories, and list what changed.
 
     memory.py [--dir DIR] status
     memory.py [--dir DIR] index
-    memory.py [--dir DIR] recall [QUERY] [--limit N] [--agent A]
+    memory.py [--dir DIR] recall [QUERY] [--limit N] [--agent A] [--archived]
     memory.py [--dir DIR] get ID [--agent A]
     memory.py [--dir DIR] remember --title T --body B|- [--type TYPE] [--tag T]... [--agent A] [--session S]
     memory.py [--dir DIR] update ID --version N [--title T] [--body B|-] [--type TYPE] [--tag T... | --no-tags]
     memory.py [--dir DIR] confirm ID --version N
+    memory.py [--dir DIR] clean [--agent A]
+    memory.py [--dir DIR] archive ID --version N
+    memory.py [--dir DIR] restore ID --version N
     memory.py [--dir DIR] share ID --version N --to project|crew
     memory.py [--dir DIR] forget ID
     memory.py [--dir DIR] history [ID] [--limit N] [--agent A]
@@ -17,11 +20,12 @@
 import writes nothing without --approved and the code its preview printed, so only
 the listed file is written, and no crew memory without --approved-crew too: give
 each only after the user saw the list and approved it.
-update, confirm, share and forget also take --agent, --session and --approved.
-DIR picks the project (default: CLAUDE_PROJECT_DIR, else the current
-directory). Run remember, update, confirm, share and forget only when the user
-explicitly asks, and give --approved only after the user approved a change to a
-crew memory.
+clean only lists what could be archived. update, confirm, archive, restore,
+share and forget also take --agent, --session and --approved. DIR picks the
+project (default: CLAUDE_PROJECT_DIR, else the current directory). Run remember,
+update, confirm, archive, restore, share and forget only when the user explicitly
+asks, and give --approved only after the user approved a change to a crew
+memory.
 
 Exit status: 0 done, 1 memory is unavailable or there is no such memory, 2 bad input.
 """
@@ -61,6 +65,11 @@ class NotApproved(records.RecordError):
         super().__init__("%s a crew memory needs the user's approval: ask, then say they approved" % what)
 
 
+class Archived(records.RecordError):
+    def __init__(self) -> None:
+        super().__init__("that memory is archived: restore it to use it again")
+
+
 class StaleVersion(records.RecordError):
     def __init__(self, version: int) -> None:
         super().__init__("that memory is at version %d now: read it again before changing it" % version)
@@ -95,11 +104,51 @@ class Memory:
         self._log("remember", doc, role, doc["source"]["session"])
         return doc
 
-    def recall(self, query: Any = None, limit: Any = 10, agent: Any = None) -> List[Dict[str, Any]]:
+    def clean(self, agent: Any = None) -> List[Dict[str, Any]]:
+        """What a cleanup would propose or put up for review. Nothing is written."""
+        return records.candidates(self.store.everything(self._with_status(self._visible(agent), records.ACTIVE)))
+
+    @staticmethod
+    def _with_status(visible: List[Dict[str, str]], status: str) -> List[Dict[str, str]]:
+        """The same reach, narrowed to the memories of one status."""
+        return [dict(clause, status=status) for clause in visible]
+
+    def archive(self, memory_id: Any, version: Any, agent: Any = None, approved: Any = False,
+                session: Any = None) -> Dict[str, Any]:
+        """Put a memory away: it leaves the list and search until it is restored."""
+        # logged as "shelve", not "archive": see store.EVENT_ORDER
+        return self._set_status(records.ARCHIVED, "shelve", "archiving", memory_id, version, agent, approved, session)
+
+    def restore(self, memory_id: Any, version: Any, agent: Any = None, approved: Any = False,
+                session: Any = None) -> Dict[str, Any]:
+        """Bring an archived memory back as it was."""
+        return self._set_status(records.ACTIVE, "restore", "restoring", memory_id, version, agent, approved, session)
+
+    def _set_status(self, status: str, action: str, doing: str, memory_id: Any, version: Any, agent: Any,
+                    approved: Any, session: Any) -> Dict[str, Any]:
+        role, session = records.role(agent), records.session(session)
+        visible = records.visible(self.project, role)
+        version = self._version(version)
+        doc = self._find(visible, memory_id)
+        if doc["status"] == status:
+            raise records.RecordError("that memory is %s" % ("already archived" if status == records.ARCHIVED
+                                                             else "not archived"))
+        if doc["scope"] == "crew" and approved is not True:
+            raise NotApproved(doing)
+        if doc["version"] != version:
+            raise StaleVersion(doc["version"])
+        changed = self._change(visible, memory_id, version, {"status": status})
+        self._log(action, changed, role, session)
+        return changed
+
+    def recall(self, query: Any = None, limit: Any = 10, agent: Any = None,
+               archived: Any = False) -> List[Dict[str, Any]]:
         if query is not None and not isinstance(query, str):
             raise records.RecordError("the query must be text")
         limit = self._limit(limit)
-        visible = self._visible(agent)
+        if not isinstance(archived, bool):
+            raise records.RecordError("archived must be true or false")
+        visible = self._with_status(self._visible(agent), records.ARCHIVED if archived else records.ACTIVE)
         if not query or not query.strip():
             return self.store.recent(visible, limit)
         return self.store.search(visible, query, limit)
@@ -121,9 +170,16 @@ class Memory:
             raise NotFound()
         return doc
 
+    def _in_use(self, visible: List[Dict[str, str]], memory_id: Any) -> Dict[str, Any]:
+        """A memory that may be read or changed: an archived one has to be restored first."""
+        doc = self._find(visible, memory_id)
+        if doc["status"] == records.ARCHIVED:
+            raise Archived()
+        return doc
+
     def get(self, memory_id: Any, agent: Any = None) -> Dict[str, Any]:
         visible = self._visible(agent)
-        doc = self._find(visible, memory_id)
+        doc = self._in_use(visible, memory_id)
         if not records.stale(doc):  # a read keeps a memory in use; it never makes a stale one fresh
             self.store.mark_used(visible, memory_id, dt.datetime.now(dt.timezone.utc))
         return doc
@@ -210,7 +266,7 @@ class Memory:
         visible = records.visible(self.project, role)
         version = self._version(version)
         changes = records.changes(title=title, body=body, type=type, tags=tags)
-        doc = self._find(visible, memory_id)
+        doc = self._in_use(visible, memory_id)
         if doc["scope"] == "crew" and approved is not True:
             raise NotApproved("changing")
         if doc["version"] != version:
@@ -226,7 +282,7 @@ class Memory:
         role, session = records.role(agent), records.session(session)
         visible = records.visible(self.project, role)
         version = self._version(version)
-        doc = self._find(visible, memory_id)
+        doc = self._in_use(visible, memory_id)
         if doc["scope"] == "crew" and approved is not True:
             raise NotApproved("confirming")
         if doc["version"] != version:
@@ -243,7 +299,7 @@ class Memory:
         version = self._version(version)
         if scope not in records.SCOPES:
             raise records.RecordError("the scope must be one of %s" % ", ".join(records.SCOPES))
-        doc = self._find(visible, memory_id)
+        doc = self._in_use(visible, memory_id)
         if records.SCOPES.index(scope) <= records.SCOPES.index(doc["scope"]):
             raise records.RecordError("that memory has %s scope: share only widens it" % doc["scope"])
         if scope == "crew" and approved is not True:
@@ -272,11 +328,12 @@ class Memory:
 
     def count(self) -> int:
         """The memories a caller without a role sees, which are those the index lists."""
-        return self.store.count(self._visible(None))
+        return self.store.count(self._with_status(self._visible(None), records.ACTIVE))
 
     def index(self) -> str:
         # project and crew memories are fetched apart, so newer ones of one never hide the other's
-        docs = [doc for clause in self._visible(None) for doc in self.store.recent([clause], INDEX_FETCH)]
+        docs = [doc for clause in self._with_status(self._visible(None), records.ACTIVE)
+                for doc in self.store.recent([clause], INDEX_FETCH)]
         return records.index_text(self.project, docs, self.count())
 
 
@@ -303,7 +360,7 @@ def open_memory(directory: Path, env: Mapping[str, str] = os.environ) -> Memory:
 def _run(service: Memory, args: argparse.Namespace) -> None:
     command = args.command
     if command == "recall":
-        found = service.recall(args.query, limit=args.limit, agent=args.agent)
+        found = service.recall(args.query, limit=args.limit, agent=args.agent, archived=args.archived)
         print(records.result_json(memories=[records.summary(d) for d in found]))
     elif command == "get":
         print(records.result_json(memory=records.read_view(service.get(args.id, args.agent))))
@@ -330,6 +387,8 @@ def _run(service: Memory, args: argparse.Namespace) -> None:
     elif command == "history":
         events = service.history(args.id, agent=args.agent, limit=args.limit)
         print(records.result_json(events=[records.event_view(e) for e in events]))
+    elif command == "clean":
+        print(records.result_json(candidates=service.clean(args.agent)))
     elif command == "forget":
         service.forget(args.id, agent=args.agent, approved=args.approved, session=args.session)
         print("forgotten: %s" % args.id)
@@ -337,9 +396,9 @@ def _run(service: Memory, args: argparse.Namespace) -> None:
         if command == "share":
             doc = service.share(args.id, args.version, args.to, agent=args.agent, approved=args.approved,
                                 session=args.session)
-        elif command == "confirm":
-            doc = service.confirm(args.id, args.version, agent=args.agent, approved=args.approved,
-                                  session=args.session)
+        elif command in ("confirm", "archive", "restore"):
+            doc = getattr(service, command)(args.id, args.version, agent=args.agent, approved=args.approved,
+                                            session=args.session)
         else:
             body = sys.stdin.read() if args.body == "-" else args.body
             if command == "remember":
@@ -364,6 +423,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     recall = commands.add_parser("recall")
     recall.add_argument("query", nargs="?")
     recall.add_argument("--limit", type=int, default=10)
+    recall.add_argument("--archived", action="store_true", help="the archived memories instead")
+    clean = commands.add_parser("clean")
     get = commands.add_parser("get")
     history = commands.add_parser("history")
     history.add_argument("id", nargs="?")
@@ -378,9 +439,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     remember = commands.add_parser("remember")
     update = commands.add_parser("update")
     confirm = commands.add_parser("confirm")
+    archive = commands.add_parser("archive")
+    restore = commands.add_parser("restore")
     share = commands.add_parser("share")
     forget = commands.add_parser("forget")
-    for command in (get, update, confirm, share, forget):
+    for command in (get, update, confirm, archive, restore, share, forget):
         command.add_argument("id")
     for command in (remember, update):
         new = command is remember
@@ -391,14 +454,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     tags = update.add_mutually_exclusive_group()
     tags.add_argument("--tag", action="append", help="repeat; replaces every tag")
     tags.add_argument("--no-tags", action="store_true")
-    for command in (update, confirm, share):
+    for command in (update, confirm, archive, restore, share):
         command.add_argument("--version", type=int, required=True, help="the version you read")
     share.add_argument("--to", required=True, choices=records.SCOPES[1:])
-    for command in (recall, get, history, export, importing, remember, update, confirm, share, forget):
+    for command in (recall, get, history, export, importing, clean, remember, update, confirm, archive, restore,
+                    share, forget):
         command.add_argument("--agent", help="your role")
-    for command in (importing, remember, update, confirm, share, forget):
+    for command in (importing, remember, update, confirm, archive, restore, share, forget):
         command.add_argument("--session")
-    for command in (update, confirm, share, forget):
+    for command in (update, confirm, archive, restore, share, forget):
         command.add_argument("--approved", action="store_true", help="the user approved this crew change")
     args = parser.parse_args(argv)
     args.dir = args.dir or os.getcwd()

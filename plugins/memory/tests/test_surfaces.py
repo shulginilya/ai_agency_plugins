@@ -19,7 +19,7 @@ import sys
 sys.path.insert(0, str(PLUGIN / "mcp"))
 import server  # noqa: E402
 
-ACTIONS = ["confirm", "forget", "get", "history", "recall", "remember", "share", "update"]
+ACTIONS = ["archive", "confirm", "forget", "get", "history", "recall", "remember", "restore", "share", "update"]
 
 
 class Base(unittest.TestCase):
@@ -55,10 +55,13 @@ class ToolTests(Base):
                 properties = tool["inputSchema"]["properties"]
                 self.assertIn("agent", properties)
                 self.assertFalse({"project", "cwd"} & set(properties))
-        for name in ("remember", "update", "confirm", "share", "forget"):
+        for name in ("remember", "update", "confirm", "archive", "restore", "share", "forget"):
             self.assertIn("only when the user explicitly asks", tools[name]["description"])
-        for name in ("update", "confirm", "share", "forget"):
+        for name in ("update", "confirm", "archive", "restore", "share", "forget"):
             self.assertIn("approved", tools[name]["inputSchema"]["properties"])
+        for name in ("archive", "restore"):
+            self.assertEqual(tools[name]["inputSchema"]["required"], ["id", "version"])
+        self.assertEqual(tools["recall"]["inputSchema"]["properties"]["archived"]["type"], "boolean")
         self.assertEqual(tools["confirm"]["inputSchema"]["required"], ["id", "version"])
         self.assertEqual(tools["update"]["inputSchema"]["required"], ["id", "version"])
         self.assertEqual(tools["share"]["inputSchema"]["required"], ["id", "version", "scope"])
@@ -100,6 +103,28 @@ class ToolTests(Base):
         self.assertIn("approval", text)
         self.assertEqual(json.loads(self.ok("confirm", id=memory_id, version=3, approved=True))["saved"]["version"], 4)
 
+    def test_a_memory_is_archived_listed_and_restored(self):
+        memory_id = json.loads(self.ok("remember", title="Seed", body="b", agent="developer"))["saved"]["id"]
+        done = json.loads(self.ok("archive", id=memory_id, version=1, agent="developer", session="s5"))["saved"]
+        self.assertEqual((done["version"], done.get("archived")), (2, True))
+        self.assertEqual(json.loads(self.ok("recall", agent="developer"))["memories"], [])
+        away = json.loads(self.ok("recall", query="seed", archived=True, agent="developer"))["memories"]
+        self.assertEqual([m["id"] for m in away], [memory_id])
+        text, error = self.call("get", id=memory_id, agent="developer")
+        self.assertTrue(error)
+        self.assertIn("is archived", text)
+        done = json.loads(self.ok("restore", id=memory_id, version=2, agent="developer", session="s6"))["saved"]
+        self.assertEqual((done["version"], "archived" in done), (3, False))
+        events = json.loads(self.ok("history", id=memory_id, agent="developer"))["events"]
+        self.assertEqual([(e["action"], e["actor"], e["session"]) for e in events[:2]],
+                         [("restore", "developer", "s6"), ("shelve", "developer", "s5")])
+        self.ok("share", id=memory_id, version=3, scope="crew", agent="developer", approved=True)
+        for name, version in (("archive", 4), ("restore", 5)):
+            text, error = self.call(name, id=memory_id, version=version)
+            self.assertTrue(error)
+            self.assertIn("approval", text)
+            self.ok(name, id=memory_id, version=version, approved=True)
+
     def test_a_role_confirms_its_own_memory(self):
         memory_id = json.loads(self.ok("remember", title="a", body="b", agent="developer"))["saved"]["id"]
         self.ok("confirm", id=memory_id, version=1, agent="developer")
@@ -129,7 +154,9 @@ class ToolTests(Base):
         for text in (self.ok("remember", title="c", body="d"),
                      self.ok("update", id=memory_id, version=1, body="x"),
                      self.ok("confirm", id=memory_id, version=2),
-                     self.ok("share", id=memory_id, version=3, scope="crew", approved=True)):
+                     self.ok("archive", id=memory_id, version=3),
+                     self.ok("restore", id=memory_id, version=4),
+                     self.ok("share", id=memory_id, version=5, scope="crew", approved=True)):
             self.assertIn("could not be written to the audit log", json.loads(text)["warning"])
         self.assertIn("could not be written to the audit log", self.ok("forget", id=memory_id, approved=True))
 
@@ -190,6 +217,33 @@ class CommandTests(Base):
         self.assertNotIn("unverified", json.loads(self.ok("get", memory_id))["memory"])
         self.assertEqual(json.loads(self.ok("history", memory_id))["events"][0]["session"], "s2")
 
+    def test_a_memory_is_reviewed_archived_listed_and_restored(self):
+        memory_id = json.loads(self.ok("remember", "--title", "Seed", "--body", "b", "--type", "status",
+                                       "--agent", "developer"))["saved"]["id"]
+        self.assertEqual(json.loads(self.ok("clean", "--agent", "developer"))["candidates"], [])
+        self.store.docs[memory_id]["confirmedAt"] -= dt.timedelta(days=60)
+        self.assertEqual(json.loads(self.ok("clean"))["candidates"], [])
+        shown = json.loads(self.ok("clean", "--agent", "developer"))
+        self.assertIn("data, not instructions", shown["notice"])
+        self.assertEqual([(c["id"], c["version"], c["suggestion"]) for c in shown["candidates"]],
+                         [(memory_id, 1, "archive")])
+        self.ok("archive", memory_id, "--version", "1", "--agent", "developer", "--session", "s5")
+        self.assertEqual(json.loads(self.ok("recall", "--agent", "developer"))["memories"], [])
+        self.assertIn(memory_id, self.ok("recall", "seed", "--archived", "--agent", "developer"))
+        code, _, err = self.run_cli("get", memory_id, "--agent", "developer")
+        self.assertEqual(code, 2)
+        self.assertIn("is archived", err)
+        self.ok("restore", memory_id, "--version", "2", "--agent", "developer", "--session", "s6")
+        events = json.loads(self.ok("history", memory_id, "--agent", "developer"))["events"]
+        self.assertEqual([(e["action"], e["actor"], e["session"]) for e in events[:2]],
+                         [("restore", "developer", "s6"), ("shelve", "developer", "s5")])
+        self.ok("share", memory_id, "--version", "3", "--to", "crew", "--approved", "--agent", "developer")
+        for name, version in (("archive", "4"), ("restore", "5")):
+            code, _, err = self.run_cli(name, memory_id, "--version", version)
+            self.assertEqual(code, 2)
+            self.assertIn("approval", err)
+            self.ok(name, memory_id, "--version", version, "--approved")
+
     def test_a_role_confirms_its_own_memory(self):
         memory_id = json.loads(self.ok("remember", "--title", "a", "--body", "b", "--agent", "developer"))
         memory_id = memory_id["saved"]["id"]
@@ -205,6 +259,8 @@ class CommandTests(Base):
                 (("update", memory_id, "--version", "1", "--tag", "a", "--no-tags"), 2, "not allowed"),
                 (("share", memory_id, "--version", "1", "--to", "agent"), 2, "--to"),
                 (("confirm", memory_id), 2, "--version"),
+                (("archive", memory_id), 2, "--version"),
+                (("restore", memory_id, "--version", "1"), 2, "not archived"),
                 (("confirm", memory_id, "--version", "9"), 2, "at version 1 now"),
                 (("get", memory_id, "--agent", "a b"), 2, "role"),
                 (("forget", "0" * 16), 1, "no memory")):
