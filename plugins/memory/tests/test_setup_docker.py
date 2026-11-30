@@ -62,8 +62,9 @@ class DockerSetupTests(unittest.TestCase):
     def docker(self, *args):
         return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=120, check=False)
 
-    def script(self, name, *args):
-        return subprocess.run([sys.executable, str(SCRIPTS / name), *args], env=self.env, cwd=self.tmp.name,
+    def script(self, name, *args, **env):
+        return subprocess.run([sys.executable, str(SCRIPTS / name), *args], env=dict(self.env, **env),
+                              cwd=self.tmp.name,
                               capture_output=True, text=True, encoding="utf-8", timeout=900, check=False)
 
     def ready(self, *args):
@@ -95,6 +96,49 @@ class DockerSetupTests(unittest.TestCase):
         self.assertEqual(self.script("setup_db.py", "--pause").returncode, 0)
         self.assertEqual(self.state(), "false no")
         self.ready()
+        self.assertEqual(self.state(), "true unless-stopped")
+
+    def test_resume_and_setup_recover_from_what_pause_did_not_do(self):
+        port = free_port()
+        self.ready("--port", str(port))
+
+        # frozen by hand: resume unfreezes it, and pause stops it
+        self.docker("pause", self.name)
+        done = self.script("setup_db.py", "--resume")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Unfroze", done.stdout)
+        self.docker("pause", self.name)
+        done = self.script("setup_db.py", "--pause")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.state(), "false no")
+
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", port))
+            busy.listen()
+            done = self.script("setup_db.py", "--resume")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("port %d is taken" % port, done.stderr)
+        self.assertIn("/memory:setup --port N", done.stderr)
+
+        if subprocess.run([sys.executable, "-c", "import pymongo"], capture_output=True, check=False).returncode:
+            done = self.script("setup_db.py", "--resume", XDG_DATA_HOME=str(Path(self.tmp.name) / "nothing"))
+            self.assertEqual(done.returncode, 1, done.stdout)
+            self.assertIn("the MongoDB driver is not installed: run /memory:setup", done.stderr)
+            self.assertEqual(self.state(), "false no")
+
+        with setup_db.exclusive(memconfig.lock_path(self.env)):
+            done = self.script("setup_db.py", "--resume")
+        self.assertIn("another memory setup, pause or resume is running", done.stderr)
+        self.assertEqual(self.state(), "false no")
+
+        self.assertEqual(self.script("setup_db.py", "--resume").returncode, 0)
+        # the restart left off with no mark, as after a pause that could not undo itself
+        self.docker("update", "--restart", "no", self.name)
+        self.assertIn("automatic restart back on", self.ready())
+        self.assertEqual(self.state(), "true unless-stopped")
+        self.docker("update", "--restart", "no", self.name)
+        done = self.script("setup_db.py", "--resume")
+        self.assertIn("automatic restart back on", done.stdout, done.stderr)
         self.assertEqual(self.state(), "true unless-stopped")
 
     def state(self):

@@ -27,7 +27,10 @@ when set, is used instead of the file, and Docker is then left alone.
 
 `/memory:pause` and `/memory:resume` only touch a container setup created, not
 a database given in `AI_AGENCY_MEMORY_URI`. While paused, sessions say so.
-Setup also ends a pause.
+Setup also ends a pause. Resume unfreezes a container frozen with
+`docker pause`. Resume and setup turn the container's automatic restart back on
+if it is off, as after a pause that failed partway. Only one of setup, pause and
+resume works on the database at a time: another says so and stops.
 
 ## Starting over
 

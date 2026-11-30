@@ -42,6 +42,11 @@ def paused_path(env: Mapping[str, str] = os.environ) -> Path:
     return config_path(env).with_name("memory.paused")
 
 
+def lock_path(env: Mapping[str, str] = os.environ) -> Path:
+    """The file pause, resume and setup lock while they work."""
+    return config_path(env).with_name("memory.lock")
+
+
 def paused(env: Mapping[str, str] = os.environ) -> bool:
     """Paused by command. A database given in the environment is not setup's to pause."""
     return not env.get(ENV_URI) and paused_path(env).exists()
