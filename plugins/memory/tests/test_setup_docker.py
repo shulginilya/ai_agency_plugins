@@ -111,6 +111,10 @@ class DockerSetupTests(unittest.TestCase):
         done = self.script("setup_db.py", "--pause")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.state(), "false no")
+        self.ready()
+        self.docker("pause", self.name)  # setup unfreezes it too
+        self.assertIn("Unfroze", self.ready())
+        self.assertEqual(self.script("setup_db.py", "--pause").returncode, 0)
 
         with socket.socket() as busy:
             busy.bind(("127.0.0.1", port))

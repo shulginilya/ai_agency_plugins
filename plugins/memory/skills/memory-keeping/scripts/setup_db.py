@@ -70,10 +70,15 @@ RESTART_OFF = ("no", "")  # what a pause sets, and how Docker may report it
 LOCK_HELD = (errno.EACCES, errno.EAGAIN, errno.EDEADLK)  # a lock someone else holds, on POSIX and Windows
 PORT_TAKEN = ("port is already allocated", "address already in use", "ports are not available")
 READY_ATTEMPTS = 60
+TIMED_OUT = 124  # run_command's exit status for a command it gave up on
 
 
 class SetupError(Exception):
     pass
+
+
+class StopUnfinished(SetupError):
+    """`docker stop` timed out: the daemon may stop the container yet."""
 
 
 class Container(NamedTuple):
@@ -97,7 +102,7 @@ def run_command(cmd: List[str], input: Optional[str] = None, timeout: int = 60) 
         done = subprocess.run(cmd, input=input, capture_output=True, text=True, encoding="utf-8",
                               errors="replace", timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
-        return 124, "timed out after %d s" % timeout
+        return TIMED_OUT, "timed out after %d s" % timeout
     # only stdout is ever parsed: the Docker CLI warns on stderr while succeeding
     out = done.stdout if done.returncode == 0 else done.stdout + done.stderr
     return done.returncode, out.strip()
@@ -237,6 +242,8 @@ class Setup:
             raise SetupError("could not write %s: %s" % (mark, exc.strerror))
         try:
             self._stop(found)
+        except StopUnfinished:
+            raise  # the mark stays, so a database that stops later is still known to be paused
         except SetupError:
             if fresh:
                 mark.unlink()
@@ -251,17 +258,25 @@ class Setup:
         self._restart_policy("no")
         if not found.running:
             return
+        code, out = self._docker("stop", self.container, timeout=120)
+        if code == 0 or self._has_stopped():  # stopped is stopped, whatever the command reported
+            return
+        problem = "could not stop the container: %s" % _last(out)
         try:
-            code, out = self._docker("stop", self.container, timeout=120)
-            if code != 0:
-                raise SetupError("could not stop the container: %s" % _last(out))
-        except SetupError as exc:
-            try:
-                self._restart_policy(found.restart or "no")
-            except SetupError as again:
-                raise SetupError("%s. Automatic restart is still off (%s): /memory:resume turns it back on"
-                                 % (exc, again))
-            raise
+            self._restart_policy(found.restart or "no")
+        except SetupError as again:
+            problem += ". Automatic restart is still off (%s): /memory:resume turns it back on" % again
+        if code == TIMED_OUT:
+            raise StopUnfinished("%s. It may still stop, so memory stays marked as paused; /memory:resume clears that"
+                                 % problem)
+        raise SetupError(problem)
+
+    def _has_stopped(self) -> bool:
+        try:
+            found = self._inspect()
+        except SetupError:
+            return False
+        return found is not None and not found.running
 
     @one_at_a_time
     def resume(self) -> bool:
@@ -299,7 +314,7 @@ class Setup:
         code, out = self._docker("unpause", self.container)
         if code != 0:
             raise SetupError("the container %s is frozen and could not be unfrozen: %s. Run `docker unpause %s`, "
-                             "then /memory:resume again" % (self.container, _last(out), self.container))
+                             "then try again" % (self.container, _last(out), self.container))
         self.log("Unfroze the container %s, which `docker pause` had frozen." % self.container)
 
     def _reconnect(self, running: bool) -> None:
@@ -457,6 +472,9 @@ class Setup:
         wanted = {"uri": uri, "port": port}
         if config != wanted:
             memconfig.save(wanted, self.env)  # before the database exists, so a broken run can resume
+            changed = True
+        if found and found.frozen:  # nothing can be run inside it until then
+            self._unfreeze()
             changed = True
         if not found:
             self._create(port)

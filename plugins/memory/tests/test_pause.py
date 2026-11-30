@@ -106,6 +106,17 @@ class PauseTests(Case):
         self.assertTrue(self.tool().pause())
         self.assertEqual(self.restart(), "no")
 
+    def test_an_empty_restart_policy_counts_as_off(self):
+        self.ready()
+        self.machine.containers[NAME].update(running=False, restart="")
+        self.marker.write_text("paused\n", encoding="utf-8")
+        self.assertFalse(self.tool().pause())
+        self.said("already paused")
+        self.marker.unlink()
+        self.machine.containers[NAME].update(running=True)
+        self.assertTrue(self.tool().resume())
+        self.assertEqual(self.restart(), "unless-stopped")
+
     def test_a_database_stopped_by_hand_is_marked_paused(self):
         self.ready()
         self.machine.containers[NAME]["running"] = False
@@ -134,6 +145,54 @@ class PauseTests(Case):
         self.assertTrue(self.machine.containers[NAME]["running"])
         self.assertFalse(self.marker.exists())
 
+    def stop_ends_with(self, code, stops):
+        """`docker stop` returns this exit status, having stopped the container or not."""
+        run = self.machine.run
+
+        def failing(cmd, **kwargs):
+            if cmd[1] != "stop":
+                return run(cmd, **kwargs)
+            if stops:
+                run(cmd, **kwargs)
+            return code, "timed out after 120 s" if code == 124 else "unexpected EOF"
+        self.machine.run = failing
+        self.addCleanup(setattr, self.machine, "run", run)
+        return lambda: setattr(self.machine, "run", run)
+
+    def test_a_stop_that_reports_failure_but_stopped_the_database_is_a_pause(self):
+        for code in (124, 1):
+            with self.subTest(code=code):
+                self.ready()
+                repair = self.stop_ends_with(code, stops=True)
+                self.assertTrue(self.tool().pause())
+                self.assertEqual((self.restart(), self.marker.exists()), ("no", True))
+                self.said("Memory is paused")
+                repair()
+
+    def test_a_stop_that_has_not_finished_keeps_the_mark(self):
+        self.ready()
+        self.stop_ends_with(124, stops=False)
+        with self.assertRaises(setup_db.SetupError) as caught:
+            self.tool().pause()
+        for phrase in ("timed out after 120 s", "may still stop", "/memory:resume"):
+            self.assertIn(phrase, str(caught.exception))
+        self.assertEqual((self.restart(), self.marker.exists()), ("unless-stopped", True))
+
+    def test_a_stop_that_has_not_finished_keeps_the_mark_when_docker_stops_answering(self):
+        self.ready()
+        run = self.machine.run
+        asked = []
+
+        def hung(cmd, **kwargs):
+            if cmd[1] == "stop":
+                asked.append(cmd)
+            return (124, "timed out") if asked else run(cmd, **kwargs)
+        self.machine.run = hung
+        with self.assertRaises(setup_db.SetupError) as caught:
+            self.tool().pause()
+        self.assertIn("may still stop", str(caught.exception))
+        self.assertTrue(self.marker.exists())
+
     def test_the_mark_is_there_before_the_database_stops(self):
         self.ready()
         marked = []
@@ -142,7 +201,7 @@ class PauseTests(Case):
         self.assertEqual(marked, [True])  # a pause cut off after the stop is still a pause
 
     def test_a_failed_stop_leaves_automatic_restart_as_it_was(self):
-        for policy, marked in (("unless-stopped", False), ("always", False), ("no", True)):
+        for policy, marked in (("unless-stopped", False), ("always", False), ("no", True), ("", True)):
             with self.subTest(policy=policy):
                 self.ready()
                 self.machine.containers[NAME]["restart"] = policy
@@ -151,7 +210,7 @@ class PauseTests(Case):
                 repair = self.break_docker(lambda verb, cmd: "daemon busy" if verb == "stop" else None)
                 with self.assertRaises(setup_db.SetupError):
                     self.tool().pause()
-                self.assertEqual((self.restart(), self.marker.exists()), (policy, marked))
+                self.assertEqual((self.restart(), self.marker.exists()), (policy or "no", marked))
                 repair()
 
     def half_paused(self):
@@ -222,6 +281,12 @@ class ResumeTests(Case):
         self.assertFalse(self.tool().resume())
         self.assertEqual(self.verbs(), ["version", "container"])
         self.said("already running", "Nothing changed")
+
+    def test_the_mark_alone_is_enough_for_resume_to_end_a_pause(self):
+        self.ready()
+        self.marker.write_text("paused\n", encoding="utf-8")  # cut off before the restart was turned off
+        self.assertTrue(self.tool().resume())
+        self.assertFalse(self.marker.exists())
 
     def test_a_database_started_by_hand_loses_the_paused_mark(self):
         self.paused()
@@ -379,6 +444,31 @@ class LostNetworkTests(Case):
             self.tool().resume()
         self.assertIn("could not stop the container: daemon busy", str(caught.exception))
         self.assertNotIn("network", self.verbs())
+
+
+class FrozenSetupTests(Case):
+    def test_setup_unfreezes_a_frozen_container(self):
+        for networks in (1, 0):
+            with self.subTest(networks=networks):
+                self.ready()
+                self.machine.containers[NAME]["frozen"] = True
+                if not networks:
+                    self.machine.containers[NAME]["networks"] = 0
+                self.assertTrue(self.setup())
+                container = self.machine.containers[NAME]
+                self.assertEqual((container["running"], "frozen" in container, container.get("networks", 1)),
+                                 (True, False, 1))
+                self.assertIn("Unfroze", " ".join(self.lines))
+                self.assertEqual(len(self.docker_runs()), 0)
+
+    def test_setup_says_what_to_run_when_it_cannot_unfreeze(self):
+        self.ready()
+        self.machine.containers[NAME]["frozen"] = True
+        self.break_docker(lambda verb, cmd: "cannot unpause" if verb == "unpause" else None)
+        with self.assertRaises(setup_db.SetupError) as caught:
+            self.setup()
+        for phrase in ("frozen", "cannot unpause", "`docker unpause %s`" % NAME):
+            self.assertIn(phrase, str(caught.exception))
 
 
 class OneAtATimeTests(Case):
