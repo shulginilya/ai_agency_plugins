@@ -139,9 +139,10 @@ class SharingTests(Base):
         doc = self.saved(agent="developer")
         self.mine.share(doc["_id"], 1, "project", agent="developer")
         self.mine.update(doc["_id"], 2, body="moved on twice")
+        self.mine.update(doc["_id"], 3, body="moved on three times")
         message = self.refused(memory.StaleVersion,
                                lambda: self.mine.share(doc["_id"], 1, "crew", approved=True), doc["_id"])
-        self.assertIn("at version 3 now", message)
+        self.assertIn("at version 4 now", message)
         for bad in (None, "2", 2.0, True, 0):
             with self.subTest(bad=bad):
                 self.refused(records.RecordError,
@@ -174,7 +175,7 @@ class SharingTests(Base):
 
         def raced(visible, memory_id):
             found = read(visible, memory_id)
-            self.store.docs[memory_id]["version"] = 3  # two other writes
+            self.store.docs[memory_id]["version"] = 4  # three other writes
             self.store.get = read
             return found
 
@@ -184,7 +185,7 @@ class SharingTests(Base):
             self.store.get = raced
             with self.assertRaises(memory.StaleVersion) as caught:
                 action()
-            self.assertIn("at version 3 now", str(caught.exception))
+            self.assertIn("at version 4 now", str(caught.exception))
             self.assertEqual(self.store.docs[doc["_id"]]["scope"], "project")
 
 

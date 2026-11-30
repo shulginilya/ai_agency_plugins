@@ -126,6 +126,11 @@ SECRETS = {
     "dot-assignment": '$token .= "' + 'Zx81kqPw9"',
     "go raw string": "password := `" + "Zx81kqPw9`",
     "makefile posix assignment": "API_TOKEN ::= " + "Zx81kqPw9",
+    "braced number of three digits": "password=" + "{481}",
+    "long braced number": "password=" + "{48151623}",
+    "call with a password as its argument": "password=" + "x(Zx81kq!Pw9)",
+    "dotted call with a password as its argument": "password=" + "a1.b(Zx81kq!Pw9)",
+    "numbered call with a password as its argument": "password=" + "uuid4(Zx81kq!Pw9)",
 }
 
 HARMLESS = [
