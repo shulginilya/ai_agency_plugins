@@ -292,17 +292,22 @@ class WindowsDriveTests(Base):
                     err = self.warned(self.LINUX, drive % self.written(point))
                     self.assertIn("memory: warning: %s is on a Windows drive" % (self.folder / "m.json"), err)
 
+    def test_the_deepest_mount_decides_wherever_the_table_lists_it(self):
+        drive = self.DRIVES[0] % self.written(self.folder)
+        self.assertIn("is on a Windows drive", self.warned(drive, self.LINUX))
+
     def test_a_linux_folder_and_other_mounts_get_no_warning(self):
         drive = self.DRIVES[0]
         for lines in (
                 [self.LINUX],
                 [self.LINUX, drive % self.written(str(self.folder) + "-other")],
+                [self.LINUX, drive % self.written(str(self.folder)[:-1])],  # a name the folder only starts with
                 [self.LINUX, "drivers %s 9p ro,aname=drivers;fmask=222 0 0" % self.written(self.folder)],
                 [self.LINUX, "share %s virtiofs rw 0 0" % self.written(self.folder)],
                 # a Linux file system mounted inside a drive, and one mounted over it
                 [drive % self.written(self.folder.parent), "/dev/sde %s ext4 rw 0 0" % self.written(self.folder)],
                 [drive % self.written(self.folder), "tmpfs %s tmpfs rw 0 0" % self.written(self.folder)],
-                ["", "short line"]):
+                ["", "short line", "a b c"]):
             with self.subTest(lines=lines):
                 self.assertEqual(self.warned(*lines), "")
 
