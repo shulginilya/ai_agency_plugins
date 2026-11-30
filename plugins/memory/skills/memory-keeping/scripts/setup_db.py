@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Set up memory: the driver in its own environment, MongoDB in Docker, the indexes, the connection string.
+Also pause and resume the database it made.
 
-    setup_db.py [--port N]
+    setup_db.py [--port N | --pause | --resume]
 
 Safe to run again: it repairs what is missing and otherwise changes nothing. It
 never deletes the data volume, and it never prints the password. With
 AI_AGENCY_MEMORY_URI set, Docker is left alone and that database is used.
 
-Exit status: 0 ready, 1 stopped (the message says why).
+Exit status: 0 done, 1 stopped (the message says why).
 """
 
 from __future__ import annotations
@@ -111,6 +112,11 @@ def check_database(uri: str) -> str:
     return "ok"
 
 
+def count_memories(uri: str) -> int:
+    with contextlib.closing(store_module.MongoStore(uri)) as database:
+        return database.count([{}])  # one empty clause: every memory
+
+
 def create_indexes(uri: str) -> bool:
     with contextlib.closing(store_module.MongoStore(uri)) as database:
         return database.ensure_indexes()
@@ -123,7 +129,7 @@ def _last(text: str) -> str:
 class Setup:
     def __init__(self, env: Mapping[str, str], run: Callable = run_command, check: Callable = check_database,
                  ensure_indexes: Callable = create_indexes, port_free: Callable = port_is_free,
-                 sleep: Callable = time.sleep, log: Callable = print):
+                 sleep: Callable = time.sleep, log: Callable = print, count: Callable = count_memories):
         self.env = env
         self._run = run
         self.check = check
@@ -131,8 +137,99 @@ class Setup:
         self.port_free = port_free
         self.sleep = sleep
         self.log = log
+        self.count = count
         self.container = env.get(ENV_CONTAINER) or CONTAINER
         self.volume = self.container + "-data"
+
+    def _ours(self) -> Tuple[bool, str]:
+        """(running, connection string) of the database setup made; nothing else may be stopped or started."""
+        if self.env.get(memconfig.ENV_URI):
+            raise SetupError("%s is set: setup did not create that database, so it is left alone" % memconfig.ENV_URI)
+        uri = self._config().get("uri")
+        if not uri:
+            raise SetupError("setup has not run: run /memory:setup")
+        self._require_docker()
+        found = self._inspect()
+        if not found:
+            raise SetupError("there is no container %s: run /memory:setup" % self.container)
+        if found[2] != "1":
+            raise SetupError("a container named %s exists that setup did not create; it is left alone" % self.container)
+        return found[0], uri
+
+    def pause(self) -> bool:
+        """Stop the database, keeping its container and data; True when anything changed."""
+        running, _ = self._ours()
+        mark = memconfig.paused_path(self.env)
+        if not running and mark.exists():
+            self.log("Memory is already paused. Nothing changed.")
+            return False
+        # "unless-stopped" stays down only after a manual stop, which an already stopped container cannot get
+        self._restart_policy("no")
+        if running:
+            code, out = self._docker("stop", self.container, timeout=120)
+            if code != 0:
+                self._restart_policy("unless-stopped")
+                raise SetupError("could not stop the container: %s" % _last(out))
+        mark.write_text("paused\n", encoding="utf-8")
+        self.log("Memory is paused%s. Every memory is kept; /memory:resume starts it again."
+                 % ("" if running else " (the database was already stopped)"))
+        return True
+
+    def resume(self) -> bool:
+        """Start the database and wait until it answers; True when anything changed."""
+        running, uri = self._ours()
+        memconfig.add_driver_path(self.env)
+        mark = memconfig.paused_path(self.env)
+        if running and not mark.exists() and self.check(uri) == "ok":
+            self.log("Memory is already running. Nothing changed.")
+            return False
+        if not running:
+            self._start(urlsplit(uri).port)
+        self._wait()
+        state = self._state(uri)
+        if state != "ok":
+            raise self._unusable(state, urlsplit(uri).port)
+        try:
+            total = self.count(uri)
+        except store_module.Unavailable as exc:
+            raise SetupError("the memories cannot be read: %s" % exc)
+        self._unmark()
+        self.log("Memory is ready: %d %s saved." % (total, "memory" if total == 1 else "memories"))
+        return True
+
+    def _unmark(self) -> None:
+        mark = memconfig.paused_path(self.env)
+        if mark.exists():
+            self._restart_policy("unless-stopped")
+            mark.unlink()
+
+    def _restart_policy(self, policy: str) -> None:
+        code, out = self._docker("update", "--restart", policy, self.container)
+        if code != 0:
+            raise SetupError("could not change the container's restart policy: %s" % _last(out))
+
+    def _config(self) -> dict:
+        try:
+            return memconfig.load(self.env)
+        except memconfig.ConfigError as exc:
+            raise SetupError("%s. Fix it or move it away. Nothing was deleted" % exc)
+
+    def _require_docker(self) -> None:
+        code, out = self._docker("version", "--format", "{{.Server.Version}}")
+        if code != 0:
+            raise SetupError("Docker does not answer: is it running, and may you use it? (%s)" % _last(out))
+
+    def _start(self, port: int) -> None:
+        self.log("Starting the container %s." % self.container)
+        code, out = self._docker("start", self.container)
+        if code != 0:
+            if any(phrase in out.lower() for phrase in PORT_TAKEN):
+                raise self._taken(port)
+            raise SetupError("could not start the container: %s" % _last(out))
+
+    def _unusable(self, state: str, port: int) -> SetupError:
+        return SetupError("MongoDB runs but cannot be used (%s). See `docker logs %s`"
+                          % ("login refused" if state == "auth" else "no answer on port %d" % port, self.container))
 
     def run(self, port: Optional[int] = None) -> bool:
         """Make memory ready; True when anything had to change."""
@@ -199,13 +296,8 @@ class Setup:
         return SetupError("port %d is taken; choose another with --port N" % port)
 
     def _database(self, port: Optional[int]) -> bool:
-        code, out = self._docker("version", "--format", "{{.Server.Version}}")
-        if code != 0:
-            raise SetupError("Docker does not answer: is it running, and may you use it? (%s)" % _last(out))
-        try:
-            config = memconfig.load(self.env)
-        except memconfig.ConfigError as exc:
-            raise SetupError("%s. Fix it or move it away. Nothing was deleted" % exc)
+        self._require_docker()
+        config = self._config()
         found = self._inspect()
         if found and found[2] != "1":
             raise SetupError("a container named %s exists that setup did not create; rename or remove it, "
@@ -240,12 +332,7 @@ class Setup:
             self._create(port)
             changed = True
         elif not found[0]:
-            self.log("Starting the container %s." % self.container)
-            code, out = self._docker("start", self.container)
-            if code != 0:
-                if any(phrase in out.lower() for phrase in PORT_TAKEN):
-                    raise self._taken(port)
-                raise SetupError("could not start the container: %s" % _last(out))
+            self._start(port)
             changed = True
 
         self._wait()
@@ -262,9 +349,8 @@ class Setup:
             changed = True
             state = self._state(uri)
         if state != "ok":
-            raise SetupError("MongoDB runs but cannot be used (%s). See `docker logs %s`"
-                             % ("login refused" if state == "auth" else "no answer on port %d" % port,
-                                self.container))
+            raise self._unusable(state, port)
+        self._unmark()
         changed = self._remove_setup_user(password) or changed
         return self._indexes(uri) or changed
 
@@ -324,12 +410,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--port", type=int, help="the port on 127.0.0.1 (default %d)" % DEFAULT_PORT)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--port", type=int, help="the port on 127.0.0.1 (default %d)" % DEFAULT_PORT)
+    action.add_argument("--pause", action="store_true", help="stop the database setup made; keeps every memory")
+    action.add_argument("--resume", action="store_true", help="start it again")
     args = parser.parse_args(argv)
+    name = "pause" if args.pause else "resume" if args.resume else "setup"
     try:
-        Setup(os.environ).run(port=args.port)
+        tool = Setup(os.environ)
+        if name == "setup":
+            tool.run(port=args.port)
+        else:
+            getattr(tool, name)()
     except SetupError as exc:
-        print("memory setup stopped: %s." % str(exc).rstrip("."), file=sys.stderr)
+        print("memory %s stopped: %s." % (name, str(exc).rstrip(".")), file=sys.stderr)
         return 1
     return 0
 

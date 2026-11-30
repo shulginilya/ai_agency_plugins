@@ -39,6 +39,9 @@ class SkillTests(unittest.TestCase):
     def test_exporting_needs_an_explicit_request(self):
         self.assertIn("Run `export` only on an explicit request from the user", flat(SKILL))
 
+    def test_pausing_is_the_users_call(self):
+        self.assertIn("Pause or resume memory only when the user asks", flat(SKILL))
+
     def test_the_role_is_passed_when_there_is_one(self):
         self.assertIn("When you have a role, pass it as `agent` on every call", flat(SKILL))
 
@@ -72,7 +75,8 @@ class SkillTests(unittest.TestCase):
         self.assertIn("## What never to save", SKILL.read_text(encoding="utf-8"))
 
     def test_the_commands_run_scripts_that_exist(self):
-        for command, script in (("setup", "setup_db.py"), ("status", "memory.py"), ("export", "memory.py")):
+        for command, script in (("setup", "setup_db.py"), ("status", "memory.py"), ("export", "memory.py"),
+                                ("pause", "setup_db.py"), ("resume", "setup_db.py")):
             with self.subTest(command=command):
                 self.assertIn("{{PLUGIN_ROOT}}/skills/memory-keeping/scripts/%s" % script,
                               flat(PLUGIN / "commands" / (command + ".md")))

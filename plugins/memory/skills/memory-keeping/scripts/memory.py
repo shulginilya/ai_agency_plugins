@@ -220,6 +220,14 @@ def open_memory(directory: Path, env: Mapping[str, str] = os.environ) -> Memory:
         raise store_module.Unavailable("setup has not run: run /memory:setup")
     memconfig.add_driver_path(env)
     store = store_module.MongoStore(uri)
+    if memconfig.paused(env):
+        try:
+            store.check()  # started by hand, it is used as usual
+        except store_module.AuthFailed:
+            pass
+        except store_module.Unavailable:
+            store.close()
+            raise store_module.Unavailable("memory is paused: run /memory:resume")
     return Memory(store, memproject.identify(directory), commit=memproject.head_commit(directory))
 
 

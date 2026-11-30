@@ -73,6 +73,35 @@ class DockerSetupTests(unittest.TestCase):
         self.assertNotIn(password, done.stdout + done.stderr)
         return done.stdout
 
+    def test_pause_and_resume_keep_the_memories(self):
+        self.ready("--port", str(free_port()))
+        saved = self.script("memory.py", "remember", "--title", "Kept", "--body", "through a pause")
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        for expected in ("Memory is paused", "already paused"):
+            done = self.script("setup_db.py", "--pause")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn(expected, done.stdout)
+        self.assertEqual(self.state(), "false no")  # Docker will not bring it back by itself
+        self.assertIn("memory is paused: run /memory:resume", self.script("memory.py", "status").stderr)
+        for expected in ("1 memory saved", "already running"):
+            done = self.script("setup_db.py", "--resume")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn(expected, done.stdout)
+        status = self.script("memory.py", "status")
+        self.assertIn("memories: 1", status.stdout, status.stderr)
+        self.assertEqual(self.state(), "true unless-stopped")
+        # stopped by hand first: pausing still turns the restart off, and setup ends that pause too
+        self.docker("stop", self.name)
+        self.assertEqual(self.script("setup_db.py", "--pause").returncode, 0)
+        self.assertEqual(self.state(), "false no")
+        self.ready()
+        self.assertEqual(self.state(), "true unless-stopped")
+
+    def state(self):
+        """Whether the container runs, and its restart policy."""
+        form = "{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}"
+        return self.docker("inspect", "--format", form, self.name).stdout.strip()
+
     def users(self):
         """'true' when the temporary setup user can still log in, else 'false'."""
         uri = memconfig.load(self.env)["uri"]

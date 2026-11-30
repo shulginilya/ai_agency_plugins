@@ -98,6 +98,12 @@ writes every memory you can see, in full, to a new JSON file and never
 overwrites one. There is no tool for it: use the script or `/memory:export`.
 There is no import yet.
 
+## Pausing
+
+Pause or resume memory only when the user asks: `/memory:pause` stops the
+database setup made and keeps every memory, `/memory:resume` starts it. When
+memory says it is paused, say so once and carry on without it.
+
 ## What never to save
 
 - Secrets of any kind: keys, tokens, passwords, connection strings. `remember`

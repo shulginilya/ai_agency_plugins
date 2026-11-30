@@ -25,6 +25,28 @@ again and never deletes the volume. Run it again after updating the plugin: it
 adds what the new version needs and keeps every memory. `AI_AGENCY_MEMORY_URI`,
 when set, is used instead of the file, and Docker is then left alone.
 
+`/memory:pause` and `/memory:resume` only touch a container setup created, not
+a database given in `AI_AGENCY_MEMORY_URI`. While paused, sessions say so.
+Setup also ends a pause.
+
+## Starting over
+
+There is no reset command. To delete every memory and start empty, run these
+steps yourself:
+
+1. Back up what you want to keep. If memory is paused, run `/memory:resume`
+   first. In each project run `/memory:export <new-file>`, and for a role's
+   private memories run it again with `--agent <role>` and another new file.
+2. Remove the container: `docker rm -f ai-agency-memory`
+3. Delete the data:
+   `docker volume rm ai-agency-memory-data ai-agency-memory-config`
+4. Run `/memory:setup`, then restart the session.
+
+**Step 3 cannot be undone** and deletes the memories and history of every
+project. A backup is a copy to read: it cannot be imported yet, and it holds no
+history. Setup keeps the config file, so the port and password stay the same.
+These steps do not apply to a database set in `AI_AGENCY_MEMORY_URI`.
+
 ## What it does
 
 | Component | Name | Purpose |
@@ -35,6 +57,8 @@ when set, is used instead of the file, and Docker is then left alone.
 | MCP | `history` | Who saved, changed, shared or forgot memories, without their text |
 | Hook | `SessionStart` | Lists project memories, then crew ones, newest first, in at most 8,000 characters; when both do not fit, each gets half (Claude Code only) |
 | Command | `/memory:setup` | Create, upgrade or repair the database |
+| Command | `/memory:pause` | Stop the database setup made; every memory is kept, and it stays stopped until resumed |
+| Command | `/memory:resume` | Start it again and wait until it answers |
 | Command | `/memory:status` | Does it answer, and how many project and crew memories there are |
 | Command | `/memory:export <file>` | Writes the project and crew memories (and a named role's) to a new JSON file that only you can read on Linux and macOS |
 

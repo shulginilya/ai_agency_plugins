@@ -61,6 +61,12 @@ class Machine:
             if port in self.taken:
                 return 125, "Bind for 127.0.0.1:%d failed: port is already allocated" % port
             return 0, "abc123"
+        if verb == "update":
+            self.containers[cmd[-1]]["restart"] = cmd[cmd.index("--restart") + 1]
+            return 0, cmd[-1]
+        if verb == "stop":
+            self.containers[cmd[-1]]["running"] = False
+            return 0, cmd[-1]
         if verb == "start":
             c = self.containers[cmd[-1]]
             if c["port"] in self.taken:
