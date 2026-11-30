@@ -41,7 +41,7 @@ LABEL = "ai-agency.memory"
 DEFAULT_PORT = 27027
 USER = "agent_memory"
 REQUIREMENTS = SCRIPTS / "requirements.txt"
-INSPECT = ('{{.State.Running}}|{{.State.Paused}}|{{.HostConfig.RestartPolicy.Name}}|'
+INSPECT = ('{{.State.Running}}|{{.State.Paused}}|{{.HostConfig.RestartPolicy.Name}}|{{len .NetworkSettings.Networks}}|'
            '{{range $p, $b := .HostConfig.PortBindings}}{{if eq $p "27017/tcp"}}'
            '{{(index $b 0).HostPort}}{{end}}{{end}}|{{index .Config.Labels "%s"}}' % LABEL)
 SETUP_USER = "memory_setup"
@@ -80,6 +80,7 @@ class Container(NamedTuple):
     running: bool
     frozen: bool  # by `docker pause`: Docker still counts it as running
     restart: str  # the restart policy
+    networks: int  # how many it is connected to
     port: int  # the published one, 0 when there is none
     ours: bool
 
@@ -277,7 +278,10 @@ class Setup:
             return False
         if found.frozen:
             self._unfreeze()
-        elif not running:
+        if not found.networks:
+            self._reconnect(running)
+            running = False
+        if not running:
             self._start(urlsplit(uri).port)
         self._wait()
         state = self._state(uri)
@@ -297,6 +301,22 @@ class Setup:
             raise SetupError("the container %s is frozen and could not be unfrozen: %s. Run `docker unpause %s`, "
                              "then /memory:resume again" % (self.container, _last(out), self.container))
         self.log("Unfroze the container %s, which `docker pause` had frozen." % self.container)
+
+    def _reconnect(self, running: bool) -> None:
+        """Connect a container without a network again, leaving it stopped.
+
+        Docker 29.0 to 29.9 removes the network when a start fails on the port, and from then on starts the
+        container with no published port and no error (moby/moby#53928).
+        """
+        if running:  # it publishes its port only when it starts with the network
+            code, out = self._docker("stop", self.container, timeout=120)
+            if code != 0:
+                raise SetupError("could not stop the container: %s" % _last(out))
+        code, out = self._docker("network", "connect", "bridge", self.container)
+        if code != 0:
+            raise SetupError("the container %s has no network and could not be reconnected: %s"
+                             % (self.container, _last(out)))
+        self.log("Reconnected the container %s to its network." % self.container)
 
     def _end_pause(self, restart: str) -> bool:
         """Remove the paused mark and turn on an automatic restart a pause left off; True when either was done."""
@@ -393,9 +413,9 @@ class Setup:
             if "no such" in out.lower():
                 return None
             raise SetupError("cannot inspect the container %s: %s" % (self.container, _last(out)))
-        running, frozen, restart, port, label = _last(out).split("|", 4)
-        return Container(running == "true", frozen == "true", restart, int(port) if port.isdigit() else 0,
-                         label == "1")
+        running, frozen, restart, networks, port, label = _last(out).split("|", 5)
+        return Container(running == "true", frozen == "true", restart, int(networks),
+                         int(port) if port.isdigit() else 0, label == "1")
 
     def _require_free(self, port: int) -> None:
         if not self.port_free(port):
@@ -441,7 +461,9 @@ class Setup:
         if not found:
             self._create(port)
             changed = True
-        elif not found.running:
+        elif not found.running or not found.networks:
+            if not found.networks:
+                self._reconnect(found.running)
             self._start(port)
             changed = True
 

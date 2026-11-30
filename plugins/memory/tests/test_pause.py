@@ -21,7 +21,7 @@ sys.path.insert(0, str(PLUGIN / "scripts"))
 import session_index  # noqa: E402
 
 NAME, VOLUME = setup_db.CONTAINER, setup_db.VOLUME
-CHANGING = ("run", "start", "stop", "unpause", "rm", "exec", "update")
+CHANGING = ("run", "start", "stop", "unpause", "network", "rm", "exec", "update")
 
 
 class Case(test_setup.SetupCase):
@@ -320,6 +320,65 @@ class ResumeTests(Case):
         self.assertTrue(self.machine.containers[NAME]["running"])
         self.assertEqual(self.restart(), "unless-stopped")
         self.assertFalse(self.marker.exists())
+
+
+class LostNetworkTests(Case):
+    """Docker 29.0 to 29.9 removes the network when a start fails on the port, and then starts it with none."""
+
+    def lost(self, running):
+        self.ready()
+        self.machine.containers[NAME].update(running=running, networks=0)
+
+    def repaired(self):
+        container = self.machine.containers[NAME]
+        self.assertEqual((container["running"], container.get("networks", 1)), (True, 1))
+        self.assertFalse(self.marker.exists())
+
+    def test_resume_works_again_after_a_taken_port(self):
+        self.ready()
+        self.tool().pause()
+        self.machine.drops_networks = True
+        self.machine.taken.add(setup_db.DEFAULT_PORT)
+        with self.assertRaises(setup_db.SetupError):
+            self.tool().resume()
+        self.machine.taken.clear()
+        self.assertTrue(self.tool().resume())
+        self.repaired()
+        self.said("Reconnected", "Memory is ready")
+
+    def test_resume_reconnects_a_container_without_a_network(self):
+        for running in (False, True):
+            with self.subTest(running=running):
+                self.lost(running)
+                self.assertTrue(self.tool().resume())
+                self.repaired()
+                verbs = [v for v in self.verbs() if v in ("stop", "network", "start")]
+                self.assertEqual(verbs, ["stop", "network", "start"] if running else ["network", "start"])
+
+    def test_setup_reconnects_a_container_without_a_network(self):
+        for running in (False, True):
+            with self.subTest(running=running):
+                self.lost(running)
+                self.assertTrue(self.setup())
+                self.repaired()
+                self.assertEqual(len(self.docker_runs()), 0)  # the same container, not a new one
+                self.assertIn("Reconnected", " ".join(self.lines))
+
+    def test_a_network_that_cannot_be_reconnected_says_why(self):
+        self.lost(False)
+        self.break_docker(lambda verb, cmd: "network bridge not found" if verb == "network" else None)
+        with self.assertRaises(setup_db.SetupError) as caught:
+            self.tool().resume()
+        self.assertIn("no network and could not be reconnected: network bridge not found", str(caught.exception))
+        self.assertNotIn("start", self.verbs())
+
+    def test_a_running_container_that_cannot_be_stopped_is_reported(self):
+        self.lost(True)
+        self.break_docker(lambda verb, cmd: "daemon busy" if verb == "stop" else None)
+        with self.assertRaises(setup_db.SetupError) as caught:
+            self.tool().resume()
+        self.assertIn("could not stop the container: daemon busy", str(caught.exception))
+        self.assertNotIn("network", self.verbs())
 
 
 class OneAtATimeTests(Case):

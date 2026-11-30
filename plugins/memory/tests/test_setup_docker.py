@@ -105,11 +105,11 @@ class DockerSetupTests(unittest.TestCase):
         # frozen by hand: resume unfreezes it, and pause stops it
         self.docker("pause", self.name)
         done = self.script("setup_db.py", "--resume")
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("Unfroze", done.stdout)
         self.docker("pause", self.name)
         done = self.script("setup_db.py", "--pause")
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.state(), "false no")
 
         with socket.socket() as busy:
@@ -131,7 +131,8 @@ class DockerSetupTests(unittest.TestCase):
         self.assertIn("another memory setup, pause or resume is running", done.stderr)
         self.assertEqual(self.state(), "false no")
 
-        self.assertEqual(self.script("setup_db.py", "--resume").returncode, 0)
+        done = self.script("setup_db.py", "--resume")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         # the restart left off with no mark, as after a pause that could not undo itself
         self.docker("update", "--restart", "no", self.name)
         self.assertIn("automatic restart back on", self.ready())
@@ -140,6 +141,25 @@ class DockerSetupTests(unittest.TestCase):
         done = self.script("setup_db.py", "--resume")
         self.assertIn("automatic restart back on", done.stdout, done.stderr)
         self.assertEqual(self.state(), "true unless-stopped")
+
+    def test_a_container_that_lost_its_network_is_reconnected(self):
+        # what Docker 29.0 to 29.9 leaves after a start that failed on the port (moby/moby#53928)
+        port = free_port()
+        self.ready("--port", str(port))
+        saved = self.script("memory.py", "remember", "--title", "Kept", "--body", "through a lost network")
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+
+        self.docker("stop", self.name)
+        self.docker("network", "disconnect", "bridge", self.name)
+        done = self.script("setup_db.py", "--resume")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("Reconnected", done.stdout)
+        self.assertIn(str(port), self.docker("port", self.name).stdout)
+
+        self.docker("network", "disconnect", "bridge", self.name)  # and while it runs
+        self.assertIn("Reconnected", self.ready())
+        self.assertIn(str(port), self.docker("port", self.name).stdout)
+        self.assertIn("memories: 1", self.script("memory.py", "status").stdout)
 
     def state(self):
         """Whether the container runs, and its restart policy."""
