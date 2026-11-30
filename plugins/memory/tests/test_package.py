@@ -39,6 +39,14 @@ class SkillTests(unittest.TestCase):
     def test_exporting_needs_an_explicit_request(self):
         self.assertIn("Run `export` only on an explicit request from the user", flat(SKILL))
 
+    def test_importing_needs_a_request_and_then_an_approval(self):
+        text = flat(SKILL)
+        self.assertIn("Run `import` only on an explicit request from the user", text)
+        self.assertIn("pass `--approved` only after they say yes. Crew memories need their own yes", text)
+        command = flat(PLUGIN / "commands" / "import.md")
+        self.assertIn("Never add an approval flag to this run", command)
+        self.assertIn("`--approved-crew` only if the user said yes to the crew memories", command)
+
     def test_pausing_is_the_users_call(self):
         self.assertIn("Pause or resume memory only when the user asks", flat(SKILL))
 
@@ -47,7 +55,7 @@ class SkillTests(unittest.TestCase):
 
     def test_every_action_has_a_script_form(self):
         text = SKILL.read_text(encoding="utf-8")
-        for action in ("recall", "get", "remember", "update", "share", "forget", "history", "export"):
+        for action in ("recall", "get", "remember", "update", "share", "forget", "history", "export", "import"):
             with self.subTest(action=action):
                 self.assertIn('scripts/memory.py --dir "$PWD" %s' % action, text)
 
@@ -76,6 +84,7 @@ class SkillTests(unittest.TestCase):
 
     def test_the_commands_run_scripts_that_exist(self):
         for command, script in (("setup", "setup_db.py"), ("status", "memory.py"), ("export", "memory.py"),
+                                ("import", "memory.py"),
                                 ("pause", "setup_db.py"), ("resume", "setup_db.py")):
             with self.subTest(command=command):
                 self.assertIn("{{PLUGIN_ROOT}}/skills/memory-keeping/scripts/%s" % script,

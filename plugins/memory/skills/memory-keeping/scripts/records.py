@@ -24,6 +24,11 @@ TAGS_MAX = 10
 TAG_MAX = 50
 OWNER_MAX = 50
 SOURCE_MAX = 200
+ID_RE = re.compile(r"[0-9a-f]{16}")
+VERSION_MAX = 2 ** 31 - 1  # far past any real one, and every database number holds it
+# the fields of one memory in an export file, as full() shows it
+EXPORTED = ("id", "scope", "project", "owner", "type", "title", "body", "tags", "source", "status", "pinned",
+            "version", "createdAt", "confirmedAt", "usedAt", "reviewAfter", "supersededBy", "purgeAt")
 INDEX_MAX = 8000  # characters, about 2,000 tokens
 LINE_MAX = 300
 EXCERPT_MAX = 300
@@ -127,6 +132,145 @@ def role(value: Any) -> Optional[str]:
             raise RecordError("the role must be 1 to %d letters, digits, - or _" % ROLE_MAX)
         value = value.lower()
     return None if value == USER else value
+
+
+def _strings(value: Any) -> Iterable:
+    """Every string in a parsed JSON value, names included, without recursion: a file may nest deeply."""
+    left = [value]
+    while left:
+        item = left.pop()
+        if isinstance(item, str):
+            yield item
+        elif isinstance(item, dict):
+            left.extend(item)
+            left.extend(item.values())
+        elif isinstance(item, list):
+            left.extend(item)
+
+
+def check_text(fields: Iterable) -> None:
+    """Refuse text from a file that is oversized, cannot be stored or looks like a secret.
+
+    Takes (field, value) pairs and looks at every string inside each value. The message names only the field.
+    """
+    given = [(field, text) for field, value in fields for text in _strings(value)]
+    _refuse_oversize(given)
+    for field, text in given:
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:
+            raise RecordError("the %s is not valid text" % field)
+    _refuse_secrets(given)
+
+
+def _kept(field: str, value: Any, limit: int) -> str:
+    """A one-line field exactly as it was stored: a file's text is taken as it is or refused, never tidied."""
+    if _line(field, value, limit) != value:
+        raise RecordError("the %s is not a single trimmed line" % field)
+    return value
+
+
+def _id(field: str, value: Any) -> str:
+    if not isinstance(value, str) or not ID_RE.fullmatch(value):
+        raise RecordError("the %s must be 16 hex characters" % field)
+    return value
+
+
+def _time(field: str, value: Any) -> dt.datetime:
+    try:
+        when = dt.datetime.fromisoformat(value)
+        if when.tzinfo is not None:
+            return when.astimezone(dt.timezone.utc)
+    except (TypeError, ValueError, OverflowError):
+        pass
+    raise RecordError("the %s must be a date with its time zone" % field)
+
+
+def from_export(item: Any) -> Dict[str, Any]:
+    """The document of one exported memory, checked field by field: what full() showed, turned back."""
+    if not isinstance(item, dict):
+        raise RecordError("it is not an object")
+    # secrets first, in every string there is; a name that is not a field's is checked and never repeated back
+    check_text((key, value) if key in EXPORTED else ("unknown field", [key, value]) for key, value in item.items())
+    if set(item) != set(EXPORTED):
+        raise RecordError("its fields are not those of an exported memory")
+    scope, owner, tags, source = item["scope"], item["owner"], item["tags"], item["source"]
+    if scope not in SCOPES:
+        raise RecordError("the scope must be one of %s" % ", ".join(SCOPES))
+    project = _kept("project", item["project"], BODY_MAX)
+    if project == CREW_PROJECT:
+        raise RecordError("the project must name where the memory came from")
+    if not isinstance(owner, str) or not ROLE_RE.fullmatch(owner) or owner != owner.lower():
+        raise RecordError("the owner must be a role in lower case, or %s" % USER)
+    if scope == "agent" and owner == USER:
+        raise RecordError("an agent memory must belong to a role")
+    if not isinstance(source, dict) or set(source) - set(SOURCE_KEYS):
+        raise RecordError("source may only hold %s" % ", ".join(SOURCE_KEYS))
+    if item["status"] != "active":
+        raise RecordError("the status must be active")
+    if not isinstance(item["pinned"], bool):
+        raise RecordError("pinned must be true or false")
+    version = item["version"]
+    if not isinstance(version, int) or isinstance(version, bool) or not 1 <= version <= VERSION_MAX:
+        raise RecordError("the version must be a whole number from 1")
+    doc = {
+        "_id": _id("id", item["id"]), "scope": scope, "project": project, "owner": owner,
+        "type": _type(item["type"]), "title": _kept("title", item["title"], TITLE_MAX),
+        "body": _body(item["body"]), "tags": _tags(tags),
+        "source": {key: None if value is None else _kept("source " + key, value, SOURCE_MAX)
+                   for key, value in source.items()},
+        "status": item["status"], "pinned": item["pinned"], "version": version,
+        "createdAt": _time("createdAt", item["createdAt"]),
+        "confirmedAt": _time("confirmedAt", item["confirmedAt"]),
+        "usedAt": None, "reviewAfter": None,
+        "supersededBy": None if item["supersededBy"] is None else _id("supersededBy", item["supersededBy"]),
+        "purgeAt": None,
+    }
+    for field in ("usedAt", "reviewAfter", "purgeAt"):
+        if item[field] is not None:
+            doc[field] = _time(field, item[field])
+    if doc["tags"] != tags:  # _tags tidies what it is given
+        raise RecordError("a tag is not a single trimmed line")
+    if scope == "crew":
+        doc.update(project=CREW_PROJECT, origin=project)
+    return doc
+
+
+def _count(number: int) -> str:
+    return "%d %s" % (number, "memory" if number == 1 else "memories")
+
+
+def _listed(doc: Dict[str, Any]) -> str:
+    """One memory as an import lists it before writing."""
+    kind = _shown(doc["type"])
+    if doc["scope"] == "agent":
+        kind += ", agent " + _shown(doc["owner"])
+    elif doc["scope"] == "crew":
+        kind += ", crew, from " + _shown(doc["origin"])
+    return "  - [%s] (%s) %s" % (doc["_id"], kind, _shown(doc["title"]))
+
+
+def import_preview(path: Any, plan: Dict[str, List[Dict[str, Any]]]) -> str:
+    """What an import would do, for the user to approve. The titles are the file's: data, like stored ones."""
+    out = [NOTICE, "nothing was written. An import of %s" % path, "would add %d:" % len(plan["add"])]
+    out += [_listed(doc) for doc in plan["add"]]
+    if plan["crew"]:
+        out.append("would add %d more only with your crew approval, as they reach every project:" % len(plan["crew"]))
+        out += [_listed(doc) for doc in plan["crew"]]
+    if plan["existing"]:
+        out.append("would skip %d whose id already exists:" % len(plan["existing"]))
+        out += [_listed(doc) for doc in plan["existing"]]
+    if plan["elsewhere"]:
+        out.append("would skip %d of another project" % len(plan["elsewhere"]))
+    return "\n".join(out)
+
+
+def import_done(path: Any, plan: Dict[str, List[Dict[str, Any]]]) -> str:
+    skipped = ["%d %s" % (len(plan[kind]), why) for kind, why in
+               (("existing", "whose id already exists"), ("elsewhere", "of another project"),
+                ("crew", "crew without crew approval")) if plan[kind]]
+    done = "imported %s from %s" % (_count(len(plan["add"])), path)
+    return done + ("\nskipped: " + ", ".join(skipped) if skipped else "")
 
 
 def visible(project: str, role: Optional[str]) -> List[Dict[str, str]]:

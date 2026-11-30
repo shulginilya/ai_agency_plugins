@@ -41,10 +41,12 @@ steps yourself:
 3. Delete the data:
    `docker volume rm ai-agency-memory-data ai-agency-memory-config`
 4. Run `/memory:setup`, then restart the session.
+5. To bring memories back, run `/memory:import <file>` in each project, once for
+   every file you wrote there.
 
 **Step 3 cannot be undone** and deletes the memories and history of every
-project. A backup is a copy to read: it cannot be imported yet, and it holds no
-history. Setup keeps the config file, so the port and password stay the same.
+project. An import restores the memories you exported, never their history.
+Setup keeps the config file, so the port and password stay the same.
 These steps do not apply to a database set in `AI_AGENCY_MEMORY_URI`.
 
 ## What it does
@@ -54,13 +56,14 @@ These steps do not apply to a database set in `AI_AGENCY_MEMORY_URI`.
 | Skill | `memory-keeping` | When to save, change or share, what never to save, how to treat what is recalled |
 | MCP | `remember`, `recall`, `get`, `forget` | Save, search, read and delete |
 | MCP | `update`, `share` | Change a memory, or widen who sees it, both checked against its version |
-| MCP | `history` | Who saved, changed, shared or forgot memories, without their text |
+| MCP | `history` | Who saved, changed, shared, forgot or imported memories, without their text |
 | Hook | `SessionStart` | Lists project memories, then crew ones, newest first, in at most 8,000 characters; when both do not fit, each gets half (Claude Code only) |
 | Command | `/memory:setup` | Create, upgrade or repair the database |
 | Command | `/memory:pause` | Stop the database setup made; every memory is kept, and it stays stopped until resumed |
 | Command | `/memory:resume` | Start it again and wait until it answers |
 | Command | `/memory:status` | Does it answer, and how many project and crew memories there are |
 | Command | `/memory:export <file>` | Writes the project and crew memories (and a named role's) to a new JSON file that only you can read on Linux and macOS |
+| Command | `/memory:import <file>` | Lists what an exported file would add and skip, and writes only after you approve |
 
 A project is its git `origin` remote (HTTPS and SSH forms are the same
 project), or its root directory when it has no remote.
@@ -78,6 +81,15 @@ too. Two changes from one version never overwrite each other: the second is
 refused. Every change adds one entry to the log, which the plugin never edits or
 deletes. A change that cannot be logged still happens, and the result says so.
 
+## Importing
+
+An import adds the memories whose ids are free, with their text, scope, role,
+type, version and dates, and logs each one. It never changes a memory that
+exists. It takes this project's memories and crew ones, which need your separate
+approval; other projects' are skipped and counted. The whole file is checked
+first: one damaged entry or likely secret, and nothing is imported. The check
+knows only the shapes `remember` refuses, so read a file you did not write.
+
 ## Limits
 
 - Projects, roles and scopes keep memories organised. They are not a security
@@ -87,9 +99,10 @@ deletes. A change that cannot be logged still happens, and the result says so.
 - `remember` refuses common shapes of keys, tokens and passwords. It cannot
   recognise every secret.
 - `forget` deletes permanently.
-- Nothing backs the volume up by itself: `/memory:export` writes a copy, which
-  cannot be imported yet. It holds neither other projects' memories nor the log.
-- Confirming, expiry, cleanup, restore and import are later phases.
+- Nothing backs the volume up by itself: `/memory:export` writes a copy that
+  `/memory:import` can load. It holds neither other projects' memories nor the
+  log. Memory files in other formats cannot be imported.
+- Confirming, expiry, cleanup and restoring archived memories are later phases.
 
 ## Tests
 

@@ -25,6 +25,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from helpers import PLUGIN, FakeStore, isolated_env
 from test_audit import Frozen
+import memimport
 import memory
 import records
 import store as store_module
@@ -111,6 +112,28 @@ class MongoTests(unittest.TestCase):
         self.assertEqual([d["_id"] for d in self.mine.recall("")], [second["_id"], first["_id"]])
         self.store.database["memories"].update_one({"_id": first["_id"]}, {"$set": {"pinned": True}})
         self.assertEqual(self.mine.recall("")[0]["_id"], first["_id"])
+
+    def test_an_export_imports_back_exactly_and_never_over_an_existing_id(self):
+        own = self.mine.remember(title="Own", body="ünïcode 漢字", tags=["t"], agent="developer", session="s1")
+        wide = self.other.remember(title="Crew", body="x")
+        self.other.share(wide["_id"], 1, "crew", approved=True)
+        self.mine.get(own["_id"], agent="developer")  # sets usedAt
+        collection = self.store.database["memories"]
+        before = sorted(collection.find(), key=lambda d: d["_id"])
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "m.json"
+            target.write_text(records.export_json("github.com/o/mine", self.mine.export("developer")),
+                              encoding="utf-8")
+            docs = memimport.read(target)
+        collection.delete_many({})
+        done = self.mine.import_memories(docs, approved_crew=True)
+        self.assertEqual(len(done["add"]), 2)
+        self.assertEqual(sorted(collection.find(), key=lambda d: d["_id"]), before)
+        self.assertIsNone(self.mine.warning)
+        self.assertEqual(self.store.existing([own["_id"], "0" * 16]), {own["_id"]})
+        self.assertFalse(self.store.add(dict(own, title="changed")))
+        self.assertEqual(sorted(collection.find(), key=lambda d: d["_id"]), before)
+        self.assertEqual(self.mine.history(own["_id"], agent="developer")[0]["action"], "import")
 
     def test_projects_do_not_see_each_other(self):
         doc = self.mine.remember(title="Private fact", body="only here")

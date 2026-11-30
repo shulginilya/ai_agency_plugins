@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Save, find, read, change, share, forget and export memories, and list what changed.
+"""Save, find, read, change, share, forget, export and import memories, and list what changed.
 
     memory.py [--dir DIR] status
     memory.py [--dir DIR] index
@@ -11,7 +11,10 @@
     memory.py [--dir DIR] forget ID
     memory.py [--dir DIR] history [ID] [--limit N] [--agent A]
     memory.py [--dir DIR] export FILE [--agent A]
+    memory.py [--dir DIR] import FILE [--approved [--approved-crew]] [--agent A] [--session S]
 
+import writes nothing without --approved, and no crew memory without --approved-crew
+too: give each only after the user saw the list and approved it.
 update, share and forget also take --agent, --session and --approved. DIR picks
 the project (default: CLAUDE_PROJECT_DIR, else the current directory). Run
 remember, update, share and forget only when the user explicitly asks, and give
@@ -34,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import memconfig  # noqa: E402
 import memexport  # noqa: E402
+import memimport  # noqa: E402
 import memproject  # noqa: E402
 import records  # noqa: E402
 import store as store_module  # noqa: E402
@@ -149,6 +153,52 @@ class Memory:
         """Every memory this caller can see, however many."""
         return self.store.everything(self._visible(agent))
 
+    def plan_import(self, docs: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+        """What an import of these documents would do with each. Nothing is written."""
+        plan: Dict[str, List[Dict[str, Any]]] = {"add": [], "crew": [], "existing": [], "elsewhere": []}
+        taken = self.store.existing([doc["_id"] for doc in docs])
+        for doc in docs:
+            # a crew memory belongs to every project; any other only to the one it was filed under
+            if doc["scope"] != "crew" and doc["project"] != self.project:
+                kind = "elsewhere"
+            elif doc["_id"] in taken:
+                kind = "existing"
+            else:
+                kind = "crew" if doc["scope"] == "crew" else "add"
+            plan[kind].append(doc)
+        return plan
+
+    def import_memories(self, docs: List[Dict[str, Any]], approved_crew: Any = False, agent: Any = None,
+                        session: Any = None) -> Dict[str, List[Dict[str, Any]]]:
+        """Add the memories whose ids are free, and log each. The plan returned says what was done."""
+        role, session = records.role(agent), records.session(session)
+        plan = self.plan_import(docs)
+        wanted, plan["add"] = plan["add"], []
+        if approved_crew is True:
+            wanted, plan["crew"] = wanted + plan["crew"], []
+        unlogged: List[str] = []
+        for doc in wanted:
+            try:
+                new = self.store.add(doc)
+            except store_module.Unavailable as exc:
+                message = ("%s, after %d of %d memories were imported: run the import again to add the rest"
+                           % (exc, len(plan["add"]), len(wanted)))
+                if unlogged:
+                    message += ". " + self.warning
+                raise store_module.Unavailable(message)
+            if not new:  # saved by someone else since the plan was made
+                plan["existing"].append(doc)
+                continue
+            plan["add"].append(doc)
+            self.warning = None
+            self._log("import", doc, role, session)
+            if self.warning:
+                unlogged.append(doc["_id"])
+            if unlogged:
+                self.warning = ("%d imported memories could not be written to the audit log: %s"
+                                % (len(unlogged), ", ".join(unlogged)))
+        return plan
+
     def update(self, memory_id: Any, version: Any, title: Any = None, body: Any = None, type: Any = None,
                tags: Any = None, agent: Any = None, approved: Any = False,
                session: Any = None) -> Dict[str, Any]:
@@ -244,6 +294,17 @@ def _run(service: Memory, args: argparse.Namespace) -> None:
         docs = service.export(args.agent)
         memexport.write_new(target, records.export_json(service.project, docs))
         print("exported %d %s to %s" % (len(docs), "memory" if len(docs) == 1 else "memories", target))
+    elif command == "import":
+        if args.approved_crew and not args.approved:
+            raise records.RecordError("--approved-crew only works with --approved")
+        source = Path(os.path.expanduser(args.file)).absolute()
+        docs = memimport.read(source)  # all of it is checked before the database is asked anything
+        if args.approved:
+            plan = service.import_memories(docs, approved_crew=args.approved_crew, agent=args.agent,
+                                           session=args.session)
+            print(records.import_done(source, plan))
+        else:
+            print(records.import_preview(source, service.plan_import(docs)))
     elif command == "history":
         events = service.history(args.id, agent=args.agent, limit=args.limit)
         print(records.result_json(events=[records.event_view(e) for e in events]))
@@ -284,6 +345,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     history.add_argument("--limit", type=int, default=RECALL_MAX)
     export = commands.add_parser("export")
     export.add_argument("file", help="a new file; an existing one is never overwritten")
+    importing = commands.add_parser("import")
+    importing.add_argument("file", help="a file export wrote")
+    importing.add_argument("--approved", action="store_true", help="the user approved the list: write it")
+    importing.add_argument("--approved-crew", action="store_true", help="the user also approved its crew memories")
     remember = commands.add_parser("remember")
     update = commands.add_parser("update")
     share = commands.add_parser("share")
@@ -302,9 +367,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     for command in (update, share):
         command.add_argument("--version", type=int, required=True, help="the version you read")
     share.add_argument("--to", required=True, choices=records.SCOPES[1:])
-    for command in (recall, get, history, export, remember, update, share, forget):
+    for command in (recall, get, history, export, importing, remember, update, share, forget):
         command.add_argument("--agent", help="your role")
-    for command in (remember, update, share, forget):
+    for command in (importing, remember, update, share, forget):
         command.add_argument("--session")
     for command in (update, share, forget):
         command.add_argument("--approved", action="store_true", help="the user approved this crew change")
