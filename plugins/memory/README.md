@@ -87,8 +87,11 @@ An import adds the memories whose ids are free, with their text, scope, role,
 type, version and dates, and logs each one. It never changes a memory that
 exists. It takes this project's memories and crew ones, which need your separate
 approval; other projects' are skipped and counted. The whole file is checked
-first: one damaged entry or likely secret, and nothing is imported. The check
-knows only the shapes `remember` refuses, so read a file you did not write.
+first: one damaged entry, likely secret or date in the future, or a file over
+50 MB, and nothing is imported. The check knows only the shapes `remember`
+refuses, and not project names it recognises as such, so read a file you did not
+write. The list shows each memory's confirmation date and whether it is pinned,
+and the write is refused if the file changed since it was listed.
 
 ## Limits
 

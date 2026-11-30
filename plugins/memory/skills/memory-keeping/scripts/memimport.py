@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 import records
 
 HEADER = ("notice", "project", "exportedAt", "memories")
+SIZE_MAX = 50 * 1024 * 1024  # thousands of the largest memories; reading far more could exhaust this machine
 
 
 class ImportRefused(records.RecordError):
@@ -26,37 +28,47 @@ def _object(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
     return found
 
 
-def _load(path: Path) -> Any:
+def _bytes(path: Path) -> bytes:
     try:
         # only a regular file: reading a device or a pipe may never end
-        data = path.read_bytes() if path.is_file() else None
+        if not path.is_file():
+            raise ImportRefused(path, "it is not a file")
+        with path.open("rb") as stream:
+            data = stream.read(SIZE_MAX + 1)
     except OSError as exc:
         raise ImportRefused(path, "cannot read it: %s" % (exc.strerror or exc))
-    if data is None:
-        raise ImportRefused(path, "it is not a file")
+    if len(data) > SIZE_MAX:
+        raise ImportRefused(path, "it is larger than %d MB" % (SIZE_MAX // (1024 * 1024)))
+    return data
+
+
+def _parsed(path: Path, data: bytes) -> Any:
     try:
         return json.loads(data.decode("utf-8-sig"), object_pairs_hook=_object)
     except (ValueError, RecursionError):
         raise ImportRefused(path, "it is not an export: it cannot be read as JSON")
 
 
-def read(path: Path, project: Optional[str] = None) -> List[Dict[str, Any]]:
-    """The documents of every memory in the file, ready to store. One bad entry refuses the whole file."""
-    data = _load(path)
+def read(path: Path) -> Tuple[List[Dict[str, Any]], str]:
+    """The documents of every memory in the file, ready to store, and a code naming the bytes they came from.
+
+    One bad entry refuses the whole file.
+    """
+    content = _bytes(path)
+    data = _parsed(path, content)
     if not isinstance(data, dict) or set(data) != set(HEADER) or not isinstance(data["memories"], list):
         raise ImportRefused(path, "it is not an export made by /memory:export")
     try:
-        records.check_text((key, data[key]) for key in HEADER[:-1]
-                           if not (key == "project" and data[key] == project))
+        records.check_text((key, data[key]) for key in HEADER[:-1])
     except records.RecordError as exc:
         raise ImportRefused(path, str(exc))
     docs: Dict[str, Dict[str, Any]] = {}
     for number, item in enumerate(data["memories"], 1):
         try:
-            doc = records.from_export(item, project)
+            doc = records.from_export(item)
             if doc["_id"] in docs:
                 raise records.RecordError("its id appears twice")
         except records.RecordError as exc:
             raise ImportRefused(path, "memory %d: %s" % (number, exc))
         docs[doc["_id"]] = doc
-    return list(docs.values())
+    return list(docs.values()), hashlib.sha256(content).hexdigest()

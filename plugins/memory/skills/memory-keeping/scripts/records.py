@@ -29,6 +29,11 @@ VERSION_MAX = 2 ** 31 - 1  # far past any real one, and every database number ho
 # the fields of one memory in an export file, as full() shows it
 EXPORTED = ("id", "scope", "project", "owner", "type", "title", "body", "tags", "source", "status", "pinned",
             "version", "createdAt", "confirmedAt", "usedAt", "reviewAfter", "supersededBy", "purgeAt")
+# how memproject writes an id: a directory or a local remote as "dir:/x" or "path:C:/x", else host/path
+PROJECT_ID = re.compile(r"(?:dir|path):(?:[A-Za-z]:)?/.*"
+                        r"|(?:\[[0-9a-f:.]+\]|[a-z0-9_-]+(?:\.[a-z0-9_-]+)+)/(?!/).*", re.S)
+CLOCK_SKEW = dt.timedelta(days=1)  # how far ahead the exporting machine's clock may have been
+ORIGIN_SHOWN = 100  # characters of a crew memory's origin in an import's list
 INDEX_MAX = 8000  # characters, about 2,000 tokens
 LINE_MAX = 300
 EXCERPT_MAX = 300
@@ -152,6 +157,7 @@ def check_text(fields: Iterable) -> None:
     """Refuse text from a file that is oversized, cannot be stored or looks like a secret.
 
     Takes (field, value) pairs and looks at every string inside each value. The message names only the field.
+    A project id comes from the repository and saving never scanned it, so one is not scanned here either.
     """
     given = [(field, text) for field, value in fields for text in _strings(value)]
     _refuse_oversize(given)
@@ -160,7 +166,8 @@ def check_text(fields: Iterable) -> None:
             text.encode("utf-8")
         except UnicodeEncodeError:
             raise RecordError("the %s is not valid text" % field)
-    _refuse_secrets(given)
+    _refuse_secrets((field, text) for field, text in given
+                    if not (field == "project" and PROJECT_ID.fullmatch(text)))
 
 
 def _kept(field: str, value: Any, limit: int) -> str:
@@ -186,17 +193,15 @@ def _time(field: str, value: Any) -> dt.datetime:
     raise RecordError("the %s must be a date with its time zone" % field)
 
 
-def from_export(item: Any, current: Optional[str] = None) -> Dict[str, Any]:
+def from_export(item: Any) -> Dict[str, Any]:
     """The document of one exported memory, checked field by field: what full() showed, turned back.
 
-    No stored value is held to more than saving held it to. current is the importing project, whose name comes
-    from the repository, so a memory filed under it is not refused for it.
+    No stored value is held to more than saving held it to.
     """
     if not isinstance(item, dict):
         raise RecordError("it is not an object")
     # secrets first, in every string there is; a name that is not a field's is checked and never repeated back
-    check_text((key, value) if key in EXPORTED else ("unknown field", [key, value]) for key, value in item.items()
-               if not (key == "project" and value == current))
+    check_text((key, value) if key in EXPORTED else ("unknown field", [key, value]) for key, value in item.items())
     if set(item) != set(EXPORTED):
         raise RecordError("its fields are not those of an exported memory")
     scope, owner, tags, source = item["scope"], item["owner"], item["tags"], item["source"]
@@ -234,6 +239,11 @@ def from_export(item: Any, current: Optional[str] = None) -> Dict[str, Any]:
     for field in ("usedAt", "reviewAfter", "purgeAt"):
         if item[field] is not None:
             doc[field] = _time(field, item[field])
+    latest = dt.datetime.now(dt.timezone.utc) + CLOCK_SKEW
+    for field in ("createdAt", "confirmedAt", "usedAt"):
+        # a later date would keep a memory at the top of every list
+        if doc[field] is not None and doc[field] > latest:
+            raise RecordError("the %s is in the future" % field)
     if doc["tags"] != tags:  # _tags tidies what it is given
         raise RecordError("a tag is not a single trimmed line")
     if scope == "crew":
@@ -247,16 +257,25 @@ def _count(number: int) -> str:
 
 def _listed(doc: Dict[str, Any]) -> str:
     """One memory as an import lists it before writing."""
-    kind = _shown(doc["type"])
+    kind = [_shown(doc["type"])]
     if doc["scope"] == "agent":
-        kind += ", agent " + _shown(doc["owner"])
+        kind.append("agent " + _shown(doc["owner"]))
     elif doc["scope"] == "crew":
-        kind += ", crew, from " + _shown(doc["origin"])
-    return "  - [%s] (%s) %s" % (doc["_id"], kind, _shown(doc["title"]))
+        origin = _shown(doc["origin"]).replace('"', "'")
+        if len(origin) > ORIGIN_SHOWN:
+            origin = origin[:ORIGIN_SHOWN] + "\u2026"
+        kind += ["crew", 'from "%s"' % origin]
+    if doc["pinned"]:
+        kind.append("pinned")
+    kind.append("confirmed %s" % doc["confirmedAt"].date().isoformat())
+    return "  - [%s] (%s) %s" % (doc["_id"], ", ".join(kind), _shown(doc["title"]))
 
 
-def import_preview(path: Any, plan: Dict[str, List[Dict[str, Any]]]) -> str:
-    """What an import would do, for the user to approve. The titles are the file's: data, like stored ones."""
+def import_preview(path: Any, plan: Dict[str, List[Dict[str, Any]]], code: str) -> str:
+    """What an import would do, for the user to approve; code names the file's contents as listed.
+
+    Titles and project names are the file's: data, like stored memories.
+    """
     out = [NOTICE, "nothing was written. An import of %s" % path, "would add %d:" % len(plan["add"])]
     out += [_listed(doc) for doc in plan["add"]]
     if plan["crew"]:
@@ -267,6 +286,7 @@ def import_preview(path: Any, plan: Dict[str, List[Dict[str, Any]]]) -> str:
         out += [_listed(doc) for doc in plan["existing"]]
     if plan["elsewhere"]:
         out.append("would skip %d of another project" % len(plan["elsewhere"]))
+    out.append("to write this list, once the user approves it: --approved %s" % code)
     return "\n".join(out)
 
 

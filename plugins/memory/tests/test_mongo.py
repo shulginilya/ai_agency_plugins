@@ -124,7 +124,7 @@ class MongoTests(unittest.TestCase):
             target = Path(tmp) / "m.json"
             target.write_text(records.export_json("github.com/o/mine", self.mine.export("developer")),
                               encoding="utf-8")
-            docs = memimport.read(target)
+            docs, _ = memimport.read(target)
         collection.delete_many({})
         done = self.mine.import_memories(docs, approved_crew=True)
         self.assertEqual(len(done["add"]), 2)

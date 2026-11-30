@@ -103,7 +103,8 @@ overwrites one. There is no tool for it: use the script or `/memory:export`.
 Run `import` only on an explicit request from the user, for the file they name.
 Without `--approved` it only lists what it would add and skip: show that list,
 and pass `--approved` only after they say yes. Crew memories need their own yes,
-then `--approved-crew` too. It adds memories whose ids are free, from this
+then `--approved-crew` too. `--approved` takes the code the preview printed last,
+so only the listed file is written. It adds memories whose ids are free, from this
 project and the crew, and never changes one that exists. One damaged entry or
 likely secret refuses the whole file: report why, and never edit the file to get
 past it. There is no tool for it: use the script or `/memory:import`.

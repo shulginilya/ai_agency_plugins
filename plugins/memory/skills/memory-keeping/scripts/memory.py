@@ -11,10 +11,11 @@
     memory.py [--dir DIR] forget ID
     memory.py [--dir DIR] history [ID] [--limit N] [--agent A]
     memory.py [--dir DIR] export FILE [--agent A]
-    memory.py [--dir DIR] import FILE [--approved [--approved-crew]] [--agent A] [--session S]
+    memory.py [--dir DIR] import FILE [--approved CODE [--approved-crew]] [--agent A] [--session S]
 
-import writes nothing without --approved, and no crew memory without --approved-crew
-too: give each only after the user saw the list and approved it.
+import writes nothing without --approved and the code its preview printed, so only
+the listed file is written, and no crew memory without --approved-crew too: give
+each only after the user saw the list and approved it.
 update, share and forget also take --agent, --session and --approved. DIR picks
 the project (default: CLAUDE_PROJECT_DIR, else the current directory). Run
 remember, update, share and forget only when the user explicitly asks, and give
@@ -295,16 +296,18 @@ def _run(service: Memory, args: argparse.Namespace) -> None:
         memexport.write_new(target, records.export_json(service.project, docs))
         print("exported %d %s to %s" % (len(docs), "memory" if len(docs) == 1 else "memories", target))
     elif command == "import":
-        if args.approved_crew and not args.approved:
+        if args.approved_crew and args.approved is None:
             raise records.RecordError("--approved-crew only works with --approved")
         source = Path(os.path.expanduser(args.file)).absolute()
-        docs = memimport.read(source, service.project)  # all of it is checked before the database is asked
-        if args.approved:
+        docs, code = memimport.read(source)  # all of it is checked before the database is asked
+        if args.approved is None:
+            print(records.import_preview(source, service.plan_import(docs), code))
+        elif args.approved != code:
+            raise memimport.ImportRefused(source, "it is not the file that was listed: preview it again")
+        else:
             plan = service.import_memories(docs, approved_crew=args.approved_crew, agent=args.agent,
                                            session=args.session)
             print(records.import_done(source, plan))
-        else:
-            print(records.import_preview(source, service.plan_import(docs)))
     elif command == "history":
         events = service.history(args.id, agent=args.agent, limit=args.limit)
         print(records.result_json(events=[records.event_view(e) for e in events]))
@@ -347,7 +350,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     export.add_argument("file", help="a new file; an existing one is never overwritten")
     importing = commands.add_parser("import")
     importing.add_argument("file", help="a file export wrote")
-    importing.add_argument("--approved", action="store_true", help="the user approved the list: write it")
+    importing.add_argument("--approved", metavar="CODE",
+                           help="the code the preview printed, once the user approved its list")
     importing.add_argument("--approved-crew", action="store_true", help="the user also approved its crew memories")
     remember = commands.add_parser("remember")
     update = commands.add_parser("update")
