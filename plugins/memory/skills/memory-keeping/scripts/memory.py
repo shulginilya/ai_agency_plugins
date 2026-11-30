@@ -298,7 +298,7 @@ def _run(service: Memory, args: argparse.Namespace) -> None:
         if args.approved_crew and not args.approved:
             raise records.RecordError("--approved-crew only works with --approved")
         source = Path(os.path.expanduser(args.file)).absolute()
-        docs = memimport.read(source)  # all of it is checked before the database is asked anything
+        docs = memimport.read(source, service.project)  # all of it is checked before the database is asked
         if args.approved:
             plan = service.import_memories(docs, approved_crew=args.approved_crew, agent=args.agent,
                                            session=args.session)

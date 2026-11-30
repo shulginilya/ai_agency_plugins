@@ -186,24 +186,29 @@ def _time(field: str, value: Any) -> dt.datetime:
     raise RecordError("the %s must be a date with its time zone" % field)
 
 
-def from_export(item: Any) -> Dict[str, Any]:
-    """The document of one exported memory, checked field by field: what full() showed, turned back."""
+def from_export(item: Any, current: Optional[str] = None) -> Dict[str, Any]:
+    """The document of one exported memory, checked field by field: what full() showed, turned back.
+
+    No stored value is held to more than saving held it to. current is the importing project, whose name comes
+    from the repository, so a memory filed under it is not refused for it.
+    """
     if not isinstance(item, dict):
         raise RecordError("it is not an object")
     # secrets first, in every string there is; a name that is not a field's is checked and never repeated back
-    check_text((key, value) if key in EXPORTED else ("unknown field", [key, value]) for key, value in item.items())
+    check_text((key, value) if key in EXPORTED else ("unknown field", [key, value]) for key, value in item.items()
+               if not (key == "project" and value == current))
     if set(item) != set(EXPORTED):
         raise RecordError("its fields are not those of an exported memory")
     scope, owner, tags, source = item["scope"], item["owner"], item["tags"], item["source"]
     if scope not in SCOPES:
         raise RecordError("the scope must be one of %s" % ", ".join(SCOPES))
-    project = _kept("project", item["project"], BODY_MAX)
-    if project == CREW_PROJECT:
+    project = item["project"]  # never tidied when saved: a directory's name may hold any spacing
+    if not isinstance(project, str) or not project or project == CREW_PROJECT:
         raise RecordError("the project must name where the memory came from")
-    if not isinstance(owner, str) or not ROLE_RE.fullmatch(owner) or owner != owner.lower():
-        raise RecordError("the owner must be a role in lower case, or %s" % USER)
-    if scope == "agent" and owner == USER:
-        raise RecordError("an agent memory must belong to a role")
+    if scope != "agent":
+        _kept("owner", owner, OWNER_MAX)  # the first version stored any one line, and nothing rewrote it
+    elif not isinstance(owner, str) or not ROLE_RE.fullmatch(owner) or owner != owner.lower() or owner == USER:
+        raise RecordError("the owner of an agent memory must be a role in lower case")
     if not isinstance(source, dict) or set(source) - set(SOURCE_KEYS):
         raise RecordError("source may only hold %s" % ", ".join(SOURCE_KEYS))
     if item["status"] != "active":

@@ -30,11 +30,12 @@ class Base(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.dir = Path(directory.name)
         self.file = self.dir / "memories.json"
+        self.project = MINE
         self.store = FakeStore()
         self.mine = memory.Memory(self.store, MINE, commit="abc123")
         self.other = memory.Memory(self.store, OTHER)
         opened = mock.patch.object(memory, "open_memory",
-                                   side_effect=lambda *a, **k: memory.Memory(self.store, MINE))
+                                   side_effect=lambda *a, **k: memory.Memory(self.store, self.project))
         opened.start()
         self.addCleanup(opened.stop)
 
@@ -181,6 +182,35 @@ class RestoreTests(Base):
         self.assertEqual((len(self.store.docs), len(self.store.log_book)), (3, 3))
 
 
+class OwnExportTests(Base):
+    """Whatever export writes comes back, however old the memory or odd the project's name."""
+
+    def test_an_owner_as_the_first_version_stored_it_comes_back(self):
+        doc = self.mine.remember(title="Old", body="b")["_id"]
+        self.store.docs[doc].update(owner="Code Reviewer", source={"agent": "Code Reviewer", "session": None,
+                                                                    "commit": None})
+        wide = self.crew()
+        self.store.docs[wide]["owner"] = "Developer"
+        before = self.back_up()
+        self.imported("--approved", "--approved-crew")
+        self.assertEqual(self.store.docs, before)
+
+    def test_the_projects_own_name_never_blocks_its_export(self):
+        for name in ("dir:/home/u/My  Notes ", "github.com/acme/sk-learn-examples-2024-v2"):
+            with self.subTest(name=name):
+                self.project = name
+                self.store.docs.clear()
+                here = memory.Memory(self.store, name)
+                here.remember(title="Own", body="b")
+                wide = here.remember(title="Wide", body="b")["_id"]
+                here.share(wide, 1, "crew", approved=True)
+                if self.file.exists():
+                    self.file.unlink()
+                before = self.back_up()
+                self.imported("--approved", "--approved-crew")
+                self.assertEqual(self.store.docs, before)
+
+
 class ApprovalTests(Base):
     def test_crew_memories_need_their_own_approval(self):
         mine = self.mine.remember(title="t", body="b")["_id"]
@@ -303,8 +333,9 @@ class BadFileTests(Base):
             self.entry(id="ABC"), self.entry(id=7), self.entry(id="0123456789abcdef\n"),
             self.entry(scope="world"), self.entry(scope=["crew"]),
             self.entry(project=""), self.entry(project="*"), self.entry(project=None),
-            self.entry(owner="Developer"), self.entry(owner="two words"), self.entry(owner=None),
-            self.entry(scope="agent", owner="user"),
+            self.entry(owner=""), self.entry(owner="two\nlines"), self.entry(owner="o" * 51), self.entry(owner=None),
+            self.entry(scope="agent", owner="user"), self.entry(scope="agent", owner="Developer"),
+            self.entry(scope="agent", owner="two words"),
             self.entry(title=""), self.entry(title="two\nlines"), self.entry(title="t" * 201),
             self.entry(body=" "), self.entry(body=None), self.entry(body="b" * (records.BODY_MAX + 1)),
             self.entry(body="half \ud800 a pair"),

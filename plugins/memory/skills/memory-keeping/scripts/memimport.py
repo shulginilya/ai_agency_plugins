@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import records
 
@@ -40,19 +40,20 @@ def _load(path: Path) -> Any:
         raise ImportRefused(path, "it is not an export: it cannot be read as JSON")
 
 
-def read(path: Path) -> List[Dict[str, Any]]:
+def read(path: Path, project: Optional[str] = None) -> List[Dict[str, Any]]:
     """The documents of every memory in the file, ready to store. One bad entry refuses the whole file."""
     data = _load(path)
     if not isinstance(data, dict) or set(data) != set(HEADER) or not isinstance(data["memories"], list):
         raise ImportRefused(path, "it is not an export made by /memory:export")
     try:
-        records.check_text((key, data[key]) for key in HEADER[:-1])
+        records.check_text((key, data[key]) for key in HEADER[:-1]
+                           if not (key == "project" and data[key] == project))
     except records.RecordError as exc:
         raise ImportRefused(path, str(exc))
     docs: Dict[str, Dict[str, Any]] = {}
     for number, item in enumerate(data["memories"], 1):
         try:
-            doc = records.from_export(item)
+            doc = records.from_export(item, project)
             if doc["_id"] in docs:
                 raise records.RecordError("its id appears twice")
         except records.RecordError as exc:
