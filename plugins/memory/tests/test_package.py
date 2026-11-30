@@ -50,6 +50,7 @@ class SkillTests(unittest.TestCase):
         self.assertIn("`clean` changes nothing. Show its list and archive only the memories the user approves", skill)
         self.assertIn("%d days after its last confirmation" % (records.STALE_DAYS["status"]
                                                              + records.ARCHIVE_AFTER_STALE), skill)
+        self.assertIn("Show every candidate with its id, version, title, scope and reason", command)
         self.assertIn("Archive only the memories the user approved", command)
         self.assertIn("ask about crew memories separately", command)
         self.assertIn("Add `--approved` only for a crew memory the user said yes to", command)
