@@ -129,8 +129,8 @@
         "path": "claude-code/memory",
         "ref": "dist"
       },
-      "description": "Memory that survives across sessions, kept in a local MongoDB in Docker. Save a fact when asked, for one role, the project or the whole crew; search it, change it with version checks, confirm it is still true (old unconfirmed facts are marked unverified), share it, delete it and see who changed what, export it to a file and import it back. Likely secrets are refused. Use when the user asks to remember, confirm, share or forget something, what was saved earlier, or to set up persistent memory.",
-      "version": "0.6.0",
+      "description": "Memory that survives across sessions, kept in a local MongoDB in Docker. Save a fact when asked, for one role, the project or the crew; search, change, confirm, share, delete, export and import it. Old unconfirmed facts are marked unverified; a cleanup archives only what you approve, and restore brings it back. Likely secrets are refused. Use when the user asks to remember, share, archive or forget something, what was saved earlier, to clean up memory, or to set it up.",
+      "version": "0.7.0",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
