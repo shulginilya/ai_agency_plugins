@@ -1,6 +1,6 @@
 ---
 name: memory-keeping
-description: Keeps facts about a project across sessions in a local MongoDB - saves one when the user explicitly asks, for one role, the project or the whole crew, lists and searches what is saved, reads, changes, confirms, shares and deletes it, marks old facts unverified, cleans up by archiving what the user approves and restores it, shows who changed what, and sets the database up. Use when the user asks to remember, save, update, confirm, share, archive, restore or forget something or to clean up old memories, asks what was remembered or decided in an earlier session or who changed it, wants to search saved memories, or needs to set up or check persistent memory, and at the start of a session that has no memory list yet.
+description: Keeps facts about a project across sessions in a local MongoDB - saves one when the user explicitly asks, for one role, the project or the whole crew, lists and searches what is saved, reads, changes, confirms, shares and deletes it, marks old facts unverified, cleans up by archiving or deleting what the user approves and restores what was archived, shows who changed what, and sets the database up. Use when the user asks to remember, save, update, confirm, share, archive, restore or forget something or to clean up old memories, asks what was remembered or decided in an earlier session or who changed it, wants to search saved memories, or needs to set up or check persistent memory, and at the start of a session that has no memory list yet.
 ---
 
 # Memory keeping
@@ -51,6 +51,7 @@ python <skill-dir>/scripts/memory.py --dir "$PWD" clean
 python <skill-dir>/scripts/memory.py --dir "$PWD" archive <id> --version 5
 python <skill-dir>/scripts/memory.py --dir "$PWD" recall --archived
 python <skill-dir>/scripts/memory.py --dir "$PWD" restore <id> --version 6
+python <skill-dir>/scripts/memory.py --dir "$PWD" purge <id> --version 7
 python <skill-dir>/scripts/memory.py --dir "$PWD" forget <id>
 python <skill-dir>/scripts/memory.py --dir "$PWD" history <id>
 python <skill-dir>/scripts/memory.py --dir "$PWD" export memories.json
@@ -116,10 +117,17 @@ mark.
 
 Run `clean` only when the user asks to review or clean up memory (the script or
 `/memory:clean`; there is no tool for it). `clean` changes nothing. Show its list
-and archive only the memories the user approves, each with the version listed. It
-proposes archiving a `status` 60 days after its last confirmation, and puts a
-stale `fact` or `reference` up for review; it never lists a `preference`,
-`feedback` or pinned memory.
+and archive only the memories the user approves, each with the version listed;
+delete only those approved, with `purge` and the version listed. A deletion
+cannot be undone, so ask for it by itself.
+
+It lists for deletion a memory holding what looks like a secret, and an archived
+one 90 days after it was archived. It proposes archiving a `status` 60 days after
+its last confirmation, and puts a stale `fact` or `reference` up for review; age
+never lists a `preference`, `feedback` or pinned memory.
+
+Never read or print a memory listed as holding a secret, and tell the user to
+replace that credential.
 
 An archived memory leaves the list and search and cannot be read or changed.
 `recall` with `archived` lists them, and `restore` brings one back as it was.
@@ -170,5 +178,6 @@ that bear on the task with `get`.
 
 ## Forgetting
 
-`forget` deletes permanently; there is no restore. Show the memory's title
+`forget` deletes permanently; there is no restore. `purge` is the cleanup's
+deletion and refuses what `clean` would not list for it. Show the memory's title
 first, and delete one id at a time. Its history stays, without its text.

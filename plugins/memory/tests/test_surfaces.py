@@ -19,6 +19,7 @@ import sys
 sys.path.insert(0, str(PLUGIN / "mcp"))
 import server  # noqa: E402
 
+# deleting what a cleanup lists is the script's alone, so no tool can be called into it
 ACTIONS = ["archive", "confirm", "forget", "get", "history", "recall", "remember", "restore", "share", "update"]
 
 
@@ -244,6 +245,35 @@ class CommandTests(Base):
             self.assertIn("approval", err)
             self.ok(name, memory_id, "--version", version, "--approved")
 
+    def test_a_cleanup_deletes_only_what_is_due_and_prints_none_of_its_text(self):
+        memory_id = json.loads(self.ok("remember", "--title", "Prod login", "--body", "b",
+                                       "--agent", "developer"))["saved"]["id"]
+        code, _, err = self.run_cli("purge", memory_id, "--version", "1", "--agent", "developer")
+        self.assertEqual(code, 2)
+        self.assertIn("not due for deletion", err)
+        self.store.docs[memory_id]["body"] = "password=" + "hunter2" + "pass"  # made up
+        shown = self.ok("clean", "--agent", "developer")
+        self.assertIn(memory_id, shown)
+        for text in ("hunter2", "Prod login"):
+            self.assertNotIn(text, shown)
+        out = self.ok("purge", memory_id, "--version", "1", "--agent", "developer", "--session", "s7")
+        self.assertEqual(out.strip(), "deleted: " + memory_id)
+        self.assertNotIn(memory_id, self.store.docs)
+        event = self.store.log_book[-1]
+        self.assertEqual((event["action"], event["actor"], event["session"]), ("forget", "developer", "s7"))
+
+    def test_deleting_a_crew_memory_needs_the_approval_flag(self):
+        memory_id = json.loads(self.ok("remember", "--title", "a", "--body", "b"))["saved"]["id"]
+        self.ok("share", memory_id, "--version", "1", "--to", "crew", "--approved")
+        self.ok("archive", memory_id, "--version", "2", "--approved")
+        self.store.docs[memory_id]["purgeAt"] -= dt.timedelta(days=90)
+        code, _, err = self.run_cli("purge", memory_id, "--version", "3")
+        self.assertEqual(code, 2)
+        self.assertIn("approval", err)
+        self.assertIn(memory_id, self.store.docs)
+        self.ok("purge", memory_id, "--version", "3", "--approved")
+        self.assertNotIn(memory_id, self.store.docs)
+
     def test_a_role_confirms_its_own_memory(self):
         memory_id = json.loads(self.ok("remember", "--title", "a", "--body", "b", "--agent", "developer"))
         memory_id = memory_id["saved"]["id"]
@@ -260,6 +290,7 @@ class CommandTests(Base):
                 (("share", memory_id, "--version", "1", "--to", "agent"), 2, "--to"),
                 (("confirm", memory_id), 2, "--version"),
                 (("archive", memory_id), 2, "--version"),
+                (("purge", memory_id), 2, "--version"),
                 (("restore", memory_id, "--version", "1"), 2, "not archived"),
                 (("confirm", memory_id, "--version", "9"), 2, "at version 1 now"),
                 (("get", memory_id, "--agent", "a b"), 2, "role"),

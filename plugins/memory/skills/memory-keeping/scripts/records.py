@@ -30,6 +30,8 @@ ID_RE = re.compile(r"[0-9a-f]{16}")
 STALE_DAYS = {"status": 30, "fact": 90, "reference": 90}
 KEPT_BY_USE = ("fact", "reference")  # for these a read counts too, until they are stale
 ARCHIVE_AFTER_STALE = 30  # days a status stays stale before a cleanup proposes archiving it
+# how long a memory stays archived before a cleanup lists it for deletion; nothing deletes it by itself
+PURGE_AFTER = dt.timedelta(days=90)
 VERSION_MAX = 2 ** 31 - 1  # far past any real one, and every database number holds it
 # the fields of one memory in an export file, as full() shows it
 EXPORTED = ("id", "scope", "project", "owner", "type", "title", "body", "tags", "source", "status", "pinned",
@@ -59,15 +61,23 @@ def clean_line(text: str) -> str:
     return " ".join("".join(" " if unicodedata.category(c)[0] in "CZ" else c for c in text).split())
 
 
-def _refuse_secrets(values: Iterable) -> None:
+def _secret(values: Iterable) -> Optional[Tuple[str, str]]:
+    """The first (field, kind) among (field, value) pairs that looks like a credential."""
     for field, value in values:
         if isinstance(value, str):
             kind = secretscan.find(value)
             if not kind and field != "body":  # these are stored as one line: scan that form too
                 kind = secretscan.find(clean_line(value))
             if kind:
-                raise SecretFound("the %s looks like it holds %s, so nothing was saved. "
-                                  "Say where the value is kept instead of quoting it." % (field, kind))
+                return field, kind
+    return None
+
+
+def _refuse_secrets(values: Iterable) -> None:
+    found = _secret(values)
+    if found:
+        raise SecretFound("the %s looks like it holds %s, so nothing was saved. "
+                          "Say where the value is kept instead of quoting it." % found)
 
 
 def _refuse_oversize(values: Iterable) -> None:
@@ -386,13 +396,60 @@ def cleanup_advice(doc: Dict[str, Any], now: Optional[dt.datetime] = None) -> Op
     return "archive", "a status not confirmed for %d days" % days
 
 
-def candidates(docs: List[Dict[str, Any]], now: Optional[dt.datetime] = None) -> List[Dict[str, Any]]:
-    """A cleanup's dry run: what to archive first, then what to review, the longest unconfirmed first."""
+def secret_in(doc: Dict[str, Any]) -> Optional[str]:
+    """What a stored memory holds that saving would refuse today, naming the field and none of its text."""
+    fields = [("title", doc["title"]), ("body", doc["body"]), ("owner", doc["owner"])]
+    fields += [("tags", tag) for tag in doc["tags"]]
+    fields += [("source", value) for value in (doc.get("source") or {}).values()]
+    found = _secret((field, value[:BODY_MAX] if isinstance(value, str) else value) for field, value in fields)
+    return "the %s looks like it holds %s" % found if found else None
+
+
+def _days_archived_if_due(doc: Dict[str, Any], shelved: Optional[dt.datetime],
+                          now: Optional[dt.datetime]) -> Optional[int]:
+    """How long ago a memory now due for deletion was archived, or None. "shelved" is when the log says it was,
+    which counts only for one that carries no date of its own."""
+    if doc["status"] != ARCHIVED:
+        return None
+    due = doc.get("purgeAt") or (shelved + PURGE_AFTER if shelved else None)
+    now = now or dt.datetime.now(dt.timezone.utc)
+    if due is None or now < due:
+        return None
+    return (now - (due - PURGE_AFTER)).days
+
+
+def deletion_reason(doc: Dict[str, Any], shelved: Optional[dt.datetime],
+                    now: Optional[dt.datetime] = None) -> Optional[str]:
+    """Why an archived memory is due for deletion, or None."""
+    days = _days_archived_if_due(doc, shelved, now)
+    return None if days is None else "archived %d days ago" % days
+
+
+def _for_deletion(doc: Dict[str, Any], reason: str) -> Dict[str, Any]:
+    """A memory that holds a likely secret, as a cleanup lists it: nothing here is its text."""
+    return {"id": doc["_id"], "version": doc["version"], "scope": doc["scope"],
+            "createdAt": _plain(doc["createdAt"]), "suggestion": "delete", "reason": reason}
+
+
+def candidates(docs: List[Dict[str, Any]], shelved: Optional[Dict[str, dt.datetime]] = None,
+               now: Optional[dt.datetime] = None) -> List[Dict[str, Any]]:
+    """A cleanup's dry run: likely secrets to delete, then what is due for deletion, then what to archive and
+    what to review, the oldest first."""
     found = []
     for doc in docs:
-        advice = cleanup_advice(doc, now)
+        secret = secret_in(doc)
+        if secret:  # listed once, and never beside its title or an excerpt
+            found.append(((0, 0), _for_deletion(doc, secret)))
+            continue
+        since = (shelved or {}).get(doc["_id"])
+        days = _days_archived_if_due(doc, since, now)
+        if days is not None:
+            due = deletion_reason(doc, since, now)
+            found.append(((1, -days), dict(summary(doc), suggestion="delete", reason=due)))
+            continue
+        advice = cleanup_advice(doc, now) if doc["status"] == ACTIVE else None
         if advice:
-            order = (advice[0] != "archive", -_unconfirmed_days(doc, now))
+            order = (2 if advice[0] == "archive" else 3, -_unconfirmed_days(doc, now))
             found.append((order, dict(summary(doc), suggestion=advice[0], reason=advice[1])))
     return [shown for _, shown in sorted(found, key=lambda pair: pair[0])]
 
