@@ -267,6 +267,8 @@ class CommandTests(Base):
         self.ok("share", memory_id, "--version", "1", "--to", "crew", "--approved")
         self.ok("archive", memory_id, "--version", "2", "--approved")
         self.store.docs[memory_id]["purgeAt"] -= dt.timedelta(days=90)
+        for event in self.store.log_book:
+            event["at"] -= dt.timedelta(days=90)
         code, _, err = self.run_cli("purge", memory_id, "--version", "3")
         self.assertEqual(code, 2)
         self.assertIn("approval", err)

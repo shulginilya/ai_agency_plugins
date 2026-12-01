@@ -316,10 +316,12 @@ class MongoTests(unittest.TestCase):
             self.mine.archive(memory_id, 1)
         now = dt.datetime.now(dt.timezone.utc)
         collection.update_one({"_id": due}, {"$set": {"purgeAt": now - dt.timedelta(seconds=5)}})
+        self.store.database["memory_events"].update_many(
+            {"memory": due}, {"$set": {"at": now - dt.timedelta(days=90, seconds=5)}})  # its whole history
         collection.update_one({"_id": legacy}, {"$set": {"purgeAt": None}})  # as 0.7.0 archived it
         self.assertEqual([c["id"] for c in self.mine.clean()], [due])
         self.store.database["memory_events"].update_many(
-            {"memory": legacy, "action": "shelve"}, {"$set": {"at": now - dt.timedelta(days=95)}})
+            {"memory": legacy}, {"$set": {"at": now - dt.timedelta(days=95)}})
         self.assertEqual([c["id"] for c in self.mine.clean()], [legacy, due])
         value = "hunter2" + "pass"  # made up
         collection.update_one({"_id": live}, {"$set": {"body": "password=" + value}})

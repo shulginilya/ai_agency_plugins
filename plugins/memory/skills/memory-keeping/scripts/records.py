@@ -407,15 +407,18 @@ def secret_in(doc: Dict[str, Any]) -> Optional[str]:
 
 def _days_archived_if_due(doc: Dict[str, Any], shelved: Optional[dt.datetime],
                           now: Optional[dt.datetime]) -> Optional[int]:
-    """How long ago a memory now due for deletion was archived, or None. "shelved" is when the log says it was,
-    which counts only for one that carries no date of its own."""
+    """How long ago a memory now due for deletion was archived, or None. "shelved" is when the log says it was.
+
+    Where the log and the memory's own date differ, the later one counts: 0.7.0 archives without a date, and
+    leaves an earlier one behind when it restores and archives again.
+    """
     if doc["status"] != ARCHIVED:
         return None
-    due = doc.get("purgeAt") or (shelved + PURGE_AFTER if shelved else None)
+    dates = [when for when in (doc.get("purgeAt"), shelved + PURGE_AFTER if shelved else None) if when]
     now = now or dt.datetime.now(dt.timezone.utc)
-    if due is None or now < due:
+    if not dates or now < max(dates):
         return None
-    return (now - (due - PURGE_AFTER)).days
+    return (now - (max(dates) - PURGE_AFTER)).days
 
 
 def deletion_reason(doc: Dict[str, Any], shelved: Optional[dt.datetime],

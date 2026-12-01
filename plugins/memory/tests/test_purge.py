@@ -53,6 +53,13 @@ class RuleTests(unittest.TestCase):
         self.assertIsNone(records.deletion_reason(doc, NOW - days(89), NOW))
         self.assertIsNone(records.deletion_reason(doc, None, NOW))
 
+    def test_where_the_date_and_the_history_differ_the_later_one_counts(self):
+        old_date = self.document(status="archived", purgeAt=NOW - days(100))
+        self.assertIsNone(records.deletion_reason(old_date, NOW - days(1), NOW))
+        late_date = self.document(status="archived", purgeAt=NOW + days(1))
+        self.assertIsNone(records.deletion_reason(late_date, NOW - days(400), NOW))
+        self.assertEqual(records.deletion_reason(old_date, NOW - days(95), NOW), "archived 95 days ago")
+
     def test_an_active_memory_is_never_due_by_age(self):
         doc = self.document(purgeAt=NOW - days(500))
         self.assertIsNone(records.deletion_reason(doc, NOW - days(500), NOW))
@@ -70,8 +77,16 @@ class Base(unittest.TestCase):
         """A memory archived this many days ago."""
         memory_id = self.saved(**given)
         self.mine.archive(memory_id, 1, agent=given.get("agent"))
-        self.store.docs[memory_id]["purgeAt"] -= days(ago)
+        self.age(memory_id, ago)
         return memory_id
+
+    def age(self, memory_id, ago):
+        """As if this many days had passed: the deletion date and the history both move back."""
+        if self.store.docs[memory_id]["purgeAt"]:
+            self.store.docs[memory_id]["purgeAt"] -= days(ago)
+        for event in self.store.log_book:
+            if event["memory"] == memory_id:
+                event["at"] -= days(ago)
 
     def leaked(self, field="body", **changes):
         """A stored memory that holds what saving would refuse today."""
@@ -139,6 +154,42 @@ class ClockTests(Base):
         self.mine.purge(memory_id, 2)
         self.assertNotIn(memory_id, self.store.docs)
 
+    def test_a_date_an_older_version_left_behind_does_not_shorten_the_90_days(self):
+        memory_id = self.archived(200)
+        left_behind = self.store.docs[memory_id]["purgeAt"]
+        self.mine.restore(memory_id, 2)
+        self.mine.archive(memory_id, 3)
+        self.store.docs[memory_id]["purgeAt"] = left_behind  # 0.7.0 changes the status alone
+        self.assertEqual(self.listed(), {})
+        self.refused(records.RecordError, memory_id, 4)
+        self.age(memory_id, 90)
+        self.assertEqual(self.listed()[memory_id]["reason"], "archived 90 days ago")
+
+    def test_an_archiving_before_a_restore_a_deletion_or_an_import_does_not_count(self):
+        memory_id = self.archived(0)
+        self.store.docs[memory_id]["purgeAt"] = None  # as 0.7.0 archived it
+        self.age(memory_id, 200)
+        exported = dict(self.store.docs[memory_id])
+        self.assertIn(memory_id, self.listed())
+        history = [dict(event) for event in self.store.log_book]
+        for ending in ("restore", "forget", "import"):
+            with self.subTest(ending=ending):
+                self.store.docs[memory_id] = dict(exported)
+                self.store.log_book[:] = [dict(event) for event in history]
+                self.assertIn(memory_id, self.listed())
+                if ending == "restore":
+                    self.mine.restore(memory_id, 2)
+                    self.store.docs[memory_id].update(status="archived", version=2)  # and the log missed it
+                elif ending == "forget":
+                    self.mine.forget(memory_id)
+                    self.store.docs[memory_id] = dict(exported)
+                else:
+                    del self.store.docs[memory_id]
+                    self.mine.import_memories([dict(exported)])
+                    self.assertEqual(self.store.log_book[-1]["action"], "import")
+                self.assertEqual(self.listed(), {})
+                self.refused(records.RecordError, memory_id, 2)
+
     def test_the_newest_archiving_counts_and_no_history_means_never(self):
         memory_id = self.archived(0)
         self.mine.restore(memory_id, 2)
@@ -182,6 +233,13 @@ class SecretTests(Base):
         for text in (VALUE, "Prod login", "SEED"):
             self.assertNotIn(text, written)
 
+    def test_an_archived_one_is_deleted_at_once_too(self):
+        memory_id = self.archived(0)
+        self.store.docs[memory_id]["tags"] = [SECRET]
+        self.assertIn("looks like it holds", self.listed()[memory_id]["reason"])
+        self.mine.purge(memory_id, 2)
+        self.assertNotIn(memory_id, self.store.docs)
+
     def test_they_come_first_then_the_due_then_the_rest(self):
         old = self.saved(title="Old status", type="status")
         self.store.docs[old]["confirmedAt"] -= days(61)
@@ -222,16 +280,18 @@ class PurgeTests(Base):
             return found
 
         self.store.get = raced
+        events = len(self.store.log_book)
         with self.assertRaises(memory.StaleVersion) as caught:
             self.mine.purge(memory_id, 2)
         self.assertIn("at version 5 now", str(caught.exception))
         self.assertIn(memory_id, self.store.docs)
+        self.assertEqual(len(self.store.log_book), events)  # what was not deleted is not logged as deleted
 
     def test_a_crew_memory_needs_the_users_approval(self):
         memory_id = self.saved()
         self.mine.share(memory_id, 1, "crew", approved=True)
         self.mine.archive(memory_id, 2, approved=True)
-        self.store.docs[memory_id]["purgeAt"] -= days(90)
+        self.age(memory_id, 90)
         for approved in (False, None, "yes", 1):
             with self.subTest(approved=approved):
                 message = self.refused(memory.NotApproved, memory_id, 3, approved=approved)

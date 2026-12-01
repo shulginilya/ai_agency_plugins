@@ -54,6 +54,7 @@ import store as store_module  # noqa: E402
 ID_RE = re.compile(r"^[0-9a-f]{16}$")
 SKILL_DIR = Path(__file__).resolve().parent.parent
 INDEX_FETCH = 300  # more than the list can hold of the shortest entries
+COMINGS_AND_GOINGS = ("remember", "import", "shelve", "restore", "forget")  # what puts a memory in or out of use
 RECALL_MAX = 50
 
 
@@ -114,11 +115,12 @@ class Memory:
         return records.candidates(docs, shelved)
 
     def _shelved(self, role: Optional[str], doc: Dict[str, Any]) -> Optional[dt.datetime]:
-        """When the log says an archived memory without a deletion date, as 0.7.0 left it, was last archived."""
-        if doc["status"] != records.ARCHIVED or doc.get("purgeAt"):
+        """When an archived memory was archived, if that is the last the log says of its coming and going."""
+        if doc["status"] != records.ARCHIVED:
             return None
         events = self.store.events(records.visible_events(self.project, role), doc["_id"], RECALL_MAX)
-        return next((event["at"] for event in events if event["action"] == "shelve"), None)
+        last = next((event for event in events if event["action"] in COMINGS_AND_GOINGS), None)
+        return last["at"] if last and last["action"] == "shelve" else None
 
     def purge(self, memory_id: Any, version: Any, agent: Any = None, approved: Any = False,
               session: Any = None) -> None:
