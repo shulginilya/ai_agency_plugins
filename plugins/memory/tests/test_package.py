@@ -54,6 +54,12 @@ class SkillTests(unittest.TestCase):
         self.assertIn("Archive only the memories the user approved", command)
         self.assertIn("ask about crew memories separately", command)
         self.assertIn("Add `--approved` only for a crew memory the user said yes to", command)
+        self.assertIn("Ask about deletions apart from archiving, and say that a deletion cannot be undone", command)
+        self.assertIn("Delete only the memories the user approved", command)
+        self.assertIn("Never read or print a memory listed as holding a secret", command)
+        self.assertIn("delete only those approved, with `purge` and the version listed", skill)
+        self.assertIn("Never read or print a memory listed as holding a secret", skill)
+        self.assertIn("%d days after it was archived" % records.PURGE_AFTER.days, skill)
 
     def test_exporting_needs_an_explicit_request(self):
         self.assertIn("Run `export` only on an explicit request from the user", flat(SKILL))
@@ -75,7 +81,7 @@ class SkillTests(unittest.TestCase):
     def test_every_action_has_a_script_form(self):
         text = SKILL.read_text(encoding="utf-8")
         for action in ("recall", "get", "remember", "update", "confirm", "share", "forget", "history", "export",
-                       "import", "clean", "archive", "restore"):
+                       "import", "clean", "archive", "restore", "purge"):
             with self.subTest(action=action):
                 self.assertIn('scripts/memory.py --dir "$PWD" %s' % action, text)
 

@@ -309,6 +309,35 @@ class MongoTests(unittest.TestCase):
         self.assertEqual(collection.find_one({"_id": doc["_id"]}), dict(before, version=3))
         self.assertEqual(self.mine.count(), 2)
 
+    def test_a_cleanup_deletes_what_is_due_or_leaked_and_nothing_else(self):
+        collection = self.store.database["memories"]
+        due, young, legacy, live = (self.mine.remember(title="Kestrel %d" % n, body="x")["_id"] for n in range(4))
+        for memory_id in (due, young, legacy):
+            self.mine.archive(memory_id, 1)
+        now = dt.datetime.now(dt.timezone.utc)
+        collection.update_one({"_id": due}, {"$set": {"purgeAt": now - dt.timedelta(seconds=5)}})
+        self.store.database["memory_events"].update_many(
+            {"memory": due}, {"$set": {"at": now - dt.timedelta(days=90, seconds=5)}})  # its whole history
+        collection.update_one({"_id": legacy}, {"$set": {"purgeAt": None}})  # as 0.7.0 archived it
+        self.assertEqual([c["id"] for c in self.mine.clean()], [due])
+        self.store.database["memory_events"].update_many(
+            {"memory": legacy}, {"$set": {"at": now - dt.timedelta(days=95)}})
+        self.assertEqual([c["id"] for c in self.mine.clean()], [legacy, due])
+        value = "hunter2" + "pass"  # made up
+        collection.update_one({"_id": live}, {"$set": {"body": "password=" + value}})
+        listed = self.mine.clean()
+        self.assertEqual([c["id"] for c in listed], [live, legacy, due])
+        self.assertNotIn(value, records.result_json(candidates=listed))
+        with self.assertRaises(records.RecordError):
+            self.mine.purge(young, 2)
+        with self.assertRaises(memory.StaleVersion):
+            self.mine.purge(due, 1)
+        for memory_id, version in ((live, 1), (legacy, 2), (due, 2)):
+            self.mine.purge(memory_id, version)
+        self.assertEqual([d["_id"] for d in collection.find()], [young])
+        self.assertEqual(self.mine.history(live)[0]["action"], "forget")
+        self.assertNotIn(value, repr(list(self.store.database["memory_events"].find())))
+
     def test_events_of_the_same_instant_are_still_newest_first(self):
         self.store.database["memory_events"].drop_indexes()  # they end in the same order, and would hide the sort
         with mock.patch.object(records, "dt", Frozen):

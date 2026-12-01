@@ -69,7 +69,7 @@ These steps do not apply to a database set in `AI_AGENCY_MEMORY_URI`.
 | Command | `/memory:setup` | Create, upgrade or repair the database |
 | Command | `/memory:pause` | Stop the database setup made; every memory is kept, and it stays stopped until resumed |
 | Command | `/memory:resume` | Start it again and wait until it answers |
-| Command | `/memory:clean` | Lists old memories that could be archived, and archives only those you approve |
+| Command | `/memory:clean` | Lists old memories and likely secrets, and archives or deletes only what you approve |
 | Command | `/memory:status` | Does it answer, and how many project and crew memories there are |
 | Command | `/memory:export <file>` | Writes the project and crew memories (and a named role's) to a new JSON file for you alone, and warns when others may be able to read it |
 | Command | `/memory:import <file>` | Lists what an exported file would add and skip, and writes only after you approve |
@@ -114,12 +114,19 @@ and the limits cannot be changed.
 
 | Memory | What it says |
 | --- | --- |
+| Holds what looks like a secret, archived or not | To delete now; shown without any of its text |
+| Archived 90 days ago or more | To delete |
 | `status` not confirmed for 60 days | Proposed for archive |
 | Stale `fact` or `reference` | For your review |
 | Others, and pinned memories | Not listed |
 
-Only what you approve is archived, a crew memory with its own approval. An
-archived memory is left out of the session list, search and the count, and cannot
+Only what you approve is archived or deleted, a crew memory with its own
+approval. A deletion cannot be undone; its history stays, without text. Restoring
+takes a memory off the 90 day clock, and archiving it again starts it anew.
+Replace any credential found: copies may remain in exports, earlier sessions and
+the database's own files. The check knows only the shapes `remember` refuses.
+
+An archived memory is left out of the session list, search and the count, and cannot
 be read or changed. `recall` with `archived` lists them, `restore` brings one back
 with its text, scope and dates, and `forget` deletes it. Nothing is archived or
 deleted by itself. An export holds archived memories and an import keeps them
@@ -153,7 +160,8 @@ and the write is refused if the file changed since it was listed.
 - Nothing backs the volume up by itself: `/memory:export` writes a copy that
   `/memory:import` can load. It holds neither other projects' memories nor the
   log. Memory files in other formats cannot be imported.
-- Archived memories are kept until you delete them.
+- Archived memories are kept until you delete them, with `forget` or a cleanup
+  you approve.
 
 ## Tests
 

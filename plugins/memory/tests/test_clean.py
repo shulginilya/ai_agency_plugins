@@ -109,7 +109,9 @@ class ArchiveTests(Base):
         memory_id = self.saved("status", 61)
         before = self.kept(memory_id)
         done = self.mine.archive(memory_id, 1, session="s1")
-        self.assertEqual(self.kept(memory_id), dict(before, status="archived", version=2))
+        after = self.kept(memory_id)
+        self.assertIsNotNone(after["purgeAt"])  # the deletion date, which test_purge holds
+        self.assertEqual(after, dict(before, status="archived", version=2, purgeAt=after["purgeAt"]))
         self.assertEqual(done["version"], 2)
         event = self.store.log_book[-1]
         self.assertEqual((event["action"], event["memory"], event["version"], event["session"]),

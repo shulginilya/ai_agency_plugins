@@ -11,6 +11,7 @@
     memory.py [--dir DIR] clean [--agent A]
     memory.py [--dir DIR] archive ID --version N
     memory.py [--dir DIR] restore ID --version N
+    memory.py [--dir DIR] purge ID --version N
     memory.py [--dir DIR] share ID --version N --to project|crew
     memory.py [--dir DIR] forget ID
     memory.py [--dir DIR] history [ID] [--limit N] [--agent A]
@@ -20,12 +21,13 @@
 import writes nothing without --approved and the code its preview printed, so only
 the listed file is written, and no crew memory without --approved-crew too: give
 each only after the user saw the list and approved it.
-clean only lists what could be archived. update, confirm, archive, restore,
+clean only lists what could be deleted or archived. purge deletes for good, and
+only what clean lists for deletion. update, confirm, archive, restore, purge,
 share and forget also take --agent, --session and --approved. DIR picks the
 project (default: CLAUDE_PROJECT_DIR, else the current directory). Run remember,
-update, confirm, archive, restore, share and forget only when the user explicitly
-asks, and give --approved only after the user approved a change to a crew
-memory.
+update, confirm, archive, restore, purge, share and forget only when the user
+explicitly asks, and give --approved only after the user approved a change to a
+crew memory.
 
 Exit status: 0 done, 1 memory is unavailable or there is no such memory, 2 bad input.
 """
@@ -52,6 +54,7 @@ import store as store_module  # noqa: E402
 ID_RE = re.compile(r"^[0-9a-f]{16}$")
 SKILL_DIR = Path(__file__).resolve().parent.parent
 INDEX_FETCH = 300  # more than the list can hold of the shortest entries
+COMINGS_AND_GOINGS = ("remember", "import", "shelve", "restore", "forget")  # what puts a memory in or out of use
 RECALL_MAX = 50
 
 
@@ -105,8 +108,38 @@ class Memory:
         return doc
 
     def clean(self, agent: Any = None) -> List[Dict[str, Any]]:
-        """What a cleanup would propose or put up for review. Nothing is written."""
-        return records.candidates(self.store.everything(self._with_status(self._visible(agent), records.ACTIVE)))
+        """What a cleanup would delete, archive or put up for review. Nothing is written."""
+        role = records.role(agent)
+        docs = self.store.everything(records.visible(self.project, role))
+        shelved = {doc["_id"]: self._shelved(role, doc) for doc in docs}
+        return records.candidates(docs, shelved)
+
+    def _shelved(self, role: Optional[str], doc: Dict[str, Any]) -> Optional[dt.datetime]:
+        """When an archived memory was archived, if that is the last the log says of its coming and going."""
+        if doc["status"] != records.ARCHIVED:
+            return None
+        events = self.store.events(records.visible_events(self.project, role), doc["_id"], RECALL_MAX)
+        last = next((event for event in events if event["action"] in COMINGS_AND_GOINGS), None)
+        return last["at"] if last and last["action"] == "shelve" else None
+
+    def purge(self, memory_id: Any, version: Any, agent: Any = None, approved: Any = False,
+              session: Any = None) -> None:
+        """Delete for good a memory a cleanup lists for deletion, still at the version it listed."""
+        role, session = records.role(agent), records.session(session)
+        visible = records.visible(self.project, role)
+        version = self._version(version)
+        doc = self._find(visible, memory_id)
+        if doc["scope"] == "crew" and approved is not True:
+            raise NotApproved("deleting")
+        if doc["version"] != version:
+            raise StaleVersion(doc["version"])
+        if not (records.secret_in(doc) or records.deletion_reason(doc, self._shelved(role, doc))):
+            raise records.RecordError("that memory is not due for deletion: a cleanup deletes only one archived for "
+                                      "%d days or holding a likely secret; forget deletes any other"
+                                      % records.PURGE_AFTER.days)
+        if self.store.delete(visible, memory_id, version) is None:
+            raise self._lost(visible, memory_id)
+        self._log("forget", doc, role, session)
 
     @staticmethod
     def _with_status(visible: List[Dict[str, str]], status: str) -> List[Dict[str, str]]:
@@ -137,7 +170,9 @@ class Memory:
             raise NotApproved(doing)
         if doc["version"] != version:
             raise StaleVersion(doc["version"])
-        changed = self._change(visible, memory_id, version, {"status": status})
+        archiving = status == records.ARCHIVED
+        due = dt.datetime.now(dt.timezone.utc) + records.PURGE_AFTER if archiving else None
+        changed = self._change(visible, memory_id, version, {"status": status, "purgeAt": due})
         self._log(action, changed, role, session)
         return changed
 
@@ -389,6 +424,9 @@ def _run(service: Memory, args: argparse.Namespace) -> None:
         print(records.result_json(events=[records.event_view(e) for e in events]))
     elif command == "clean":
         print(records.result_json(candidates=service.clean(args.agent)))
+    elif command == "purge":
+        service.purge(args.id, args.version, agent=args.agent, approved=args.approved, session=args.session)
+        print("deleted: %s" % args.id)
     elif command == "forget":
         service.forget(args.id, agent=args.agent, approved=args.approved, session=args.session)
         print("forgotten: %s" % args.id)
@@ -441,9 +479,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     confirm = commands.add_parser("confirm")
     archive = commands.add_parser("archive")
     restore = commands.add_parser("restore")
+    purge = commands.add_parser("purge")
     share = commands.add_parser("share")
     forget = commands.add_parser("forget")
-    for command in (get, update, confirm, archive, restore, share, forget):
+    for command in (get, update, confirm, archive, restore, purge, share, forget):
         command.add_argument("id")
     for command in (remember, update):
         new = command is remember
@@ -454,15 +493,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     tags = update.add_mutually_exclusive_group()
     tags.add_argument("--tag", action="append", help="repeat; replaces every tag")
     tags.add_argument("--no-tags", action="store_true")
-    for command in (update, confirm, archive, restore, share):
+    for command in (update, confirm, archive, restore, purge, share):
         command.add_argument("--version", type=int, required=True, help="the version you read")
     share.add_argument("--to", required=True, choices=records.SCOPES[1:])
     for command in (recall, get, history, export, importing, clean, remember, update, confirm, archive, restore,
-                    share, forget):
+                    purge, share, forget):
         command.add_argument("--agent", help="your role")
-    for command in (importing, remember, update, confirm, archive, restore, share, forget):
+    for command in (importing, remember, update, confirm, archive, restore, purge, share, forget):
         command.add_argument("--session")
-    for command in (update, confirm, archive, restore, share, forget):
+    for command in (update, confirm, archive, restore, purge, share, forget):
         command.add_argument("--approved", action="store_true", help="the user approved this crew change")
     args = parser.parse_args(argv)
     args.dir = args.dir or os.getcwd()
