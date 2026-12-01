@@ -7,12 +7,13 @@ import json
 import re
 import secrets
 import unicodedata
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import secretscan
 
 TYPES = ("fact", "status", "preference", "feedback", "reference")
 SCOPES = ("agent", "project", "crew")  # narrowest first
+ACTIVE, ARCHIVED = "active", "archived"  # a memory's status; only active ones are listed and searched
 USER = "user"  # the caller that has no role
 CREW_PROJECT = "*"  # where crew memories are filed; no repository or directory has this name
 ROLE_MAX = 50
@@ -28,6 +29,7 @@ ID_RE = re.compile(r"[0-9a-f]{16}")
 # days after which a memory not confirmed is stale; a preference, feedback or pinned one never is
 STALE_DAYS = {"status": 30, "fact": 90, "reference": 90}
 KEPT_BY_USE = ("fact", "reference")  # for these a read counts too, until they are stale
+ARCHIVE_AFTER_STALE = 30  # days a status stays stale before a cleanup proposes archiving it
 VERSION_MAX = 2 ** 31 - 1  # far past any real one, and every database number holds it
 # the fields of one memory in an export file, as full() shows it
 EXPORTED = ("id", "scope", "project", "owner", "type", "title", "body", "tags", "source", "status", "pinned",
@@ -219,8 +221,8 @@ def from_export(item: Any) -> Dict[str, Any]:
         raise RecordError("the owner of an agent memory must be a role in lower case")
     if not isinstance(source, dict) or set(source) - set(SOURCE_KEYS):
         raise RecordError("source may only hold %s" % ", ".join(SOURCE_KEYS))
-    if item["status"] != "active":
-        raise RecordError("the status must be active")
+    if item["status"] not in (ACTIVE, ARCHIVED):
+        raise RecordError("the status must be %s or %s" % (ACTIVE, ARCHIVED))
     if not isinstance(item["pinned"], bool):
         raise RecordError("pinned must be true or false")
     version = item["version"]
@@ -270,6 +272,8 @@ def _listed(doc: Dict[str, Any]) -> str:
         kind += ["crew", 'from "%s"' % origin]
     if doc["pinned"]:
         kind.append("pinned")
+    if doc["status"] == ARCHIVED:
+        kind.append(ARCHIVED)
     kind.append("confirmed %s" % doc["confirmedAt"].date().isoformat())
     return "  - [%s] (%s) %s" % (doc["_id"], ", ".join(kind), _shown(doc["title"]))
 
@@ -331,7 +335,7 @@ def build(project: str, title: Any, body: Any, type: Any = "fact", tags: Any = N
     return {
         "_id": secrets.token_hex(8), "scope": scope, "project": project,
         "owner": _line("owner", owner, OWNER_MAX), "type": type, "title": title, "body": body, "tags": tags,
-        "source": cleaned, "status": "active", "pinned": False, "version": 1, "createdAt": now,
+        "source": cleaned, "status": ACTIVE, "pinned": False, "version": 1, "createdAt": now,
         "confirmedAt": now, "usedAt": None, "reviewAfter": None, "supersededBy": None, "purgeAt": None,
     }
 
@@ -354,20 +358,50 @@ def full(doc: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def stale(doc: Dict[str, Any], now: Optional[dt.datetime] = None) -> bool:
-    """Whether a memory has gone unconfirmed so long that it should be checked before it is relied on."""
-    limit = STALE_DAYS.get(doc["type"])
-    if limit is None or doc.get("pinned"):
-        return False
+def _unconfirmed_days(doc: Dict[str, Any], now: Optional[dt.datetime]) -> Optional[int]:
+    """Whole days since a memory last counted as confirmed, or None when its age never matters."""
+    if doc["type"] not in STALE_DAYS or doc.get("pinned"):
+        return None
     last = doc["confirmedAt"]
     if doc["type"] in KEPT_BY_USE and doc.get("usedAt"):
         last = max(last, doc["usedAt"])
-    return ((now or dt.datetime.now(dt.timezone.utc)) - last).days >= limit
+    return ((now or dt.datetime.now(dt.timezone.utc)) - last).days
+
+
+def stale(doc: Dict[str, Any], now: Optional[dt.datetime] = None) -> bool:
+    """Whether a memory has gone unconfirmed so long that it should be checked before it is relied on."""
+    days = _unconfirmed_days(doc, now)
+    return days is not None and days >= STALE_DAYS[doc["type"]]
+
+
+def cleanup_advice(doc: Dict[str, Any], now: Optional[dt.datetime] = None) -> Optional[Tuple[str, str]]:
+    """What a cleanup says about an active memory: ("archive" or "review", why), or None to leave it out."""
+    days = _unconfirmed_days(doc, now)
+    if days is None or days < STALE_DAYS[doc["type"]]:
+        return None
+    if doc["type"] != "status":
+        return "review", "a %s neither confirmed nor read for %d days" % (doc["type"], days)
+    if days < STALE_DAYS["status"] + ARCHIVE_AFTER_STALE:
+        return None
+    return "archive", "a status not confirmed for %d days" % days
+
+
+def candidates(docs: List[Dict[str, Any]], now: Optional[dt.datetime] = None) -> List[Dict[str, Any]]:
+    """A cleanup's dry run: what to archive first, then what to review, the longest unconfirmed first."""
+    found = []
+    for doc in docs:
+        advice = cleanup_advice(doc, now)
+        if advice:
+            order = (advice[0] != "archive", -_unconfirmed_days(doc, now))
+            found.append((order, dict(summary(doc), suggestion=advice[0], reason=advice[1])))
+    return [shown for _, shown in sorted(found, key=lambda pair: pair[0])]
 
 
 def _marked(doc: Dict[str, Any], shown: Dict[str, Any]) -> Dict[str, Any]:
     if stale(doc):
         shown["unverified"] = True
+    if doc.get("status") == ARCHIVED:
+        shown["archived"] = True
     return shown
 
 

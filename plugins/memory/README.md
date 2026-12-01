@@ -63,11 +63,13 @@ These steps do not apply to a database set in `AI_AGENCY_MEMORY_URI`.
 | MCP | `remember`, `recall`, `get`, `forget` | Save, search, read and delete |
 | MCP | `update`, `share` | Change a memory, or widen who sees it, both checked against its version |
 | MCP | `confirm` | Say a memory is still true, checked against its version |
-| MCP | `history` | Who saved, changed, confirmed (`reconfirm`), shared, forgot or imported memories, without their text |
+| MCP | `archive`, `restore` | Put a memory away, or bring it back as it was, checked against its version |
+| MCP | `history` | Who saved, changed, confirmed (`reconfirm`), archived (`shelve`), restored, shared, forgot or imported memories, without their text |
 | Hook | `SessionStart` | Lists project memories, then crew ones, newest first, in at most 8,000 characters; when both do not fit, each gets half (Claude Code only) |
 | Command | `/memory:setup` | Create, upgrade or repair the database |
 | Command | `/memory:pause` | Stop the database setup made; every memory is kept, and it stays stopped until resumed |
 | Command | `/memory:resume` | Start it again and wait until it answers |
+| Command | `/memory:clean` | Lists old memories that could be archived, and archives only those you approve |
 | Command | `/memory:status` | Does it answer, and how many project and crew memories there are |
 | Command | `/memory:export <file>` | Writes the project and crew memories (and a named role's) to a new JSON file for you alone, and warns when others may be able to read it |
 | Command | `/memory:import <file>` | Lists what an exported file would add and skip, and writes only after you approve |
@@ -83,10 +85,11 @@ project), or its root directory when it has no remote.
 | `project` | Every agent on the repository | `remember` without a role, or `share` |
 | `crew` | Every agent on every repository | `share`, approved by you |
 
-Sharing only widens. Changing, confirming or forgetting a crew memory needs
-your approval too. Two changes from one version never overwrite each other: the second is
-refused. Every change adds one entry to the log, which the plugin never edits or
-deletes. A change that cannot be logged still happens, and the result says so.
+Sharing only widens. Changing, confirming, archiving, restoring or forgetting a
+crew memory needs your approval too. Two changes from one version never overwrite
+each other: the second is refused. Every change adds one entry to the log, which
+the plugin never edits or deletes. A change that cannot be logged still happens,
+and the result says so.
 
 ## Unverified memories
 
@@ -102,8 +105,25 @@ is trusted.
 
 `confirm` or `update` removes the mark. Reading never changes the confirmation
 date: it keeps a fact that is not yet marked in use, and leaves a marked one
-marked. Search and the session list do not count as use. Nothing is archived or
-deleted, an export holds no mark, and the limits cannot be changed.
+marked. Search and the session list do not count as use. An export holds no mark,
+and the limits cannot be changed.
+
+## Cleaning up
+
+`/memory:clean` first lists, changing nothing:
+
+| Memory | What it says |
+| --- | --- |
+| `status` not confirmed for 60 days | Proposed for archive |
+| Stale `fact` or `reference` | For your review |
+| Others, and pinned memories | Not listed |
+
+Only what you approve is archived, a crew memory with its own approval. An
+archived memory is left out of the session list, search and the count, and cannot
+be read or changed. `recall` with `archived` lists them, `restore` brings one back
+with its text, scope and dates, and `forget` deletes it. Nothing is archived or
+deleted by itself. An export holds archived memories and an import keeps them
+archived; versions before 0.7.0 refuse such a file.
 
 ## Importing
 
@@ -133,7 +153,7 @@ and the write is refused if the file changed since it was listed.
 - Nothing backs the volume up by itself: `/memory:export` writes a copy that
   `/memory:import` can load. It holds neither other projects' memories nor the
   log. Memory files in other formats cannot be imported.
-- Archiving old memories, cleanup and restoring them are later phases.
+- Archived memories are kept until you delete them.
 
 ## Tests
 
