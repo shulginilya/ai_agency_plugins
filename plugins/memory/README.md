@@ -73,6 +73,7 @@ These steps do not apply to a database set in `AI_AGENCY_MEMORY_URI`.
 | Command | `/memory:status` | Does it answer, and how many project and crew memories there are |
 | Command | `/memory:export <file>` | Writes the project and crew memories (and a named role's) to a new JSON file for you alone, and warns when others may be able to read it |
 | Command | `/memory:import <file>` | Lists what an exported file would add and skip, and writes only after you approve |
+| Command | `/memory:import-notes [folder]` | Lists what the notes in a folder of markdown files, by default Claude Code's memory folder for the project, would add and leave out, and writes only after you approve |
 
 A project is its git `origin` remote (HTTPS and SSH forms are the same
 project), or its root directory when it has no remote.
@@ -159,6 +160,21 @@ refuses, and not project names it recognises as such, so read a file you did not
 write. The list shows each memory's confirmation date and whether it is pinned,
 and the write is refused if the file changed since it was listed.
 
+## Importing notes
+
+`/memory:import-notes` brings in the notes agents already keep as markdown files:
+Claude Code's memory folder for the project (`~/.claude/projects/<project>/memory`,
+or under `CLAUDE_CONFIG_DIR`), or a folder you name. Only the `.md` files directly
+in it are read, never subfolders or links, and never changed. A file with a Claude
+memory header is one memory titled by its description, and one without is split
+at each heading. `user` notes become preferences, `feedback` and `reference` keep
+their type, and the rest become facts in this project, tagged `imported`.
+`MEMORY.md`, the index, is skipped. The list shows what would be added and what
+is left out, and why, and the write is refused if a file changed since it was
+listed. A section that looks like a secret is left out, never shown. A memory's id comes
+from its file and heading, so a second run adds nothing, and an edited file is not
+imported again: update that memory instead.
+
 ## Limits
 
 - Projects, roles and scopes keep memories organised. They are not a security
@@ -174,7 +190,7 @@ and the write is refused if the file changed since it was listed.
   however the drive is mounted. The command warns then.
 - Nothing backs the volume up by itself: `/memory:export` writes a copy that
   `/memory:import` can load. It holds neither other projects' memories nor the
-  log. Memory files in other formats cannot be imported.
+  log. Notes in markdown files come in through `/memory:import-notes`; other formats cannot be imported.
 - Archived memories are kept until you delete them, with `forget` or a cleanup
   you approve.
 

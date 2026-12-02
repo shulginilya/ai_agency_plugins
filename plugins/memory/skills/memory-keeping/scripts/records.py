@@ -313,6 +313,19 @@ def import_preview(path: Any, plan: Dict[str, List[Dict[str, Any]]], code: str) 
     return "\n".join(out)
 
 
+def notes_preview(path: Any, plan: Dict[str, List[Dict[str, Any]]], skipped: List[Tuple[str, str]], code: str) -> str:
+    """What importing a folder of notes would do: the import's list, then what was left out of it and why.
+
+    File names are the folder's: data, like the titles.
+    """
+    out = import_preview(path, plan, code).split("\n")
+    last = out.pop()
+    if skipped:
+        out.append("left out %d:" % len(skipped))
+        out += ["  - %s: %s" % (_shown(name), why) for name, why in skipped]
+    return "\n".join(out + [last])
+
+
 def import_done(path: Any, plan: Dict[str, List[Dict[str, Any]]]) -> str:
     skipped = ["%d %s" % (len(plan[kind]), why) for kind, why in
                (("existing", "whose id already exists"), ("elsewhere", "of another project"),
