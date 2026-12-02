@@ -181,6 +181,11 @@ Pause or resume memory only when the user asks: `/memory:pause` stops the
 database setup made and keeps every memory, `/memory:resume` starts it. When
 memory says it is paused, say so once and carry on without it.
 
+## Search by meaning
+
+If `recall` returns a `warning` saying search by meaning could not be used, tell the user and rely on the word
+matches. Never turn the setting on or off yourself: it is the user's to run (`setup_db.py --meaning on|off`).
+
 ## What never to save
 
 - Secrets of any kind: keys, tokens, passwords, connection strings. `remember`

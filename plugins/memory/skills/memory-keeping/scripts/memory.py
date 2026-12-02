@@ -45,6 +45,7 @@ from typing import Any, Dict, List, Mapping, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import memconfig  # noqa: E402
+import meaning  # noqa: E402
 import memexport  # noqa: E402
 import memimport  # noqa: E402
 import memnotes  # noqa: E402
@@ -80,8 +81,11 @@ class StaleVersion(records.RecordError):
 
 
 class Memory:
-    def __init__(self, store: Any, project: str, commit: Optional[str] = None, root: Optional[Path] = None):
+    def __init__(self, store: Any, project: str, commit: Optional[str] = None, root: Optional[Path] = None,
+                 by_meaning: Optional[meaning.Settings] = None, embedder: Any = meaning.embed):
         self.root = root
+        self.by_meaning = by_meaning  # None: off, and nothing is sent anywhere
+        self._embedder = embedder
         self._looked: Dict[str, bool] = {}  # which cited paths are gone, asked once
         self.store = store
         self.project = project
@@ -238,7 +242,19 @@ class Memory:
         visible = self._with_status(self._visible(agent), records.ARCHIVED if archived else records.ACTIVE)
         if not query or not query.strip():
             return self._noted(self.store.recent(visible, limit))
-        return self._noted(self.store.search(visible, query, limit))
+        found = self.store.search(visible, query, limit)
+        if self.by_meaning and len(found) < limit:
+            found += self._by_meaning(visible, query, limit - len(found), {doc["_id"] for doc in found})
+        return self._noted(found)
+
+    def _by_meaning(self, visible: List[Dict[str, str]], query: str, room: int, taken: set) -> List[Dict[str, Any]]:
+        """The memories close in meaning that the words did not find; the word matches stand when this cannot run."""
+        try:
+            close = meaning.find(self.store, visible, query, self.by_meaning, self._embedder)
+        except (meaning.Unavailable, store_module.Unavailable) as exc:
+            self.warning = "search by meaning is on but could not be used (%s): these are word matches only" % exc
+            return []
+        return [doc for doc in close if doc["_id"] not in taken][:room]
 
     @staticmethod
     def _limit(limit: Any) -> int:
@@ -441,8 +457,12 @@ def open_memory(directory: Path, env: Mapping[str, str] = os.environ) -> Memory:
         except store_module.Unavailable:
             store.close()
             raise store_module.Unavailable("memory is paused: run /memory:resume")
+    try:
+        by_meaning = meaning.from_config(memconfig.load(env))
+    except memconfig.ConfigError:
+        by_meaning = None
     return Memory(store, memproject.identify(directory), commit=memproject.head_commit(directory),
-                  root=memproject.root(directory))
+                  root=memproject.root(directory), by_meaning=by_meaning)
 
 
 def _run(service: Memory, args: argparse.Namespace) -> None:

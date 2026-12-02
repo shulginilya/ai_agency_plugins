@@ -34,6 +34,7 @@ from urllib.parse import urlsplit
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 
+import meaning  # noqa: E402
 import memconfig  # noqa: E402
 import store as store_module  # noqa: E402
 
@@ -193,9 +194,9 @@ def exclusive(path: Path) -> Iterator[None]:
 
 def one_at_a_time(method: Callable) -> Callable:
     @functools.wraps(method)
-    def locked(self: "Setup", *args):
+    def locked(self: "Setup", *args, **kwargs):
         with exclusive(memconfig.lock_path(self.env)):
-            return method(self, *args)
+            return method(self, *args, **kwargs)
     return locked
 
 
@@ -404,6 +405,35 @@ class Setup:
                  else "Nothing changed. Memory is ready.")
         return changed
 
+    @one_at_a_time
+    def meaning(self, on: bool, url: str = meaning.DEFAULT_URL, model: str = meaning.DEFAULT_MODEL,
+                embedder: Callable = meaning.embed) -> bool:
+        """Turn search by meaning on or off. On is saved only when the local Ollama server makes a vector."""
+        config = self._config()
+        if not on:
+            if "meaning" not in config:
+                self.log("Search by meaning is already off. Nothing changed.")
+                return False
+            memconfig.save({k: v for k, v in config.items() if k != "meaning"}, self.env)
+            self.log("Search by meaning is off. Nothing is sent to any server.")
+            return True
+        try:
+            address = meaning.check_address(url)
+        except ValueError as exc:
+            raise SetupError(str(exc))
+        try:
+            embedder(meaning.Settings(address, model), ["test"])
+        except meaning.Unavailable as exc:
+            raise SetupError("%s. Start Ollama and run `ollama pull %s`; nothing was saved" % (exc, model))
+        wanted = {"on": True, "url": address, "model": model}
+        if config.get("meaning") == wanted:
+            self.log("Search by meaning is already on. Nothing changed.")
+            return False
+        memconfig.save(dict(config, meaning=wanted), self.env)
+        self.log("Search by meaning is on, using %s on %s. Only titles, bodies and queries go to that server."
+                 % (model, address))
+        return True
+
     def _hosted(self, uri: str) -> bool:
         """Check a hosted database's login and make its indexes; True when it had none."""
         state = self.check(uri)
@@ -516,7 +546,7 @@ class Setup:
             found = None
         if not found:
             self._require_free(port)
-        wanted = {"uri": uri, "port": port}
+        wanted = dict(config, uri=uri, port=port)  # the other settings stay
         if config != wanted:
             memconfig.save(wanted, self.env)  # before the database exists, so a broken run can resume
             changed = True
@@ -621,10 +651,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     action.add_argument("--port", type=int, help="the port on 127.0.0.1 (default %d)" % DEFAULT_PORT)
     action.add_argument("--pause", action="store_true", help="stop the database setup made; keeps every memory")
     action.add_argument("--resume", action="store_true", help="start it again")
+    action.add_argument("--meaning", choices=("on", "off"),
+                        help="search by meaning, with vectors from an Ollama server on this machine")
+    parser.add_argument("--model", default=meaning.DEFAULT_MODEL, help="the Ollama model for --meaning on")
+    parser.add_argument("--ollama-url", default=meaning.DEFAULT_URL, help="its address; it must be on this machine")
     action.add_argument("--atlas", action="store_true",
                         help="use a hosted MongoDB; the connection string is asked for at a hidden prompt")
     args = parser.parse_args(argv)
-    name = "pause" if args.pause else "resume" if args.resume else "atlas" if args.atlas else "setup"
+    name = ("pause" if args.pause else "resume" if args.resume else "atlas" if args.atlas
+            else "meaning" if args.meaning else "setup")
     try:
         tool = Setup(os.environ)
         if name == "atlas":
@@ -632,6 +667,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 raise SetupError("it asks for the connection string at a hidden prompt, so it needs a terminal: "
                                  "run it yourself, with `! python <path>/setup_db.py --atlas` in the session")
             tool.atlas(_hidden("Connection string (it is not shown): "))
+        elif name == "meaning":
+            tool.meaning(args.meaning == "on", args.ollama_url, args.model)
         elif name == "setup":
             tool.run(port=args.port)
         else:

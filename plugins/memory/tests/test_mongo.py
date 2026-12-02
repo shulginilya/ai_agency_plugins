@@ -309,6 +309,15 @@ class MongoTests(unittest.TestCase):
         self.assertEqual(collection.find_one({"_id": doc["_id"]}), dict(before, version=3))
         self.assertEqual(self.mine.count(), 2)
 
+    def test_vectors_are_kept_apart_from_the_memory_and_deleted_with_it(self):
+        doc = self.mine.remember(title="Automobile upkeep", body="Change the oil.")
+        self.store.save_vectors([(doc["_id"], "mark-1", [1.0, 0.0])])
+        self.store.save_vectors([(doc["_id"], "mark-2", [0.0, 1.0])])  # replaces, never adds a second
+        self.assertEqual(self.store.vectors([doc["_id"], "nothing"]), {doc["_id"]: ("mark-2", [0.0, 1.0])})
+        self.assertNotIn("vector", self.store.database["memories"].find_one({"_id": doc["_id"]}))
+        self.mine.forget(doc["_id"])
+        self.assertEqual(self.store.vectors([doc["_id"]]), {})
+
     def test_a_cleanup_points_out_repeated_and_out_of_date_memories(self):
         with tempfile.TemporaryDirectory() as root:
             service = memory.Memory(self.store, "github.com/o/mine", root=Path(root))

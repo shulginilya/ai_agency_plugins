@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 SERVER_NAME = "memory"
-SERVER_VERSION = "0.11.0"
+SERVER_VERSION = "0.12.0"
 DEFAULT_PROTOCOL = "2025-06-18"
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -166,7 +166,8 @@ def tool_remember(arguments: Dict[str, Any]) -> str:
 def tool_recall(arguments: Dict[str, Any]) -> str:
     with _open() as service:
         found = service.recall(**_given(arguments, "query", "limit", "agent", "archived"))
-    return records.result_json(memories=[records.summary(doc) for doc in found])
+        extra = {"warning": service.warning} if service.warning else {}
+    return records.result_json(memories=[records.summary(doc) for doc in found], **extra)
 
 
 def tool_get(arguments: Dict[str, Any]) -> str:

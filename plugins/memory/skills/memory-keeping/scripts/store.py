@@ -11,6 +11,7 @@ Clauses = List[Dict[str, str]]
 
 DATABASE = "agent_memory"
 COLLECTION = "memories"
+VECTORS = "memory_vectors"  # made from a memory's text for search by meaning; derived, so safe to lose
 EVENTS = "memory_events"  # the audit log: added to and read, never changed or deleted here
 AUTH_CODES = (13, 18)  # Unauthorized, AuthenticationFailed
 # The log, newest first. Times stop at the millisecond, so a memory's version breaks a tie; a forget keeps the
@@ -50,6 +51,7 @@ class MongoStore:
             self.database = db
             self._memories = db[COLLECTION]
             self._events = db[EVENTS]
+            self._vectors = db[VECTORS]
 
     @contextlib.contextmanager
     def _errors(self) -> Iterator[None]:
@@ -158,7 +160,22 @@ class MongoStore:
     def delete(self, visible: Clauses, memory_id: str, version: int) -> Optional[Dict[str, Any]]:
         """The deleted document, or None when it is gone or no longer at that version."""
         with self._errors():
-            return self._memories.find_one_and_delete({"_id": memory_id, "version": version, "$or": visible})
+            gone = self._memories.find_one_and_delete({"_id": memory_id, "version": version, "$or": visible})
+            if gone is not None:
+                self._vectors.delete_one({"_id": memory_id})  # what was made from its text goes with it
+            return gone
+
+    def vectors(self, ids: List[str]) -> Dict[str, Any]:
+        """{id: (what it was made from, vector)} for the memories that have one."""
+        with self._errors():
+            return {doc["_id"]: (doc["mark"], doc["vector"])
+                    for doc in self._vectors.find({"_id": {"$in": ids}})}
+
+    def save_vectors(self, items: List[Any]) -> None:
+        with self._errors():
+            for memory_id, mark, vector in items:
+                self._vectors.replace_one({"_id": memory_id}, {"_id": memory_id, "mark": mark, "vector": vector},
+                                          upsert=True)
 
     def log(self, event: Dict[str, Any]) -> None:
         with self._errors():

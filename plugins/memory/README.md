@@ -35,6 +35,31 @@ port taken. If stopping the database takes too long, pause says so and memory
 stays marked as paused. Only one of setup, pause and resume works on the
 database at a time: another says so and stops.
 
+## Search by meaning
+
+By default `recall` matches words. With search by meaning on, it also returns
+memories close in meaning to the query, after the word matches: "car" can find
+"automobile upkeep". It is off until you turn it on, and then it needs
+[Ollama](https://ollama.com) running on this machine with an embedding model:
+
+```
+ollama pull nomic-embed-text
+python setup_db.py --meaning on      # --model NAME to use another model
+python setup_db.py --meaning off
+```
+
+Turning it on saves the setting only if the local server makes a vector. **What
+leaves the machine:** nothing. A memory's title and body, and your query, are
+sent only to the Ollama server, and its address must be this machine
+(`127.0.0.1`, `localhost` or `::1`, `--ollama-url` to change the port): any other
+address is refused, and proxy settings are ignored. While it is off, nothing is
+sent anywhere. Who may see what is unchanged: only memories word search could
+return are looked at, and the vector of a deleted memory is deleted with it.
+Vectors are made on the first search that needs them (up to 200 at a time) and
+kept in the `memory_vectors` collection until the memory's text changes; the
+collection is derived data and safe to drop. If Ollama does not answer, `recall`
+gives the word matches and says why. `/memory:setup` keeps the setting.
+
 ## A hosted database (Atlas)
 
 To share memory between machines, use a hosted MongoDB Atlas database (any plan,

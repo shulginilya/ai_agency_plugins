@@ -98,7 +98,17 @@ class FakeStore:
         if doc is None or doc["version"] != version:
             return None
         del self.docs[memory_id]
+        getattr(self, "kept", {}).pop(memory_id, None)
         return doc
+
+    def vectors(self, ids):
+        return {i: self.kept[i] for i in ids if i in getattr(self, "kept", {})}
+
+    def save_vectors(self, items):
+        self.kept = getattr(self, "kept", {})
+        self.saves = getattr(self, "saves", 0) + 1
+        for memory_id, mark, vector in items:
+            self.kept[memory_id] = (mark, vector)
 
     def mark_used(self, visible, memory_id, when):
         if self.get(visible, memory_id) is not None:
