@@ -26,6 +26,7 @@ import socket
 import subprocess
 import sys
 import time
+import warnings
 from pathlib import Path
 from typing import Callable, Iterator, List, Mapping, NamedTuple, Optional, Tuple
 from urllib.parse import urlsplit
@@ -434,6 +435,8 @@ class Setup:
         if local:
             saved["local"] = local  # the local container's password, so going back is not locked out
         memconfig.save(saved, self.env)
+        with contextlib.suppress(FileNotFoundError):  # a pause of the local database does not carry over
+            memconfig.paused_path(self.env).unlink()
         self.log("Memory now uses the hosted database. Docker was left alone. Restart the session so the "
                  "memory tools load it.")
         return True
@@ -599,6 +602,16 @@ class Setup:
         return created
 
 
+def _hidden(prompt: str) -> str:
+    """Ask without showing the answer; where the terminal cannot hide it, stop rather than echo it."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass(prompt).strip()
+        except getpass.GetPassWarning:
+            raise SetupError("this terminal cannot hide what you type, so nothing was asked. Run it in another terminal")
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -618,7 +631,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             if not sys.stdin.isatty():
                 raise SetupError("it asks for the connection string at a hidden prompt, so it needs a terminal: "
                                  "run it yourself, with `! python <path>/setup_db.py --atlas` in the session")
-            tool.atlas(getpass.getpass("Connection string (it is not shown): ").strip())
+            tool.atlas(_hidden("Connection string (it is not shown): "))
         elif name == "setup":
             tool.run(port=args.port)
         else:

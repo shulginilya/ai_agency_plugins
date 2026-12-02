@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import contextlib
+import getpass
 import io
 import os
 import stat
 import sys
 import unittest
+import warnings
 from unittest import mock
 
 import helpers  # noqa: F401
@@ -62,6 +64,13 @@ class SavingTests(AtlasCase):
         self.assertIn("hosted", "\n".join(self.lines))
         for cmd in self.machine.commands:
             self.assertNotIn(PASSWORD, " ".join(cmd))
+
+    def test_a_pause_of_the_local_database_does_not_outlive_the_switch(self):
+        self.setup()
+        setup_db.Setup(self.env, run=self.machine.run, sleep=lambda s: None, log=lambda m: None).pause()
+        self.assertTrue(memconfig.paused(self.env))
+        self.tool().atlas(URI)
+        self.assertFalse(memconfig.paused(self.env))
 
     def test_the_local_database_credentials_are_kept(self):
         self.setup()
@@ -156,6 +165,24 @@ class PromptTests(AtlasCase):
         self.assertEqual(code, 1)
         ask.assert_not_called()
         self.assertIn("terminal", output)
+        self.assertFalse(memconfig.config_path(self.env).exists())
+
+    def test_a_terminal_that_cannot_hide_the_input_stops_before_anything_is_typed_in(self):
+        out, err = io.StringIO(), io.StringIO()
+        stdin = mock.Mock()
+        stdin.isatty.return_value = True
+
+        def echoing(prompt):
+            warnings.warn("Can not control echo on the terminal.", getpass.GetPassWarning)
+            return URI
+
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(sys, "stdin", stdin), \
+                mock.patch("getpass.getpass", side_effect=echoing), \
+                mock.patch.object(setup_db, "Setup", side_effect=lambda env: self.tool(env=env)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = setup_db.main(["--atlas"])
+        self.assertEqual(code, 1)
+        self.assertNotIn(PASSWORD, out.getvalue() + err.getvalue())
         self.assertFalse(memconfig.config_path(self.env).exists())
 
     def test_a_bad_string_is_reported_without_it(self):
