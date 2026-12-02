@@ -130,7 +130,7 @@
         "ref": "dist"
       },
       "description": "Memory that survives across sessions, kept in a local MongoDB in Docker. Save a fact when asked, for one role, the project or the crew; search, change, confirm, share, delete, export and import it. Old unconfirmed facts are marked unverified; a cleanup flags repeated and out-of-date ones, and archives or deletes only what you approve. Likely secrets are refused. Use when the user asks to remember, share, archive or forget something, what was saved earlier, to clean up memory, or to set it up.",
-      "version": "0.10.0",
+      "version": "0.11.0",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
