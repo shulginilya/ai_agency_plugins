@@ -410,12 +410,15 @@ def _words(doc: Dict[str, Any]) -> frozenset:
     return frozenset(word.lower() for word in _WORD.findall("%s %s" % (doc["title"], doc["body"])))
 
 
+def _shared(one: frozenset, other: frozenset) -> float:
+    union = len(one | other)
+    return len(one & other) / union if union else 0.0
+
+
 def overlap(first: Dict[str, Any], second: Dict[str, Any]) -> float:
     """The share of the distinct words of two memories' titles and texts that both use, case and punctuation
     ignored."""
-    one, other = _words(first), _words(second)
-    union = len(one | other)
-    return len(one & other) / union if union else 0.0
+    return _shared(_words(first), _words(second))
 
 
 def _is_path(text: str) -> bool:
@@ -458,11 +461,14 @@ def _relations(docs: List[Dict[str, Any]]) -> Dict[str, Tuple[str, str, float]]:
     found: Dict[str, Tuple[str, str, float]] = {}
     for group in groups.values():
         group = sorted(group, key=_recency, reverse=True)[:COMPARED]  # newest first
+        words = {doc["_id"]: _words(doc) for doc in group}  # each found once, not once per pair
+        titles = {doc["_id"]: _title(doc) for doc in group}
         for index, older in enumerate(group):
             overlapping = None
             for newer in group[:index]:
-                share = overlap(older, newer)
-                kind = ("merge" if share >= MERGE_OVERLAP else "replace" if _title(older) == _title(newer)
+                share = _shared(words[older["_id"]], words[newer["_id"]])
+                kind = ("merge" if share >= MERGE_OVERLAP
+                        else "replace" if titles[older["_id"]] == titles[newer["_id"]]
                         else "overlap" if share >= REVIEW_OVERLAP else None)
                 if kind in ("merge", "replace"):
                     found[older["_id"]] = (kind, newer["_id"], share)
@@ -532,17 +538,25 @@ def candidates(docs: List[Dict[str, Any]], shelved: Optional[Dict[str, dt.dateti
             kept.append(doc)
     relations = _relations(kept)
     titles = {doc["_id"]: doc["title"] for doc in kept}
+    pointing: Dict[str, str] = {}  # each memory archived behind another, and the one at the end of its chain
+    for doc_id, relation in relations.items():
+        if relation[0] in ("merge", "replace"):
+            by = relation[1]
+            while by in relations and relations[by][0] in ("merge", "replace"):  # that one is archived too
+                by = relations[by][1]
+            pointing[doc_id] = by
+    pointed_to = set(pointing.values())
     for doc in kept:
         relation = relations.get(doc["_id"])
         advice = cleanup_advice(doc, now)
+        if advice and advice[0] == "archive" and doc["_id"] in pointed_to:  # not archived under what points to it
+            advice = ("review", advice[1] + "; the memories it replaces point to it")
         gone = (missing or {}).get(doc["_id"])
         shown: Optional[Dict[str, Any]] = None
         order = (0, 0)
-        if relation and relation[0] in ("merge", "replace"):
+        if doc["_id"] in pointing:
             kind, newer, _ = relation
-            by = newer
-            while by in relations and relations[by][0] in ("merge", "replace"):  # that one is archived too
-                by = relations[by][1]
+            by = pointing[doc["_id"]]
             reason = ("near-identical to the newer %s" if kind == "merge"
                       else "replaced by the newer %s, which has the same title") % newer
             shown = dict(summary(doc), suggestion=kind, reason=reason, by=by, byTitle=titles[by])

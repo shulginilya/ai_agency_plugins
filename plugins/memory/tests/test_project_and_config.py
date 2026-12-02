@@ -71,6 +71,17 @@ class DirectoryTests(unittest.TestCase):
             self.assertEqual(memproject.identify(root).lower(), expected.lower())
             self.assertEqual(memproject.identify(root / "sub").lower(), expected.lower())
 
+    def test_the_root_is_the_repositorys_top_from_any_subdirectory_and_the_directory_outside_git(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp).resolve() / "repo"
+            (top / "a" / "b").mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(top)], check=True)
+            self.assertEqual(memproject.root(top / "a" / "b").resolve(), top)
+            self.assertEqual(memproject.root(top).resolve(), top)
+            plain = Path(tmp) / "plain"
+            plain.mkdir()
+            self.assertEqual(memproject.root(plain), plain)
+
     def test_outside_git_it_is_the_directory_itself(self):
         with tempfile.TemporaryDirectory() as tmp:
             os.environ["GIT_CEILING_DIRECTORIES"] = str(Path(tmp).resolve().parent)

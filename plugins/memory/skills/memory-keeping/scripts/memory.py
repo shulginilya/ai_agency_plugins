@@ -81,6 +81,7 @@ class StaleVersion(records.RecordError):
 class Memory:
     def __init__(self, store: Any, project: str, commit: Optional[str] = None, root: Optional[Path] = None):
         self.root = root
+        self._looked: Dict[str, bool] = {}  # which cited paths are gone, asked once
         self.store = store
         self.project = project
         self.commit = commit
@@ -124,18 +125,29 @@ class Memory:
         """
         if self.root is None or (doc["scope"] == "crew" and doc.get("origin") != self.project):
             return None
-        top = self.root.resolve()
         for cited in records.cited_files(doc):
-            if cited.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", cited):
-                continue
-            path = (top / cited).resolve()
-            try:
-                path.relative_to(top)
-            except ValueError:
-                continue
-            if not path.exists():
+            if self._is_gone(cited):
                 return cited
         return None
+
+    def _is_gone(self, cited: str) -> bool:
+        """Whether a path the project names is no longer there; False when it cannot be told.
+
+        The written path is judged first, and one that is absolute or leaves the project is never looked at.
+        """
+        if cited not in self._looked:
+            inside = os.path.normpath(cited)
+            gone = False
+            if not (cited.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", cited) or os.path.isabs(inside)
+                    or inside == os.pardir or inside.startswith(os.pardir + os.sep)):
+                try:
+                    os.stat(os.path.join(str(self.root), inside))
+                except (FileNotFoundError, NotADirectoryError):
+                    gone = True
+                except (OSError, ValueError):  # unreadable, or a name the system will not take: not told
+                    pass
+            self._looked[cited] = gone
+        return self._looked[cited]
 
     def _noted(self, docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """These memories, each marked with the file it cites that is gone."""

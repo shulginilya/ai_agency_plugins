@@ -130,6 +130,7 @@ class MergeTests(Base):
         found = self.listed()
         self.assertEqual({k: (v["suggestion"], v["by"]) for k, v in found.items()},
                          {x: ("merge", z), y: ("merge", z)})
+        self.assertEqual(found[x]["byTitle"], "Three")  # the end of the chain, not its neighbour
 
     def test_memories_of_different_owners_in_one_scope_are_not_compared(self):
         body = " ".join(words("w", 20))
@@ -184,6 +185,22 @@ class MergeTests(Base):
         self.assertEqual(set(self.listed()), {newer})
 
 
+class WorkTests(Base):
+    def test_a_memorys_words_are_found_once_however_many_it_is_compared_with(self):
+        for n in range(30):
+            self.saved(title="Memory %d" % n, body=" ".join(words("w%d_" % n, 5)))
+        real = records._words
+        calls = []
+
+        def counting(doc):
+            calls.append(doc["_id"])
+            return real(doc)
+
+        with mock.patch.object(records, "_words", counting):
+            self.assertEqual(self.mine.clean(), [])
+        self.assertLessEqual(len(calls), 30)
+
+
 class ReplaceAndOverlapTests(Base):
     def test_the_same_title_and_type_with_other_text_is_replaced_by_the_newer(self):
         older = self.saved(title="Deploy window", body="Fridays are frozen for releases.")
@@ -202,6 +219,19 @@ class ReplaceAndOverlapTests(Base):
         self.store.docs[newer]["body"] = " ".join(words("w", 2))  # 2 of 4
         self.assertEqual(self.listed(), {})
 
+    def test_the_closest_overlap_is_the_one_named(self):
+        base = words("w", 20)
+        older = self.saved(title="Alpha", body=" ".join(base))
+        closer = self.saved(title="Beta", body=" ".join(base[:17] + ["x1", "x2"]))  # 17 of 24 distinct words
+        newest = self.saved(title="Gamma", body=" ".join(base[:15]))  # 15 of 22: the weaker overlap, and newer
+        found = self.listed()
+        self.assertEqual(found[older]["suggestion"], "review")
+        self.assertEqual((found[older]["other"], found[older]["reason"]),
+                         (closer, "its words overlap %d%% with the newer %s" % (
+                             round(records.overlap(self.store.docs[older], self.store.docs[closer]) * 100), closer)))
+        self.assertGreater(records.overlap(self.store.docs[older], self.store.docs[closer]),
+                           records.overlap(self.store.docs[older], self.store.docs[newest]))
+
     def test_they_come_after_what_is_deleted_and_before_the_rest(self):
         old_status = self.saved(title="Old status", body="alpha beta", type="status")
         self.store.docs[old_status]["confirmedAt"] -= dt.timedelta(days=70)
@@ -209,6 +239,19 @@ class ReplaceAndOverlapTests(Base):
         leaked = self.saved(title="Leak", body="x")
         self.store.docs[leaked]["body"] = "password=" + "hunter2" + "pass"  # saving would refuse it
         self.assertEqual([c["id"] for c in self.mine.clean()], [leaked, older, old_status])
+
+    def test_a_memory_others_point_to_is_not_proposed_for_archive(self):
+        body = " ".join(words("w", 20))
+        older = self.saved(title="Deploy state", body=body + " extra", type="status")
+        newer = self.saved(title="Deploy state", body=body, type="status")
+        self.store.docs[older]["confirmedAt"] -= dt.timedelta(days=120)
+        self.store.docs[newer]["confirmedAt"] -= dt.timedelta(days=100)
+        found = self.listed()
+        self.assertEqual((found[older]["suggestion"], found[older]["by"]), ("merge", newer))
+        self.assertEqual(found[newer]["suggestion"], "review")
+        self.assertNotIn("by", found[newer])
+        self.assertIn("a status not confirmed for 100 days", found[newer]["reason"])
+        self.assertIn("the memories it replaces point to it", found[newer]["reason"])
 
     def test_each_memory_is_listed_once(self):
         older, newer = self.saved(title="Alpha", body="a b c"), self.saved(title="Alpha", body="a b c")
@@ -262,6 +305,15 @@ class ArchiveBehindTests(Base):
         self.untouched(older, records.RecordError, lambda: self.mine.archive(older, 2, by=project, approved=True))
         self.assertEqual(self.mine.archive(older, 2, by=newer, approved=True)["supersededBy"], newer)
 
+    def test_another_owner_of_the_same_scope_cannot_be_pointed_to(self):
+        body = " ".join(words("w", 20))
+        mine, theirs = (self.saved(title="Seed rule", body=body, agent=role) for role in ("developer", "qa"))
+        self.mine.share(mine, 1, "project", agent="developer")
+        self.mine.share(theirs, 1, "project", agent="qa")
+        message = self.untouched(mine, records.RecordError,
+                                 lambda: self.mine.archive(mine, 2, agent="developer", by=theirs))
+        self.assertIn("same scope and owner", message)
+
     def test_the_target_changing_meanwhile_does_not_matter_but_the_version_does(self):
         older, newer = self.pair()
         self.untouched(older, memory.StaleVersion, lambda: self.mine.archive(older, 9, by=newer))
@@ -296,7 +348,9 @@ class MissingFileTests(Base):
         memory_id = self.saved(body="See `docs/`.")
         self.assertEqual(self.mine.recall("")[0]["missingFile"], "docs/")
         (self.root / "docs").mkdir()
-        self.assertNotIn("missingFile", self.mine.recall("")[0])
+        self.assertEqual(self.mine.recall("")[0]["missingFile"], "docs/")  # answers are kept for one call
+        fresh = memory.Memory(self.store, MINE, root=self.root)
+        self.assertNotIn("missingFile", fresh.recall("")[0])
 
     def test_the_reason_adds_to_one_the_memory_already_has(self):
         memory_id = self.saved(title="Old status", body="In `src/b.py`.", type="status")
@@ -306,21 +360,63 @@ class MissingFileTests(Base):
         self.assertTrue(entry["reason"].endswith("; it cites `src/b.py`, which no longer exists"))
 
     def test_nothing_outside_the_project_is_looked_at(self):
-        memory_id = self.saved(body="`../secret.txt` `%s` `~/x.py` `src/../../secret.txt` `C:/a.py`" % self.outside)
+        for body in ("`../` `../secret.txt` `%s` `~/x.py` `src/../../secret.txt`" % self.outside,
+                     "`src/../../` `C:/a.py` `../../../../outside/z.py`"):  # five citations are looked at at most
+            memory_id = self.saved(body=body)
         looked = []
-        exists = Path.exists
+        spied = {name: getattr(os, name) for name in ("stat", "lstat", "readlink", "scandir", "listdir")}
 
-        def watching(path, *args, **kwargs):
-            looked.append(str(path))
-            return exists(path, *args, **kwargs)
+        def watching(name):
+            def spy(path, *args, **kwargs):
+                looked.append(str(path))
+                return spied[name](path, *args, **kwargs)
+            return spy
 
-        with mock.patch.object(Path, "exists", watching):
+        with mock.patch.multiple(os, **{name: watching(name) for name in spied}):
             shown = self.mine.recall("")[0]
             self.mine.get(memory_id)
             self.mine.index()
             self.mine.clean()
         self.assertNotIn("missingFile", shown)
-        self.assertEqual([p for p in looked if "secret.txt" in p or "x.py" in p or "C:" in p], [])
+        top = str(self.root)
+        # the project folder itself and what is in it may be read; nothing beside or above it
+        self.assertEqual([p for p in looked if not os.path.normpath(p).startswith(top) and "tmp" in p.lower()], [])
+        self.assertEqual([p for p in looked if "secret.txt" in p or "outside" in p or "x.py" in p], [])
+
+    def test_a_path_that_cannot_be_checked_is_skipped_not_raised(self):
+        locked = self.root / "locked"
+        locked.mkdir()
+        (locked / "x.py").write_text("x", encoding="utf-8")
+        long_name = "a" * 300
+        self.saved(title="Locked", body="In `locked/x.py`, and `%s.py`, and `src/b.py`." % long_name)
+        self.saved(title="Long", body="In `%s.py`." % long_name)
+        try:
+            os.chmod(locked, 0)
+            if os.name != "nt" and os.access(locked / "x.py", os.R_OK):
+                self.skipTest("this account reads everything")
+            found = {d["title"]: d for d in self.mine.recall("")}
+            self.assertEqual(found["Locked"].get("missingFile"), "src/b.py")  # the others cannot be told
+            self.assertNotIn("missingFile", found["Long"])
+            self.mine.get(found["Long"]["_id"])
+            self.mine.index()
+            self.assertEqual({c["id"] for c in self.mine.clean()}, {found["Locked"]["_id"]})
+        finally:
+            os.chmod(locked, 0o755)
+
+    def test_a_path_is_looked_up_once_however_many_memories_cite_it(self):
+        for n in range(5):
+            self.saved(title="Memory %d" % n, body="In `src/a.py` and `src/b.py`.")
+        looked = []
+        stat = os.stat
+
+        def watching(path, *args, **kwargs):
+            looked.append(str(path))
+            return stat(path, *args, **kwargs)
+
+        with mock.patch.object(os, "stat", watching):
+            self.assertEqual(len(self.mine.recall("")), 5)
+        self.assertEqual(sum(1 for p in looked if p.endswith("b.py")), 1)
+        self.assertEqual(sum(1 for p in looked if p.endswith("a.py")), 1)
 
     @unittest.skipUnless(hasattr(os, "symlink"), "no symbolic links here")
     def test_a_link_inside_the_project_to_a_place_outside_is_not_followed(self):

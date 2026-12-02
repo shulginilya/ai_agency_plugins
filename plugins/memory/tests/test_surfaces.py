@@ -24,6 +24,9 @@ import server  # noqa: E402
 ACTIONS = ["archive", "confirm", "forget", "get", "history", "recall", "remember", "restore", "share", "update"]
 
 
+REAL_OPEN = memory.open_memory
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.store = FakeStore()
@@ -139,6 +142,15 @@ class ToolTests(Base):
         text, error = self.call("archive", id=new, version=1, by=new, agent="developer")
         self.assertTrue(error)
         self.assertIn("another active one", text)
+
+    def test_the_real_entry_point_gives_the_service_the_project_folder(self):
+        with tempfile.TemporaryDirectory() as project:
+            env = {"AI_AGENCY_MEMORY_URI": "mongodb://u:p@127.0.0.1/x"}
+            with mock.patch.object(store_module, "MongoStore", lambda uri: self.store):
+                service = REAL_OPEN(Path(project), env)
+            self.assertEqual(service.root, Path(project))
+            memory_id = service.remember(title="Where", body="It is in `src/gone.py`.")["_id"]
+            self.assertEqual(service.get(memory_id)["missingFile"], "src/gone.py")
 
     def test_a_missing_file_is_shown_by_get_and_recall(self):
         with tempfile.TemporaryDirectory() as root:

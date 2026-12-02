@@ -106,8 +106,10 @@ is trusted.
 A memory that cites a file that is gone is marked too, whatever its age, and the
 mark names the file. A citation is a path in backticks, written from the project's
 root: a file with a common extension (`src/app.py`, `README.md`) or a folder ending
-in `/`. Only paths inside the project are looked at, and a crew memory only in the
-project it came from.
+in `/`. Only paths inside the project are looked at, judged by how they are written, and
+a crew memory only in the project it came from. A path that cannot be checked,
+such as an unreadable folder, is skipped, and a link inside the project is
+followed like any file.
 
 `confirm` or `update` removes the mark. Reading never changes the confirmation
 date: it keeps a fact that is not yet marked in use, and leaves a marked one
