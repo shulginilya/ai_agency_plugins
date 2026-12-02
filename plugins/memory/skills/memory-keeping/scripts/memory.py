@@ -477,7 +477,7 @@ def _run(service: Memory, args: argparse.Namespace) -> None:
             memnotes.default_folder(Path(args.dir).absolute())
         docs, skipped, code = memnotes.read(folder, service.project)
         if args.approved is None:
-            print(records.notes_preview(folder, service.plan_import(docs), skipped, code))
+            print(records.notes_preview(folder, service.project, service.plan_import(docs), skipped, code))
         elif args.approved != code:
             raise memimport.ImportRefused(folder, "it is not what was listed: preview it again")
         else:

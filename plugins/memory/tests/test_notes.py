@@ -34,8 +34,9 @@ class Base(unittest.TestCase):
         self.notes = self.dir / "notes"
         self.notes.mkdir()
         self.store = FakeStore()
+        self.project = MINE
         opened = mock.patch.object(memory, "open_memory",
-                                   side_effect=lambda *a, **k: memory.Memory(self.store, MINE))
+                                   side_effect=lambda *a, **k: memory.Memory(self.store, self.project))
         opened.start()
         self.addCleanup(opened.stop)
 
@@ -192,18 +193,19 @@ class SafetyTests(Base):
 
     def test_the_files_are_only_ever_opened_to_read(self):
         self.put("a.md", headed(description="A"))
-        modes = []
-        real = Path.open
+        flags = []
+        real = os.open
 
-        def watch(path, mode="r", *args, **kwargs):
+        def watch(path, mode, *args, **kwargs):
             if str(path).startswith(str(self.notes)):
-                modes.append(mode)
+                flags.append(mode)
             return real(path, mode, *args, **kwargs)
 
-        with mock.patch.object(Path, "open", watch):
+        with mock.patch.object(os, "open", watch):
             self.approve()
-        self.assertTrue(modes)
-        self.assertTrue(all(set(mode) <= set("rb") for mode in modes), modes)
+        writing = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+        self.assertTrue(flags)
+        self.assertTrue(all(mode & writing == 0 for mode in flags), flags)
 
     def test_without_the_listed_code_nothing_is_written(self):
         self.put("a.md", headed(description="A"))
@@ -287,7 +289,7 @@ class FolderTests(Base):
 
     def test_the_home_folder_is_the_default_place(self):
         folder = memnotes.default_folder(Path("/p/q"), {"HOME": "/h", "USERPROFILE": "/h"})
-        self.assertEqual(folder.parts[-3:], ("projects", "-p-q", "memory"))
+        self.assertEqual(folder, Path("/h") / ".claude" / "projects" / "-p-q" / "memory")
 
     def test_the_command_uses_that_folder_when_none_is_given(self):
         with mock.patch.object(memnotes, "default_folder", return_value=self.notes):
@@ -297,6 +299,154 @@ class FolderTests(Base):
                 code = memory.main(["--dir", str(self.dir), "import-notes"])
         self.assertEqual(code, 0, err.getvalue())
         self.assertIn("would add 1", out.getvalue())
+
+
+TOKEN = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"  # made up, and put together so no file holds it whole
+
+
+def write_bytes(path, data):
+    path.write_bytes(data)
+
+
+class WindowsAndEncodingTests(Base):
+    def test_windows_line_endings_leave_no_carriage_return(self):
+        write_bytes(self.notes / "a.md", headed(description="A", body="Line one.\n\nLine two.").replace("\n", "\r\n").encode())
+        write_bytes(self.notes / "plain.md", b"# Head\r\ntext\r\n\r\n```\r\n# no\r\n```\r\n")
+        self.approve()
+        for doc in self.store.docs.values():
+            self.assertNotIn("\r", doc["title"] + doc["body"])
+        self.assertEqual(self.titles(), ["A", "Head"])
+        bodies = {d["title"]: d["body"] for d in self.store.docs.values()}
+        self.assertEqual(bodies["A"], "Line one.\n\nLine two.")
+        self.assertIn("# no", bodies["Head"])
+
+    def test_a_byte_order_mark_keeps_the_header(self):
+        write_bytes(self.notes / "a.md", b"\xef\xbb\xbf" + headed(description="A", kind="reference").encode())
+        self.approve()
+        (doc,) = self.store.docs.values()
+        self.assertEqual((doc["title"], doc["type"]), ("A", "reference"))
+
+    def test_a_file_that_is_not_text_or_empty_says_why(self):
+        write_bytes(self.notes / "bin.md", b"\xff\xfe\x00bad")
+        write_bytes(self.notes / "empty.md", b"")
+        out = self.preview()
+        self.assertIn("bin.md: not text", out)
+        self.assertIn("empty.md: nothing in it", out)
+
+    def test_quotes_around_a_description_are_taken_off_and_escapes_decoded(self):
+        self.put("a.md", headed(description='"Never archive \\"x\\" done"'))
+        self.put("b.md", headed(description="use \"foo\""))
+        self.put("c.md", headed(description="'it''s fine'"))
+        self.put("d.md", headed(description="plain text"))
+        self.approve()
+        self.assertEqual(self.titles(), ['Never archive "x" done', "it's fine", "plain text", 'use "foo"'])
+
+    def test_closing_hashes_and_tilde_fences(self):
+        self.put("plain.md", "# Title #\ntext\n\n~~~\n# inside\n~~~\n")
+        self.approve()
+        self.assertEqual(self.titles(), ["Title"])
+        (doc,) = self.store.docs.values()
+        self.assertIn("# inside", doc["body"])
+
+    def test_a_long_description_is_cut_to_the_title_limit(self):
+        self.put("a.md", headed(description="w" * 300))
+        self.approve()
+        (doc,) = self.store.docs.values()
+        self.assertEqual(len(doc["title"]), records.TITLE_MAX)
+
+
+class HeaderTests(Base):
+    def test_a_horizontal_rule_or_front_matter_is_not_a_claude_header(self):
+        self.put("z.md", "---\n# Setup\nrun x\n\n---\n\nlast\n")
+        self.put("y.md", "---\ntitle: Notes\ntags: [a]\n---\n# Alpha\none\n# Beta\ntwo\n")
+        self.approve()
+        self.assertEqual(self.titles(), sorted(["Setup", "z", "Alpha", "Beta", "y"]))
+        bodies = {d["title"]: d["body"] for d in self.store.docs.values()}
+        self.assertIn("run x", bodies["Setup"])
+
+
+class IdTests(Base):
+    def test_rewording_the_description_does_not_import_it_again(self):
+        path = self.put("a.md", headed(description="A"))
+        self.approve()
+        path.write_text(headed(description="A, reworded"), encoding="utf-8")
+        self.approve()
+        self.assertEqual(self.titles(), ["A"])
+
+    def test_a_section_added_above_does_not_make_the_next_one_new(self):
+        path = self.put("plain.md", "# One\nx\n")
+        self.approve()
+        path.write_text("# Zero\nz\n\n# One\nx\n", encoding="utf-8")
+        self.approve()
+        self.assertEqual(self.titles(), ["One", "Zero"])
+
+
+class ListingTests(Base):
+    def test_the_preview_names_the_scope_and_the_project(self):
+        self.put("a.md", headed(description="A"))
+        out = self.preview()
+        self.assertIn("project scope", out)
+        self.assertIn(MINE, out)
+
+    def test_the_approval_code_binds_the_project(self):
+        self.put("a.md", headed(description="A"))
+        code = self.code_of(self.preview())
+        self.project = "github.com/o/other"
+        status, _, err = self.run_main(str(self.notes), "--approved", code)
+        self.assertNotEqual(status, 0)
+        self.assertEqual(self.store.docs, {})
+
+    def test_a_secret_in_a_file_name_is_not_shown(self):
+        self.put(SECRET + ".md", headed(description="A", body="x " + SECRET))
+        self.put("ok.md", headed(description="Fine"))
+        out = self.preview()
+        self.assertNotIn("Xq7", out)
+        self.assertIn("would add 1", out)
+
+    def test_a_secret_that_starts_before_the_title_limit_is_refused_whole(self):
+        title = "x" * 166 + " " + TOKEN
+        self.put("a.md", headed(description=title))
+        self.put("plain.md", "## %s\ntext\n" % title)
+        out = self.preview()
+        self.assertNotIn("A1b2C3d4", out)
+        self.assertIn("would add 0", out)
+        self.approve()
+        self.assertEqual(self.store.docs, {})
+
+
+class ReadingTests(Base):
+    def test_a_file_over_the_size_limit_and_too_many_files_are_refused(self):
+        self.put("big.md", "x" * 20)
+        self.put("small.md", headed(description="s"))
+        with mock.patch.object(memnotes, "FILE_MAX", 10):
+            docs, skipped, _ = memnotes.read(self.notes, MINE)
+        self.assertIn(("big.md", "larger than 0 MB"), [(n, w) for n, w in skipped])
+        with mock.patch.object(memnotes, "FILES_MAX", 1):
+            with self.assertRaises(records.RecordError):
+                memnotes.read(self.notes, MINE)
+
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "no way to refuse a link")
+    def test_a_file_swapped_for_a_link_after_the_check_is_not_followed(self):
+        outside = self.dir / "outside.md"
+        outside.write_text(headed(description="elsewhere"), encoding="utf-8")
+        os.symlink(str(outside), str(self.notes / "n.md"))
+        with mock.patch.object(Path, "is_symlink", return_value=False):
+            docs, skipped, _ = memnotes.read(self.notes, MINE)
+        self.assertEqual(docs, [])
+        self.assertEqual([name for name, _ in skipped], ["n.md"])
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "no named pipes")
+    def test_a_named_pipe_does_not_hang_the_read(self):
+        os.mkfifo(str(self.notes / "pipe.md"))
+        docs, skipped, _ = memnotes.read(self.notes, MINE)
+        self.assertEqual((docs, skipped), ([], [("pipe.md", "not a file")]))
+
+    def test_a_folder_given_with_a_home_marker_is_expanded(self):
+        self.put("a.md", headed(description="A"))
+        with mock.patch.dict(os.environ, {"HOME": str(self.dir), "USERPROFILE": str(self.dir)}):
+            code, out, err = self.run_main("~/notes")
+        self.assertEqual(code, 0, err)
+        self.assertIn("would add 1", out)
 
 
 if __name__ == "__main__":

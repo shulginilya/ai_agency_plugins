@@ -7,8 +7,10 @@ so reading the same folder again names the same memories.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -38,6 +40,18 @@ def default_folder(directory: Path, env: Mapping[str, str] = os.environ) -> Path
     return base / "projects" / slug(directory) / "memory"
 
 
+def _unquote(value: str) -> str:
+    """A header value as written: quotes taken off only when they pair, and a double-quoted one decoded."""
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value[1:-1]
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    return value
+
+
 def _split_header(text: str) -> Optional[Tuple[Dict[str, str], str]]:
     """The header of a file that starts with one, and what follows it; None for a file without a header."""
     lines = text.lstrip("﻿").split("\n")
@@ -49,8 +63,9 @@ def _split_header(text: str) -> Optional[Tuple[Dict[str, str], str]]:
             for line in lines[1:end]:
                 key, _, value = line.strip().partition(":")
                 if key in ("name", "description", "type") and value.strip():
-                    found[key] = value.strip().strip("\"'").strip()
-            return found, "\n".join(lines[end + 1:]).strip()
+                    found[key] = _unquote(value.strip()).strip()
+            # without one of its keys it is a horizontal rule or other front matter: the file is read as text
+            return (found, "\n".join(lines[end + 1:]).strip()) if found else None
     return None
 
 
@@ -77,9 +92,11 @@ def _id(project: str, name: str, title: str, seen: Dict[Tuple[str, str], int]) -
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def _doc(project: str, name: str, title: str, body: str, kind: str, seen: Dict[Tuple[str, str], int]) -> Dict[str, Any]:
+def _doc(project: str, name: str, title: str, body: str, kind: str, seen: Dict[Tuple[str, str], int],
+         key: Optional[str] = None) -> Dict[str, Any]:
+    records.refuse_secrets([("title", title)])  # all of it: a token cut by the title limit would pass
     doc = records.build(project, records.clean_line(title)[:records.TITLE_MAX], body, kind, tags=[TAG])
-    doc["_id"] = _id(project, name, title, seen)
+    doc["_id"] = _id(project, name, title if key is None else key, seen)
     return doc
 
 
@@ -88,11 +105,16 @@ def _text(path: Path) -> Tuple[Optional[bytes], Optional[str]]:
     try:
         if path.is_symlink():
             return None, "a link, which is not followed"
-        if not path.is_file():
-            return None, "not a file"
-        with path.open("rb") as stream:
+        # one open, refusing a link and never waiting on a pipe, and the kind is read from what was opened
+        handle = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                         | getattr(os, "O_BINARY", 0))
+        with os.fdopen(handle, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None, "not a file"
             data = stream.read(FILE_MAX + 1)
     except OSError as exc:
+        if getattr(exc, "errno", None) == getattr(__import__("errno"), "ELOOP", None):
+            return None, "a link, which is not followed"
         return None, "cannot read it: %s" % (exc.strerror or exc)
     if len(data) > FILE_MAX:
         return None, "larger than %d MB" % (FILE_MAX // (1024 * 1024))
@@ -112,10 +134,12 @@ def read(folder: Path, project: str) -> Tuple[List[Dict[str, Any]], List[Skipped
         raise memimport.ImportRefused(folder, "it holds more than %d files" % FILES_MAX)
     docs: List[Dict[str, Any]] = []
     skipped: List[Skipped] = []
-    digest = hashlib.sha256()
+    digest = hashlib.sha256(project.encode("utf-8", "surrogateescape"))  # where they will be filed is approved too
     seen: Dict[Tuple[str, str], int] = {}
     for name in names:
         label = records.clean_line(name)
+        if records.holds_secret([("file name", label)]):
+            label = "(a file name that looks like a secret)"
         path = folder / name
         if name == INDEX:
             skipped.append((label, "the index of the files, not a memory"))
@@ -129,7 +153,7 @@ def read(folder: Path, project: str) -> Tuple[List[Dict[str, Any]], List[Skipped
             continue
         digest.update(hashlib.sha256(name.encode("utf-8", "surrogateescape")).digest() + hashlib.sha256(data).digest())
         try:
-            text = data.decode("utf-8")
+            text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
         except UnicodeDecodeError:
             skipped.append((label, "not text"))
             continue
@@ -137,15 +161,15 @@ def read(folder: Path, project: str) -> Tuple[List[Dict[str, Any]], List[Skipped
         if header:
             head, body = header
             title = head.get("description") or head.get("name") or path.stem
-            wanted = [(title, body, TYPES.get(head.get("type", ""), "fact"))] if body else []
+            wanted = [(title, body, TYPES.get(head.get("type", ""), "fact"), "")] if body else []
         else:
-            wanted = [(title, body, "fact") for title, body in _sections(text, path.stem)]
+            wanted = [(title, body, "fact", None) for title, body in _sections(text, path.stem)]
         if not wanted:
             skipped.append((label, "nothing in it"))
-        for number, (title, body, kind) in enumerate(wanted, 1):
+        for number, (title, body, kind, key) in enumerate(wanted, 1):
             where = label if len(wanted) == 1 else "%s, section %d" % (label, number)
             try:
-                docs.append(_doc(project, name, title, body, kind, seen))
+                docs.append(_doc(project, name, title, body, kind, seen, key))
             except records.SecretFound:
                 skipped.append((where, "it looks like it holds a secret"))
             except records.RecordError as exc:
