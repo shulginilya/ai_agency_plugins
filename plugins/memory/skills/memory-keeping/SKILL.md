@@ -56,6 +56,7 @@ python <skill-dir>/scripts/memory.py --dir "$PWD" forget <id>
 python <skill-dir>/scripts/memory.py --dir "$PWD" history <id>
 python <skill-dir>/scripts/memory.py --dir "$PWD" export memories.json
 python <skill-dir>/scripts/memory.py --dir "$PWD" import memories.json
+python <skill-dir>/scripts/memory.py --dir "$PWD" import-notes [folder]
 python <skill-dir>/scripts/memory.py --dir "$PWD" status
 ```
 
@@ -160,6 +161,19 @@ so only the listed file is written. It adds memories whose ids are free, from th
 project and the crew, and never changes one that exists. One damaged entry or
 likely secret refuses the whole file: report why, and never edit the file to get
 past it. There is no tool for it: use the script or `/memory:import`.
+
+## Importing notes
+
+Run `import-notes` only on an explicit request from the user, for the folder they
+name, or with no folder for Claude Code's memory folder of this project. It reads
+markdown files and never changes them. A file with a Claude memory header is one
+memory, titled by its description; a file without one is split at each heading.
+`user` notes become preferences, `feedback` and `reference` keep their type, and
+the rest become facts, all in this project. Without `--approved` it only lists
+what it would add and what it left out, and why: show that list, and pass
+`--approved` with the code it printed last only after they say yes. A section that
+looks like a secret is left out and never shown. Running it again adds nothing.
+There is no tool for it: use the script or `/memory:import-notes`.
 
 ## Pausing
 

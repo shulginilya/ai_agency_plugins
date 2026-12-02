@@ -76,6 +76,16 @@ class SkillTests(unittest.TestCase):
         self.assertIn("Never add an approval flag to this run", command)
         self.assertIn("`--approved-crew` only if the user said yes to the crew memories", command)
 
+    def test_importing_notes_needs_a_request_and_then_an_approval(self):
+        text = flat(SKILL)
+        self.assertIn("Run `import-notes` only on an explicit request from the user", text)
+        self.assertIn("pass `--approved` with the code it printed last only after they say yes", text)
+        self.assertIn("A section that looks like a secret is left out and never shown", text)
+        command = flat(PLUGIN / "commands" / "import-notes.md")
+        self.assertIn("Never add an approval flag to this run", command)
+        self.assertIn("Only after a yes, run the same command with `--approved <code>`", command)
+        self.assertIn("The files are only read, never changed", command)
+
     def test_pausing_is_the_users_call(self):
         self.assertIn("Pause or resume memory only when the user asks", flat(SKILL))
 
@@ -85,7 +95,7 @@ class SkillTests(unittest.TestCase):
     def test_every_action_has_a_script_form(self):
         text = SKILL.read_text(encoding="utf-8")
         for action in ("recall", "get", "remember", "update", "confirm", "share", "forget", "history", "export",
-                       "import", "clean", "archive", "restore", "purge"):
+                       "import", "import-notes", "clean", "archive", "restore", "purge"):
             with self.subTest(action=action):
                 self.assertIn('scripts/memory.py --dir "$PWD" %s' % action, text)
 
@@ -114,7 +124,7 @@ class SkillTests(unittest.TestCase):
 
     def test_the_commands_run_scripts_that_exist(self):
         for command, script in (("setup", "setup_db.py"), ("status", "memory.py"), ("export", "memory.py"),
-                                ("import", "memory.py"), ("clean", "memory.py"),
+                                ("import", "memory.py"), ("import-notes", "memory.py"), ("clean", "memory.py"),
                                 ("pause", "setup_db.py"), ("resume", "setup_db.py")):
             with self.subTest(command=command):
                 self.assertIn("{{PLUGIN_ROOT}}/skills/memory-keeping/scripts/%s" % script,

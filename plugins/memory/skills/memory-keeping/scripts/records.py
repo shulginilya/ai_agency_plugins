@@ -86,6 +86,15 @@ def _refuse_secrets(values: Iterable) -> None:
                           "Say where the value is kept instead of quoting it." % found)
 
 
+def refuse_secrets(values: Iterable) -> None:
+    """Raise SecretFound when one of the (field, text) pairs looks like a credential."""
+    _refuse_secrets(values)
+
+
+def holds_secret(values: Iterable) -> bool:
+    return _secret(values) is not None
+
+
 def _refuse_oversize(values: Iterable) -> None:
     """Nothing longer than the largest field is ever scanned. The message never quotes the text."""
     for field, value in values:
@@ -311,6 +320,21 @@ def import_preview(path: Any, plan: Dict[str, List[Dict[str, Any]]], code: str) 
         out.append("would skip %d of another project" % len(plan["elsewhere"]))
     out.append("to write this list, once the user approves it: --approved %s" % code)
     return "\n".join(out)
+
+
+def notes_preview(path: Any, project: str, plan: Dict[str, List[Dict[str, Any]]], skipped: List[Tuple[str, str]],
+                  code: str) -> str:
+    """What importing a folder of notes would do: the import's list, then what was left out of it and why.
+
+    File names are the folder's: data, like the titles.
+    """
+    out = import_preview(path, plan, code).split("\n")
+    last = out.pop()
+    out.insert(2, "every memory would be filed in project scope, for the project %s" % _shown(project))
+    if skipped:
+        out.append("left out %d:" % len(skipped))
+        out += ["  - %s: %s" % (_shown(name), why) for name, why in skipped]
+    return "\n".join(out + [last])
 
 
 def import_done(path: Any, plan: Dict[str, List[Dict[str, Any]]]) -> str:

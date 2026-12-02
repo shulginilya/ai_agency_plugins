@@ -47,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import memconfig  # noqa: E402
 import memexport  # noqa: E402
 import memimport  # noqa: E402
+import memnotes  # noqa: E402
 import memproject  # noqa: E402
 import records  # noqa: E402
 import store as store_module  # noqa: E402
@@ -471,6 +472,16 @@ def _run(service: Memory, args: argparse.Namespace) -> None:
             plan = service.import_memories(docs, approved_crew=args.approved_crew, agent=args.agent,
                                            session=args.session)
             print(records.import_done(source, plan))
+    elif command == "import-notes":
+        folder = Path(os.path.expanduser(args.folder)).absolute() if args.folder else \
+            memnotes.default_folder(Path(args.dir).absolute())
+        docs, skipped, code = memnotes.read(folder, service.project)
+        if args.approved is None:
+            print(records.notes_preview(folder, service.project, service.plan_import(docs), skipped, code))
+        elif args.approved != code:
+            raise memimport.ImportRefused(folder, "it is not what was listed: preview it again")
+        else:
+            print(records.import_done(folder, service.import_memories(docs, agent=args.agent, session=args.session)))
     elif command == "history":
         events = service.history(args.id, agent=args.agent, limit=args.limit)
         print(records.result_json(events=[records.event_view(e) for e in events]))
@@ -527,6 +538,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     importing.add_argument("--approved", metavar="CODE",
                            help="the code the preview printed, once the user approved its list")
     importing.add_argument("--approved-crew", action="store_true", help="the user also approved its crew memories")
+    notes = commands.add_parser("import-notes")
+    notes.add_argument("folder", nargs="?", help="markdown files; without it, Claude Code's memory folder for the project")
+    notes.add_argument("--approved", metavar="CODE", help="the code the preview printed, once the user approved its list")
     remember = commands.add_parser("remember")
     update = commands.add_parser("update")
     confirm = commands.add_parser("confirm")
@@ -550,10 +564,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         command.add_argument("--version", type=int, required=True, help="the version you read")
     archive.add_argument("--by", help="the id of the memory that replaces it")
     share.add_argument("--to", required=True, choices=records.SCOPES[1:])
-    for command in (recall, get, history, export, importing, clean, remember, update, confirm, archive, restore,
+    for command in (recall, get, history, export, importing, notes, clean, remember, update, confirm, archive, restore,
                     purge, share, forget):
         command.add_argument("--agent", help="your role")
-    for command in (importing, remember, update, confirm, archive, restore, purge, share, forget):
+    for command in (importing, notes, remember, update, confirm, archive, restore, purge, share, forget):
         command.add_argument("--session")
     for command in (update, confirm, archive, restore, purge, share, forget):
         command.add_argument("--approved", action="store_true", help="the user approved this crew change")
