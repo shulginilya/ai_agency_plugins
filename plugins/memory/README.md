@@ -63,13 +63,13 @@ These steps do not apply to a database set in `AI_AGENCY_MEMORY_URI`.
 | MCP | `remember`, `recall`, `get`, `forget` | Save, search, read and delete |
 | MCP | `update`, `share` | Change a memory, or widen who sees it, both checked against its version |
 | MCP | `confirm` | Say a memory is still true, checked against its version |
-| MCP | `archive`, `restore` | Put a memory away, or bring it back as it was, checked against its version |
+| MCP | `archive`, `restore` | Put a memory away, behind the one that replaces it when there is one, or bring it back as it was, checked against its version |
 | MCP | `history` | Who saved, changed, confirmed (`reconfirm`), archived (`shelve`), restored, shared, forgot or imported memories, without their text |
 | Hook | `SessionStart` | Lists project memories, then crew ones, newest first, in at most 8,000 characters; when both do not fit, each gets half (Claude Code only) |
 | Command | `/memory:setup` | Create, upgrade or repair the database |
 | Command | `/memory:pause` | Stop the database setup made; every memory is kept, and it stays stopped until resumed |
 | Command | `/memory:resume` | Start it again and wait until it answers |
-| Command | `/memory:clean` | Lists old memories and likely secrets, and archives or deletes only what you approve |
+| Command | `/memory:clean` | Lists old, repeated and out-of-date memories and likely secrets, and archives, merges or deletes only what you approve |
 | Command | `/memory:status` | Does it answer, and how many project and crew memories there are |
 | Command | `/memory:export <file>` | Writes the project and crew memories (and a named role's) to a new JSON file for you alone, and warns when others may be able to read it |
 | Command | `/memory:import <file>` | Lists what an exported file would add and skip, and writes only after you approve |
@@ -103,6 +103,12 @@ is trusted.
 | `fact`, `reference` | When it has been neither confirmed nor read with `get` for 90 days |
 | `preference`, `feedback`, and pinned memories | Never |
 
+A memory that cites a file that is gone is marked too, whatever its age, and the
+mark names the file. A citation is a path in backticks, written from the project's
+root: a file with a common extension (`src/app.py`, `README.md`) or a folder ending
+in `/`. Only paths inside the project are looked at, and a crew memory only in the
+project it came from.
+
 `confirm` or `update` removes the mark. Reading never changes the confirmation
 date: it keeps a fact that is not yet marked in use, and leaves a marked one
 marked. Search and the session list do not count as use. An export holds no mark,
@@ -116,9 +122,16 @@ and the limits cannot be changed.
 | --- | --- |
 | Holds what looks like a secret, archived or not | To delete now; shown without any of its text |
 | Archived 90 days ago or more | To delete |
+| Two active memories of one scope, owner and type sharing 90% of their words | The older one proposed as a merge: archived, pointing to the newer |
+| An older memory with the same title and type as a newer one, other text | The older one proposed as replaced, pointing to the newer |
+| Another title, but 60% to under 90% of the words shared with a newer one | For your review, naming the other; nothing is proposed |
+| Cites a file that is gone | For your review, naming the file |
 | `status` not confirmed for 60 days | Proposed for archive |
 | Stale `fact` or `reference` | For your review |
 | Others, and pinned memories | Not listed |
+
+Words are compared by their distinct words in title and body, ignoring case and
+punctuation, among the 300 newest of each kind. A merge does not combine text.
 
 Only what you approve is archived or deleted, a crew memory with its own
 approval. A deletion cannot be undone; its history stays, without text. Restoring
