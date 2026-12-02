@@ -35,6 +35,32 @@ port taken. If stopping the database takes too long, pause says so and memory
 stays marked as paused. Only one of setup, pause and resume works on the
 database at a time: another says so and stops.
 
+## A hosted database (Atlas)
+
+To share memory between machines, use a hosted MongoDB Atlas database (any plan,
+the free tier included; creating the account and cluster is yours). Run this in
+a terminal yourself, or as `! python <plugin>/skills/memory-keeping/scripts/setup_db.py --atlas`
+in the session:
+
+```
+python setup_db.py --atlas
+```
+
+It asks for the `mongodb+srv://user:password@host/` string at a hidden prompt,
+tests the login, creates the indexes and saves the string in
+`~/.config/ai-agency/memory.json`, readable by you only. The string is never an
+argument and is never printed, and nothing is saved if the test fails. From then
+on `/memory:setup` only checks the login and the indexes, and `/memory:pause` and
+`/memory:resume` say there is nothing to pause: Docker, and any local container
+or volume, is left alone. `AI_AGENCY_MEMORY_URI`, when set, still wins, so
+`--atlas` refuses while it is set.
+
+To move your local memories: before switching, run `/memory:export <new-file>` in
+each project (and with `--agent <role>` for a role's private memories); after
+switching, run `/memory:import <file>` in each. To use a second machine, install
+the plugin there and run the same `--atlas` step with the same string. The old
+local credentials are kept under `local` in the config file.
+
 ## Starting over
 
 There is no reset command. To delete every memory and start empty, run these
