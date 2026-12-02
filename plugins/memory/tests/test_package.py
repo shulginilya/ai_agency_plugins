@@ -95,7 +95,7 @@ class SkillTests(unittest.TestCase):
     def test_every_action_has_a_script_form(self):
         text = SKILL.read_text(encoding="utf-8")
         for action in ("recall", "get", "remember", "update", "confirm", "share", "forget", "history", "export",
-                       "import", "import-notes", "clean", "archive", "restore", "purge"):
+                       "import", "import-notes", "list", "clean", "archive", "restore", "purge"):
             with self.subTest(action=action):
                 self.assertIn('scripts/memory.py --dir "$PWD" %s' % action, text)
 
@@ -124,7 +124,7 @@ class SkillTests(unittest.TestCase):
 
     def test_the_commands_run_scripts_that_exist(self):
         for command, script in (("setup", "setup_db.py"), ("status", "memory.py"), ("export", "memory.py"),
-                                ("import", "memory.py"), ("import-notes", "memory.py"), ("clean", "memory.py"),
+                                ("import", "memory.py"), ("import-notes", "memory.py"), ("list", "memory.py"), ("clean", "memory.py"),
                                 ("pause", "setup_db.py"), ("resume", "setup_db.py")):
             with self.subTest(command=command):
                 self.assertIn("{{PLUGIN_ROOT}}/skills/memory-keeping/scripts/%s" % script,

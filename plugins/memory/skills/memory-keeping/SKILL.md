@@ -57,6 +57,7 @@ python <skill-dir>/scripts/memory.py --dir "$PWD" history <id>
 python <skill-dir>/scripts/memory.py --dir "$PWD" export memories.json
 python <skill-dir>/scripts/memory.py --dir "$PWD" import memories.json
 python <skill-dir>/scripts/memory.py --dir "$PWD" import-notes [folder]
+python <skill-dir>/scripts/memory.py --dir "$PWD" list [--archived | --all]
 python <skill-dir>/scripts/memory.py --dir "$PWD" status
 ```
 

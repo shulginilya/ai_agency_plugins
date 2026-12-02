@@ -678,6 +678,35 @@ def _shown(text: Any) -> str:
     return clean_line(str(text)).replace("<", "‹").replace(">", "›")
 
 
+def memory_table(project: str, docs: List[Dict[str, Any]], which: str) -> str:
+    """The memories as a table, one line each; text that holds a secret is not shown. which: active, archived, all."""
+    name = {"active": "active memories", "archived": "archived memories", "all": "memories"}[which]
+    if not docs:
+        return "project: %s\nno %s" % (project, name)
+    rows = []
+    for doc in docs:
+        title = doc["title"]
+        if holds_secret([("title", title), ("body", doc["body"])] + [("tag", t) for t in doc["tags"]]):
+            title, tags = "(holds a secret: not shown; see /memory:clean)", ""
+        else:
+            title, tags = _shown(title), "".join(" #" + _shown(tag) for tag in doc["tags"])
+        row = [_shown(doc["_id"])]
+        if which == "all":
+            row.append(doc["status"])
+        row += [_shown(doc["type"]), _shown(doc["scope"]), _shown(doc["owner"]),
+                doc["confirmedAt"].strftime("%Y-%m-%d"), title + tags]
+        if which == "archived":
+            due = doc.get("purgeAt")
+            row.append("deleted on %s" % due.strftime("%Y-%m-%d") if due else "no deletion date")
+        rows.append(row)
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]) - (2 if which == "archived" else 1))]
+    lines = ["  ".join(cell.ljust(widths[i]) if i < len(widths) else cell for i, cell in enumerate(row)).rstrip()
+             for row in rows]
+    count = len(docs)
+    return "project: %s\n%d %s\n%s" % (project, count, name if count != 1 else name.replace("memories", "memory"),
+                                       "\n".join(lines))
+
+
 def _entry(doc: Dict[str, Any]) -> str:
     tags = "".join(" #" + _shown(tag) for tag in doc["tags"])
     kind = _shown(doc["type"]) + (", crew" if doc.get("scope") == "crew" else "")

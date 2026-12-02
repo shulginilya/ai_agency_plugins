@@ -97,6 +97,7 @@ These steps do not apply to a database set in `AI_AGENCY_MEMORY_URI`.
 | Command | `/memory:resume` | Start it again and wait until it answers |
 | Command | `/memory:clean` | Lists old, repeated and out-of-date memories and likely secrets, and archives, merges or deletes only what you approve |
 | Command | `/memory:status` | Does it answer, and how many project and crew memories there are |
+| Command | `/memory:list` | Lists this project's memories as a table (id, type, scope, owner, date, title); `--archived` or `--all`; changes nothing |
 | Command | `/memory:export <file>` | Writes the project and crew memories (and a named role's) to a new JSON file for you alone, and warns when others may be able to read it |
 | Command | `/memory:import <file>` | Lists what an exported file would add and skip, and writes only after you approve |
 | Command | `/memory:import-notes [folder]` | Lists what the notes in a folder of markdown files, by default Claude Code's memory folder for the project, would add and leave out, and writes only after you approve |
