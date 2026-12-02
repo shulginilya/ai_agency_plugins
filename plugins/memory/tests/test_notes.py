@@ -292,13 +292,23 @@ class FolderTests(Base):
         self.assertEqual(folder, Path("/h") / ".claude" / "projects" / "-p-q" / "memory")
 
     def test_the_command_uses_that_folder_when_none_is_given(self):
-        with mock.patch.object(memnotes, "default_folder", return_value=self.notes):
+        with mock.patch.object(memnotes, "default_folder", return_value=self.notes) as chosen:
             self.put("a.md", headed(description="A"))
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 code = memory.main(["--dir", str(self.dir), "import-notes"])
         self.assertEqual(code, 0, err.getvalue())
         self.assertIn("would add 1", out.getvalue())
+        self.assertEqual(chosen.call_args[0][0], Path(str(self.dir)).absolute())
+
+    def test_a_relative_directory_is_made_absolute_first(self):
+        with mock.patch.object(memnotes, "default_folder", return_value=self.notes) as chosen:
+            previous = os.getcwd()
+            os.chdir(str(self.dir))
+            self.addCleanup(os.chdir, previous)
+            memory.main(["--dir", ".", "import-notes"])
+        self.assertEqual(chosen.call_args[0][0], Path(".").absolute())
+        self.assertTrue(chosen.call_args[0][0].is_absolute())
 
 
 TOKEN = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"  # made up, and put together so no file holds it whole
@@ -447,6 +457,70 @@ class ReadingTests(Base):
             code, out, err = self.run_main("~/notes")
         self.assertEqual(code, 0, err)
         self.assertIn("would add 1", out)
+
+
+class RoundThreeTests(Base):
+    def test_a_repeated_heading_added_above_does_not_take_the_older_ones_id(self):
+        path = self.put("dup.md", "# Notes\na\n\n# Notes\nb\n")
+        self.approve()
+        path.write_text("# Notes\nnew\n\n# Notes\na\n\n# Notes\nb\n", encoding="utf-8")
+        self.approve()
+        self.assertEqual(sorted(d["body"] for d in self.store.docs.values()), ["a", "b", "new"])
+
+    def test_two_identical_sections_still_stay_two_memories(self):
+        self.put("dup.md", "# Same\nx\n\n# Same\nx\n")
+        self.approve()
+        self.assertEqual(len(self.store.docs), 2)
+
+    def test_a_fence_is_closed_only_by_its_own_marker(self):
+        self.put("fence.md", "```\n~~~\n```\n# inside?\nx\n")
+        self.approve()
+        self.assertEqual(self.titles(), ["fence", "inside?"])
+
+    def test_a_longer_fence_is_not_closed_by_a_shorter_one(self):
+        self.put("fence.md", "````\n```\n# not a heading\n````\n# real\ny\n")
+        self.approve()
+        self.assertIn("real", self.titles())
+        self.assertNotIn("not a heading", self.titles())
+
+    def test_a_renamed_file_is_not_approved_with_the_old_code(self):
+        path = self.put("a.md", headed(description="A"))
+        code = self.code_of(self.preview())
+        path.rename(self.notes / "b.md")
+        status, _, _ = self.run_main(str(self.notes), "--approved", code)
+        self.assertNotEqual(status, 0)
+        self.assertEqual(self.store.docs, {})
+
+    def test_old_mac_line_endings(self):
+        write_bytes(self.notes / "mac.md", b"# Mac\rbody\r")
+        self.approve()
+        (doc,) = self.store.docs.values()
+        self.assertEqual((doc["title"], doc["body"]), ("Mac", "body"))
+
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "no way to refuse a link")
+    def test_a_link_is_listed_as_a_link(self):
+        outside = self.dir / "outside.md"
+        outside.write_text("x", encoding="utf-8")
+        os.symlink(str(outside), str(self.notes / "link.md"))
+        self.assertIn("link.md: a link, which is not followed", self.preview())
+        with mock.patch.object(Path, "is_symlink", return_value=False):
+            _, skipped, _ = memnotes.read(self.notes, MINE)
+        self.assertEqual(skipped, [("link.md", "a link, which is not followed")])
+
+    def test_no_more_than_the_limit_is_read(self):
+        self.put("big.md", "x" * 50)
+        sizes = []
+        real = os.fdopen
+
+        def watch(handle, mode="r", *args, **kwargs):
+            stream = real(handle, mode, *args, **kwargs)
+            read = stream.read
+            stream.read = lambda size=-1: (sizes.append(size), read(size))[1]
+            return stream
+
+        with mock.patch.object(memnotes, "FILE_MAX", 10), mock.patch.object(os, "fdopen", watch):
+            memnotes.read(self.notes, MINE)
+        self.assertEqual(sizes, [11])
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ TAG = "imported"
 # Claude Code's own kinds of memory, and what each becomes here
 TYPES = {"feedback": "feedback", "user": "preference", "reference": "reference", "project": "fact"}
 HEADING = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
-FENCE = re.compile(r"^[ \t]*(```|~~~)")
+FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
 
 Skipped = Tuple[str, str]  # what was left out, and why
 
@@ -72,11 +72,15 @@ def _split_header(text: str) -> Optional[Tuple[Dict[str, str], str]]:
 def _sections(text: str, stem: str) -> List[Tuple[str, str]]:
     """(title, body) per heading of a file without a header; what comes before the first heading takes the file's name."""
     found: List[Tuple[str, List[str]]] = [(stem, [])]
-    fenced = False
+    fence = ""  # the marker that opened the code block we are in; only the same one, as long, closes it
     for line in text.lstrip("﻿").split("\n"):
-        if FENCE.match(line):
-            fenced = not fenced
-        heading = None if fenced else HEADING.match(line)
+        mark = FENCE.match(line)
+        if mark and not fence:
+            fence = mark.group(1)
+        elif mark and fence and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence) \
+                and not mark.group(2).strip():
+            fence = ""
+        heading = None if fence or mark else HEADING.match(line)
         if heading:
             found.append((heading.group(1), []))
         else:
@@ -163,7 +167,14 @@ def read(folder: Path, project: str) -> Tuple[List[Dict[str, Any]], List[Skipped
             title = head.get("description") or head.get("name") or path.stem
             wanted = [(title, body, TYPES.get(head.get("type", ""), "fact"), "")] if body else []
         else:
-            wanted = [(title, body, "fact", None) for title, body in _sections(text, path.stem)]
+            sections = _sections(text, path.stem)
+            counts = {title: 0 for title, _ in sections}
+            for title, _ in sections:
+                counts[title] += 1
+            # a heading that repeats is told apart by its text, so a section added above cannot take its place
+            wanted = [(title, body, "fact", None if counts[title] == 1 else
+                       title + "\0" + hashlib.sha256(body.encode("utf-8")).hexdigest())
+                      for title, body in sections]
         if not wanted:
             skipped.append((label, "nothing in it"))
         for number, (title, body, kind, key) in enumerate(wanted, 1):
