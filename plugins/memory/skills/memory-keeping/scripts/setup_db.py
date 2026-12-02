@@ -2,11 +2,13 @@
 """Set up memory: the driver in its own environment, MongoDB in Docker, the indexes, the connection string.
 Also pause and resume the database it made.
 
-    setup_db.py [--port N | --pause | --resume]
+    setup_db.py [--port N | --pause | --resume | --atlas]
 
 Safe to run again: it repairs what is missing and otherwise changes nothing. It
 never deletes the data volume, and it never prints the password. With
-AI_AGENCY_MEMORY_URI set, Docker is left alone and that database is used.
+AI_AGENCY_MEMORY_URI set, Docker is left alone and that database is used. --atlas asks, at a
+hidden prompt, for the connection string of a hosted database, tests it and saves it; from then on
+setup only checks that database, and pause and resume refuse.
 
 Exit status: 0 done, 1 stopped (the message says why).
 """
@@ -17,12 +19,14 @@ import argparse
 import contextlib
 import errno
 import functools
+import getpass
 import os
 import secrets
 import socket
 import subprocess
 import sys
 import time
+import warnings
 from pathlib import Path
 from typing import Callable, Iterator, List, Mapping, NamedTuple, Optional, Tuple
 from urllib.parse import urlsplit
@@ -216,7 +220,10 @@ class Setup:
         """(container, connection string) of the database setup made; nothing else may be stopped or started."""
         if self.env.get(memconfig.ENV_URI):
             raise SetupError("%s is set: setup did not create that database, so it is left alone" % memconfig.ENV_URI)
-        uri = self._config().get("uri")
+        config = self._config()
+        if config.get("hosted"):
+            raise SetupError("memory uses a hosted database: there is nothing here to pause or resume")
+        uri = config.get("uri")
         if not uri:
             raise SetupError("setup has not run: run /memory:setup")
         self._require_docker()
@@ -388,11 +395,51 @@ class Setup:
                 raise SetupError("the database in %s %s" % (memconfig.ENV_URI, "refuses the login"
                                                             if state == "auth" else "does not answer"))
             changed = self._indexes(uri) or changed
+        elif self._config().get("hosted"):
+            self.log("Using the hosted database; Docker is left alone.")
+            changed = self._hosted(self._config()["uri"]) or changed
         else:
             changed = self._database(port) or changed
         self.log("Memory is ready. Restart the session so the memory tools load it." if changed
                  else "Nothing changed. Memory is ready.")
         return changed
+
+    def _hosted(self, uri: str) -> bool:
+        """Check a hosted database's login and make its indexes; True when it had none."""
+        state = self.check(uri)
+        if state != "ok":
+            raise SetupError("the hosted database %s" % ("refuses the login" if state == "auth"
+                                                         else "does not answer"))
+        return self._indexes(uri)
+
+    @one_at_a_time
+    def atlas(self, uri: str) -> bool:
+        """Use a hosted database: test its string, make the indexes, save it. Nothing is saved on a failure."""
+        if self.env.get(memconfig.ENV_URI):
+            raise SetupError("%s is set and would win over the saved string: unset it first" % memconfig.ENV_URI)
+        try:
+            parts = urlsplit(uri)
+            usable = parts.scheme in ("mongodb", "mongodb+srv") and bool(parts.hostname and parts.password)
+        except ValueError:
+            usable = False
+        if not usable:
+            raise SetupError("that is not a MongoDB connection string with a user and password "
+                             "(mongodb+srv://user:password@host/)")
+        config = self._config()
+        memconfig.add_driver_path(self.env)
+        self._environment()
+        self._hosted(uri)
+        local = config.get("local") or ({"uri": config["uri"], "port": config.get("port", DEFAULT_PORT)}
+                                        if config.get("uri") and not config.get("hosted") else None)
+        saved = {"uri": uri, "hosted": True}
+        if local:
+            saved["local"] = local  # the local container's password, so going back is not locked out
+        memconfig.save(saved, self.env)
+        with contextlib.suppress(FileNotFoundError):  # a pause of the local database does not carry over
+            memconfig.paused_path(self.env).unlink()
+        self.log("Memory now uses the hosted database. Docker was left alone. Restart the session so the "
+                 "memory tools load it.")
+        return True
 
     def _environment(self) -> bool:
         """The private Python environment holding the pinned driver."""
@@ -555,6 +602,16 @@ class Setup:
         return created
 
 
+def _hidden(prompt: str) -> str:
+    """Ask without showing the answer; where the terminal cannot hide it, stop rather than echo it."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass(prompt).strip()
+        except getpass.GetPassWarning:
+            raise SetupError("this terminal cannot hide what you type, so nothing was asked. Run it in another terminal")
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -564,11 +621,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     action.add_argument("--port", type=int, help="the port on 127.0.0.1 (default %d)" % DEFAULT_PORT)
     action.add_argument("--pause", action="store_true", help="stop the database setup made; keeps every memory")
     action.add_argument("--resume", action="store_true", help="start it again")
+    action.add_argument("--atlas", action="store_true",
+                        help="use a hosted MongoDB; the connection string is asked for at a hidden prompt")
     args = parser.parse_args(argv)
-    name = "pause" if args.pause else "resume" if args.resume else "setup"
+    name = "pause" if args.pause else "resume" if args.resume else "atlas" if args.atlas else "setup"
     try:
         tool = Setup(os.environ)
-        if name == "setup":
+        if name == "atlas":
+            if not sys.stdin.isatty():
+                raise SetupError("it asks for the connection string at a hidden prompt, so it needs a terminal: "
+                                 "run it yourself, with `! python <path>/setup_db.py --atlas` in the session")
+            tool.atlas(_hidden("Connection string (it is not shown): "))
+        elif name == "setup":
             tool.run(port=args.port)
         else:
             getattr(tool, name)()
