@@ -240,6 +240,13 @@ class Memory:
             return self._noted(self.store.recent(visible, limit))
         return self._noted(self.store.search(visible, query, limit))
 
+    def listing(self, agent: Any = None, archived: bool = False, everything: bool = False) -> List[Dict[str, Any]]:
+        """The memories this caller can see, newest confirmed first, for the table."""
+        visible = self._visible(agent)
+        if not everything:
+            visible = self._with_status(visible, records.ARCHIVED if archived else records.ACTIVE)
+        return self.store.everything(visible)
+
     @staticmethod
     def _limit(limit: Any) -> int:
         if not isinstance(limit, int) or isinstance(limit, bool):
@@ -482,6 +489,9 @@ def _run(service: Memory, args: argparse.Namespace) -> None:
             raise memimport.ImportRefused(folder, "it is not what was listed: preview it again")
         else:
             print(records.import_done(folder, service.import_memories(docs, agent=args.agent, session=args.session)))
+    elif command == "list":
+        which = "all" if args.all else "archived" if args.archived else "active"
+        print(records.memory_table(service.project, service.listing(args.agent, args.archived, args.all), which))
     elif command == "history":
         events = service.history(args.id, agent=args.agent, limit=args.limit)
         print(records.result_json(events=[records.event_view(e) for e in events]))
@@ -522,6 +532,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("status")
     commands.add_parser("index")
+    listing = commands.add_parser("list")
+    listing.add_argument("--archived", action="store_true", help="the archived memories instead")
+    listing.add_argument("--all", action="store_true", help="active and archived, with a status column")
     recall = commands.add_parser("recall")
     recall.add_argument("query", nargs="?")
     recall.add_argument("--limit", type=int, default=10)
@@ -564,7 +577,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         command.add_argument("--version", type=int, required=True, help="the version you read")
     archive.add_argument("--by", help="the id of the memory that replaces it")
     share.add_argument("--to", required=True, choices=records.SCOPES[1:])
-    for command in (recall, get, history, export, importing, notes, clean, remember, update, confirm, archive, restore,
+    for command in (recall, listing, get, history, export, importing, notes, clean, remember, update, confirm, archive, restore,
                     purge, share, forget):
         command.add_argument("--agent", help="your role")
     for command in (importing, notes, remember, update, confirm, archive, restore, purge, share, forget):
