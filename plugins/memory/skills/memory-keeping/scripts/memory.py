@@ -9,7 +9,7 @@
     memory.py [--dir DIR] update ID --version N [--title T] [--body B|-] [--type TYPE] [--tag T... | --no-tags]
     memory.py [--dir DIR] confirm ID --version N
     memory.py [--dir DIR] clean [--agent A]
-    memory.py [--dir DIR] archive ID --version N
+    memory.py [--dir DIR] archive ID --version N [--by ID]
     memory.py [--dir DIR] restore ID --version N
     memory.py [--dir DIR] purge ID --version N
     memory.py [--dir DIR] share ID --version N --to project|crew
@@ -79,7 +79,9 @@ class StaleVersion(records.RecordError):
 
 
 class Memory:
-    def __init__(self, store: Any, project: str, commit: Optional[str] = None):
+    def __init__(self, store: Any, project: str, commit: Optional[str] = None, root: Optional[Path] = None):
+        self.root = root
+        self._looked: Dict[str, bool] = {}  # which cited paths are gone, asked once
         self.store = store
         self.project = project
         self.commit = commit
@@ -108,11 +110,52 @@ class Memory:
         return doc
 
     def clean(self, agent: Any = None) -> List[Dict[str, Any]]:
-        """What a cleanup would delete, archive or put up for review. Nothing is written."""
+        """What a cleanup would delete, archive, merge or put up for review. Nothing is written."""
         role = records.role(agent)
         docs = self.store.everything(records.visible(self.project, role))
         shelved = {doc["_id"]: self._shelved(role, doc) for doc in docs}
-        return records.candidates(docs, shelved)
+        missing = {doc["_id"]: gone for doc, gone in ((d, self._missing(d)) for d in docs
+                                                      if d["status"] == records.ACTIVE) if gone}
+        return records.candidates(docs, shelved, missing=missing)
+
+    def _missing(self, doc: Dict[str, Any]) -> Optional[str]:
+        """The first file a memory cites that is no longer in the project, when that can be told.
+
+        Only paths inside the project's folder are looked at, and a crew memory only where it came from.
+        """
+        if self.root is None or (doc["scope"] == "crew" and doc.get("origin") != self.project):
+            return None
+        for cited in records.cited_files(doc):
+            if self._is_gone(cited):
+                return cited
+        return None
+
+    def _is_gone(self, cited: str) -> bool:
+        """Whether a path the project names is no longer there; False when it cannot be told.
+
+        The written path is judged first, and one that is absolute or leaves the project is never looked at.
+        """
+        if cited not in self._looked:
+            inside = os.path.normpath(cited)
+            gone = False
+            if not (cited.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", cited) or os.path.isabs(inside)
+                    or inside == os.pardir or inside.startswith(os.pardir + os.sep)):
+                try:
+                    os.stat(os.path.join(str(self.root), inside))
+                except (FileNotFoundError, NotADirectoryError):
+                    gone = True
+                except (OSError, ValueError):  # unreadable, or a name the system will not take: not told
+                    pass
+            self._looked[cited] = gone
+        return self._looked[cited]
+
+    def _noted(self, docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """These memories, each marked with the file it cites that is gone."""
+        for doc in docs:
+            gone = self._missing(doc)
+            if gone:
+                doc["missingFile"] = gone
+        return docs
 
     def _shelved(self, role: Optional[str], doc: Dict[str, Any]) -> Optional[dt.datetime]:
         """When an archived memory was archived, if that is the last the log says of its coming and going."""
@@ -147,10 +190,12 @@ class Memory:
         return [dict(clause, status=status) for clause in visible]
 
     def archive(self, memory_id: Any, version: Any, agent: Any = None, approved: Any = False,
-                session: Any = None) -> Dict[str, Any]:
-        """Put a memory away: it leaves the list and search until it is restored."""
+                session: Any = None, by: Any = None) -> Dict[str, Any]:
+        """Put a memory away: it leaves the list and search until it is restored. "by" names the memory that
+        replaces it."""
         # logged as "shelve", not "archive": see store.EVENT_ORDER
-        return self._set_status(records.ARCHIVED, "shelve", "archiving", memory_id, version, agent, approved, session)
+        return self._set_status(records.ARCHIVED, "shelve", "archiving", memory_id, version, agent, approved, session,
+                                by)
 
     def restore(self, memory_id: Any, version: Any, agent: Any = None, approved: Any = False,
                 session: Any = None) -> Dict[str, Any]:
@@ -158,7 +203,7 @@ class Memory:
         return self._set_status(records.ACTIVE, "restore", "restoring", memory_id, version, agent, approved, session)
 
     def _set_status(self, status: str, action: str, doing: str, memory_id: Any, version: Any, agent: Any,
-                    approved: Any, session: Any) -> Dict[str, Any]:
+                    approved: Any, session: Any, by: Any = None) -> Dict[str, Any]:
         role, session = records.role(agent), records.session(session)
         visible = records.visible(self.project, role)
         version = self._version(version)
@@ -168,11 +213,17 @@ class Memory:
                                                              else "not archived"))
         if doc["scope"] == "crew" and approved is not True:
             raise NotApproved(doing)
+        pointer = None
+        if by is not None:
+            target = self._in_use(visible, by)
+            if target["_id"] == doc["_id"] or (target["scope"], target["owner"]) != (doc["scope"], doc["owner"]):
+                raise records.RecordError("a memory can only point to another active one of the same scope and owner")
+            pointer = target["_id"]
         if doc["version"] != version:
             raise StaleVersion(doc["version"])
         archiving = status == records.ARCHIVED
         due = dt.datetime.now(dt.timezone.utc) + records.PURGE_AFTER if archiving else None
-        changed = self._change(visible, memory_id, version, {"status": status, "purgeAt": due})
+        changed = self._change(visible, memory_id, version, {"status": status, "purgeAt": due, "supersededBy": pointer})
         self._log(action, changed, role, session)
         return changed
 
@@ -185,8 +236,8 @@ class Memory:
             raise records.RecordError("archived must be true or false")
         visible = self._with_status(self._visible(agent), records.ARCHIVED if archived else records.ACTIVE)
         if not query or not query.strip():
-            return self.store.recent(visible, limit)
-        return self.store.search(visible, query, limit)
+            return self._noted(self.store.recent(visible, limit))
+        return self._noted(self.store.search(visible, query, limit))
 
     @staticmethod
     def _limit(limit: Any) -> int:
@@ -217,7 +268,7 @@ class Memory:
         doc = self._in_use(visible, memory_id)
         if not records.stale(doc):  # a read keeps a memory in use; it never makes a stale one fresh
             self.store.mark_used(visible, memory_id, dt.datetime.now(dt.timezone.utc))
-        return doc
+        return self._noted([doc])[0]
 
     @staticmethod
     def _version(version: Any) -> int:
@@ -367,8 +418,8 @@ class Memory:
 
     def index(self) -> str:
         # project and crew memories are fetched apart, so newer ones of one never hide the other's
-        docs = [doc for clause in self._with_status(self._visible(None), records.ACTIVE)
-                for doc in self.store.recent([clause], INDEX_FETCH)]
+        docs = self._noted([doc for clause in self._with_status(self._visible(None), records.ACTIVE)
+                            for doc in self.store.recent([clause], INDEX_FETCH)])
         return records.index_text(self.project, docs, self.count())
 
 
@@ -389,7 +440,8 @@ def open_memory(directory: Path, env: Mapping[str, str] = os.environ) -> Memory:
         except store_module.Unavailable:
             store.close()
             raise store_module.Unavailable("memory is paused: run /memory:resume")
-    return Memory(store, memproject.identify(directory), commit=memproject.head_commit(directory))
+    return Memory(store, memproject.identify(directory), commit=memproject.head_commit(directory),
+                  root=memproject.root(directory))
 
 
 def _run(service: Memory, args: argparse.Namespace) -> None:
@@ -435,8 +487,9 @@ def _run(service: Memory, args: argparse.Namespace) -> None:
             doc = service.share(args.id, args.version, args.to, agent=args.agent, approved=args.approved,
                                 session=args.session)
         elif command in ("confirm", "archive", "restore"):
+            more = {"by": args.by} if command == "archive" else {}
             doc = getattr(service, command)(args.id, args.version, agent=args.agent, approved=args.approved,
-                                            session=args.session)
+                                            session=args.session, **more)
         else:
             body = sys.stdin.read() if args.body == "-" else args.body
             if command == "remember":
@@ -495,6 +548,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     tags.add_argument("--no-tags", action="store_true")
     for command in (update, confirm, archive, restore, purge, share):
         command.add_argument("--version", type=int, required=True, help="the version you read")
+    archive.add_argument("--by", help="the id of the memory that replaces it")
     share.add_argument("--to", required=True, choices=records.SCOPES[1:])
     for command in (recall, get, history, export, importing, clean, remember, update, confirm, archive, restore,
                     purge, share, forget):

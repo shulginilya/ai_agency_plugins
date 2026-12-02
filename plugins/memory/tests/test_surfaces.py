@@ -9,6 +9,7 @@ import io
 import json
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from helpers import PLUGIN, FakeStore
@@ -21,6 +22,9 @@ import server  # noqa: E402
 
 # deleting what a cleanup lists is the script's alone, so no tool can be called into it
 ACTIONS = ["archive", "confirm", "forget", "get", "history", "recall", "remember", "restore", "share", "update"]
+
+
+REAL_OPEN = memory.open_memory
 
 
 class Base(unittest.TestCase):
@@ -62,6 +66,7 @@ class ToolTests(Base):
             self.assertIn("approved", tools[name]["inputSchema"]["properties"])
         for name in ("archive", "restore"):
             self.assertEqual(tools[name]["inputSchema"]["required"], ["id", "version"])
+        self.assertEqual(tools["archive"]["inputSchema"]["properties"]["by"]["type"], "string")
         self.assertEqual(tools["recall"]["inputSchema"]["properties"]["archived"]["type"], "boolean")
         self.assertEqual(tools["confirm"]["inputSchema"]["required"], ["id", "version"])
         self.assertEqual(tools["update"]["inputSchema"]["required"], ["id", "version"])
@@ -125,6 +130,38 @@ class ToolTests(Base):
             self.assertTrue(error)
             self.assertIn("approval", text)
             self.ok(name, id=memory_id, version=version, approved=True)
+
+    def test_a_memory_is_archived_behind_the_one_that_replaces_it(self):
+        old = json.loads(self.ok("remember", title="Seed rule", body="Set SEED to 42 always.", agent="developer"))
+        new = json.loads(self.ok("remember", title="Seed rule", body="Set SEED to 42 always.", agent="developer"))
+        old, new = old["saved"]["id"], new["saved"]["id"]
+        done = json.loads(self.ok("archive", id=old, version=1, by=new, agent="developer"))["saved"]
+        self.assertEqual((done["archived"], done["supersededBy"]), (True, new))
+        away = json.loads(self.ok("recall", archived=True, agent="developer"))["memories"]
+        self.assertEqual([(m["id"], m["supersededBy"]) for m in away], [(old, new)])
+        text, error = self.call("archive", id=new, version=1, by=new, agent="developer")
+        self.assertTrue(error)
+        self.assertIn("another active one", text)
+
+    def test_the_real_entry_point_gives_the_service_the_project_folder(self):
+        with tempfile.TemporaryDirectory() as project:
+            env = {"AI_AGENCY_MEMORY_URI": "mongodb://u:p@127.0.0.1/x"}
+            with mock.patch.object(store_module, "MongoStore", lambda uri: self.store):
+                service = REAL_OPEN(Path(project), env)
+            self.assertEqual(service.root, Path(project))
+            memory_id = service.remember(title="Where", body="It is in `src/gone.py`.")["_id"]
+            self.assertEqual(service.get(memory_id)["missingFile"], "src/gone.py")
+
+    def test_a_missing_file_is_shown_by_get_and_recall(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.store_root = root
+            with mock.patch.object(memory, "open_memory", side_effect=lambda *a, **k: memory.Memory(
+                    self.store, "github.com/o/r", root=Path(root))):
+                memory_id = json.loads(self.ok("remember", title="Where", body="It is in `src/gone.py`."))
+                memory_id = memory_id["saved"]["id"]
+                self.assertEqual(json.loads(self.ok("recall"))["memories"][0]["missingFile"], "src/gone.py")
+                got = json.loads(self.ok("get", id=memory_id))["memory"]
+                self.assertEqual((got["unverified"], got["missingFile"]), (True, "src/gone.py"))
 
     def test_a_role_confirms_its_own_memory(self):
         memory_id = json.loads(self.ok("remember", title="a", body="b", agent="developer"))["saved"]["id"]
@@ -275,6 +312,23 @@ class CommandTests(Base):
         self.assertIn(memory_id, self.store.docs)
         self.ok("purge", memory_id, "--version", "3", "--approved")
         self.assertNotIn(memory_id, self.store.docs)
+
+    def test_a_cleanup_proposes_a_merge_that_archive_by_carries_out(self):
+        body = "Set SEED to 42 always, in every environment we have."
+        old = json.loads(self.ok("remember", "--title", "Seed rule", "--body", body + " Really."))["saved"]["id"]
+        new = json.loads(self.ok("remember", "--title", "Seed rule", "--body", body))["saved"]["id"]
+        self.store.docs[old]["confirmedAt"] -= dt.timedelta(days=1)
+        found = json.loads(self.ok("clean"))["candidates"]
+        self.assertEqual([(c["id"], c["suggestion"], c["by"]) for c in found], [(old, "merge", new)])
+        code, _, err = self.run_cli("archive", old, "--version", "1", "--by", old)
+        self.assertEqual(code, 2)
+        self.assertIn("another active one", err)
+        done = json.loads(self.ok("archive", old, "--version", "1", "--by", new))["saved"]
+        self.assertEqual((done["supersededBy"], done["archived"]), (new, True))
+        self.assertEqual(json.loads(self.ok("clean"))["candidates"], [])
+        self.assertIn(new, self.ok("recall", "--archived"))
+        restored = json.loads(self.ok("restore", old, "--version", "2"))["saved"]
+        self.assertNotIn("supersededBy", restored)
 
     def test_a_role_confirms_its_own_memory(self):
         memory_id = json.loads(self.ok("remember", "--title", "a", "--body", "b", "--agent", "developer"))

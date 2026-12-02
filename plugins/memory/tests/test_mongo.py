@@ -309,6 +309,29 @@ class MongoTests(unittest.TestCase):
         self.assertEqual(collection.find_one({"_id": doc["_id"]}), dict(before, version=3))
         self.assertEqual(self.mine.count(), 2)
 
+    def test_a_cleanup_points_out_repeated_and_out_of_date_memories(self):
+        with tempfile.TemporaryDirectory() as root:
+            service = memory.Memory(self.store, "github.com/o/mine", root=Path(root))
+            body = " ".join("word%d" % n for n in range(20))
+            older = service.remember(title="Seed rule", body=body + " extra")["_id"]
+            newer = service.remember(title="Seed rule", body=body)["_id"]
+            moved = service.remember(title="Where", body="It lives in `src/gone.py`.")["_id"]
+            collection = self.store.database["memories"]
+            collection.update_one({"_id": older}, {"$set": {"confirmedAt": dt.datetime.now(dt.timezone.utc)
+                                                            - dt.timedelta(days=1)}})
+            found = {c["id"]: c for c in service.clean()}
+            self.assertEqual({k: v["suggestion"] for k, v in found.items()}, {older: "merge", moved: "review"})
+            self.assertEqual((found[older]["by"], found[moved]["reason"]),
+                             (newer, "cites `src/gone.py`, which no longer exists"))
+            self.assertEqual(service.recall("lives")[0]["missingFile"], "src/gone.py")
+            self.assertIn("`src/gone.py` is gone", service.index())
+            done = service.archive(older, 1, by=newer)
+            self.assertEqual(done["supersededBy"], newer)
+            self.assertEqual(collection.find_one({"_id": older})["supersededBy"], newer)
+            self.assertEqual([c["id"] for c in service.clean()], [moved])
+            service.restore(older, 2)
+            self.assertIsNone(collection.find_one({"_id": older})["supersededBy"])
+
     def test_a_cleanup_deletes_what_is_due_or_leaked_and_nothing_else(self):
         collection = self.store.database["memories"]
         due, young, legacy, live = (self.mine.remember(title="Kestrel %d" % n, body="x")["_id"] for n in range(4))

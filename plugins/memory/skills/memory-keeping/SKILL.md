@@ -48,7 +48,7 @@ python <skill-dir>/scripts/memory.py --dir "$PWD" update <id> --version 2 --body
 python <skill-dir>/scripts/memory.py --dir "$PWD" confirm <id> --version 3
 python <skill-dir>/scripts/memory.py --dir "$PWD" share <id> --version 4 --to project
 python <skill-dir>/scripts/memory.py --dir "$PWD" clean
-python <skill-dir>/scripts/memory.py --dir "$PWD" archive <id> --version 5
+python <skill-dir>/scripts/memory.py --dir "$PWD" archive <id> --version 5 --by <newer id>
 python <skill-dir>/scripts/memory.py --dir "$PWD" recall --archived
 python <skill-dir>/scripts/memory.py --dir "$PWD" restore <id> --version 6
 python <skill-dir>/scripts/memory.py --dir "$PWD" purge <id> --version 7
@@ -106,12 +106,17 @@ no memory text.
 The list, `recall` and `get` mark an old memory `unverified`: a `status` 30 days
 after its last confirmation (saved, updated or confirmed), a `fact` or
 `reference` neither confirmed nor read with `get` for 90 days. A `preference`,
-`feedback` or pinned memory is never marked.
+`feedback` or pinned memory is never marked for age.
 
-Check it before relying on it and tell the user it is unverified. When it still
-holds, you may offer to `confirm` it; do that only when the user asks. When it is
-wrong, say so and offer to `update` or `forget` it. Reading it never removes the
-mark.
+They also mark one that cites a file that is gone, whatever its age, and name the
+file. A citation is a path in backticks: a file with a known extension, or a
+folder ending in `/`, taken from the project's root.
+
+Check it before relying on it and tell the user it is unverified. For one marked
+`unverified` with a missing file, say which file, and offer to `update` it. When
+it still holds, you may offer to `confirm` it; do that only when the user asks.
+When it is wrong, say so and offer to `update` or `forget` it. Reading it never
+removes the mark.
 
 ## Cleaning up and restoring
 
@@ -122,7 +127,12 @@ delete only those approved, with `purge` and the version listed. A deletion
 cannot be undone, so ask for it by itself.
 
 It lists for deletion a memory holding what looks like a secret, and an archived
-one 90 days after it was archived. It proposes archiving a `status` 60 days after
+one 90 days after it was archived. It proposes a `merge` for two active memories
+of one scope, owner and type that share 90% of their words, and a `replace` for
+an older one with the same title as a newer one; each carries `by`, the newer
+memory, and is archived with `archive <id> --version <version> --by <by>`, which
+makes the archived one point to it. A memory that shares 60% to 90% of its words
+with a newer one, or cites a file that is gone, is only for the user to settle. It proposes archiving a `status` 60 days after
 its last confirmation, and puts a stale `fact` or `reference` up for review; age
 never lists a `preference`, `feedback` or pinned memory.
 

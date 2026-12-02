@@ -30,6 +30,12 @@ ID_RE = re.compile(r"[0-9a-f]{16}")
 STALE_DAYS = {"status": 30, "fact": 90, "reference": 90}
 KEPT_BY_USE = ("fact", "reference")  # for these a read counts too, until they are stale
 ARCHIVE_AFTER_STALE = 30  # days a status stays stale before a cleanup proposes archiving it
+MERGE_OVERLAP = 0.9  # the share of words two memories have in common to be called near-identical
+REVIEW_OVERLAP = 0.6  # and to be put up for review
+COMPARED = 300  # how many of the newest memories of one kind a cleanup compares with each other
+CITATIONS_MAX = 5  # files named by one memory that are looked for
+CITED_EXTENSIONS = frozenset("py js ts tsx jsx md json yml yaml toml txt sh cfg ini conf html css go rs java sql "
+                             "lock xml c h cpp rb php".split())
 # how long a memory stays archived before a cleanup lists it for deletion; nothing deletes it by itself
 PURGE_AFTER = dt.timedelta(days=90)
 VERSION_MAX = 2 ** 31 - 1  # far past any real one, and every database number holds it
@@ -396,6 +402,85 @@ def cleanup_advice(doc: Dict[str, Any], now: Optional[dt.datetime] = None) -> Op
     return "archive", "a status not confirmed for %d days" % days
 
 
+_WORD = re.compile(r"\w+")
+_CODE = re.compile(r"`([^`\n]+)`")
+
+
+def _words(doc: Dict[str, Any]) -> frozenset:
+    return frozenset(word.lower() for word in _WORD.findall("%s %s" % (doc["title"], doc["body"])))
+
+
+def _shared(one: frozenset, other: frozenset) -> float:
+    union = len(one | other)
+    return len(one & other) / union if union else 0.0
+
+
+def overlap(first: Dict[str, Any], second: Dict[str, Any]) -> float:
+    """The share of the distinct words of two memories' titles and texts that both use, case and punctuation
+    ignored."""
+    return _shared(_words(first), _words(second))
+
+
+def _is_path(text: str) -> bool:
+    if len(text) < 2 or re.search(r"\s", text) or "://" in text or "\\" in text or text.startswith("$"):
+        return False
+    if text.endswith("/"):
+        return True
+    last = text.rsplit("/", 1)[-1]
+    return "." in last and last.rsplit(".", 1)[-1].lower() in CITED_EXTENSIONS
+
+
+def cited_files(doc: Dict[str, Any]) -> List[str]:
+    """The paths a memory names between backticks: a file with a known extension, or a folder ending in a slash."""
+    found: List[str] = []
+    for span in _CODE.findall("%s\n%s" % (doc["title"], doc["body"])):
+        path = span.strip()
+        if path not in found and _is_path(path):
+            found.append(path)
+            if len(found) == CITATIONS_MAX:
+                break
+    return found
+
+
+def _recency(doc: Dict[str, Any]) -> Tuple:
+    return doc["confirmedAt"], doc["createdAt"], doc["_id"]
+
+
+def _title(doc: Dict[str, Any]) -> str:
+    return clean_line(doc["title"]).casefold()
+
+
+def _relations(docs: List[Dict[str, Any]]) -> Dict[str, Tuple[str, str, float]]:
+    """What each memory is to the newer ones of its scope, owner and type: (kind, newer id, overlap).
+
+    A kind is merge (near-identical), replace (the same title, other text) or overlap (words in common).
+    """
+    groups: Dict[Tuple, List[Dict[str, Any]]] = {}
+    for doc in docs:
+        groups.setdefault((doc["scope"], doc["owner"], doc["type"]), []).append(doc)
+    found: Dict[str, Tuple[str, str, float]] = {}
+    for group in groups.values():
+        group = sorted(group, key=_recency, reverse=True)[:COMPARED]  # newest first
+        words = {doc["_id"]: _words(doc) for doc in group}  # each found once, not once per pair
+        titles = {doc["_id"]: _title(doc) for doc in group}
+        for index, older in enumerate(group):
+            overlapping = None
+            for newer in group[:index]:
+                share = _shared(words[older["_id"]], words[newer["_id"]])
+                kind = ("merge" if share >= MERGE_OVERLAP
+                        else "replace" if titles[older["_id"]] == titles[newer["_id"]]
+                        else "overlap" if share >= REVIEW_OVERLAP else None)
+                if kind in ("merge", "replace"):
+                    found[older["_id"]] = (kind, newer["_id"], share)
+                    break
+                if kind and (overlapping is None or share > overlapping[2]):
+                    overlapping = (kind, newer["_id"], share)
+            else:
+                if overlapping:
+                    found[older["_id"]] = overlapping
+    return found
+
+
 def secret_in(doc: Dict[str, Any]) -> Optional[str]:
     """What a stored memory holds that saving would refuse today, naming the field and none of its text."""
     fields = [("title", doc["title"]), ("body", doc["body"]), ("owner", doc["owner"])]
@@ -435,10 +520,10 @@ def _for_deletion(doc: Dict[str, Any], reason: str) -> Dict[str, Any]:
 
 
 def candidates(docs: List[Dict[str, Any]], shelved: Optional[Dict[str, dt.datetime]] = None,
-               now: Optional[dt.datetime] = None) -> List[Dict[str, Any]]:
-    """A cleanup's dry run: likely secrets to delete, then what is due for deletion, then what to archive and
-    what to review, the oldest first."""
-    found = []
+               now: Optional[dt.datetime] = None, missing: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+    """A cleanup's dry run: likely secrets to delete, what is due for deletion, repeated and replaced memories,
+    what to archive for age, and what to review. "missing" names a file each memory cites that is gone."""
+    found, kept = [], []
     for doc in docs:
         secret = secret_in(doc)
         if secret:  # listed once, and never beside its title or an excerpt
@@ -447,21 +532,62 @@ def candidates(docs: List[Dict[str, Any]], shelved: Optional[Dict[str, dt.dateti
         since = (shelved or {}).get(doc["_id"])
         days = _days_archived_if_due(doc, since, now)
         if days is not None:
-            due = deletion_reason(doc, since, now)
-            found.append(((1, -days), dict(summary(doc), suggestion="delete", reason=due)))
-            continue
-        advice = cleanup_advice(doc, now) if doc["status"] == ACTIVE else None
-        if advice:
-            order = (2 if advice[0] == "archive" else 3, -_unconfirmed_days(doc, now))
-            found.append((order, dict(summary(doc), suggestion=advice[0], reason=advice[1])))
+            found.append(((1, -days), dict(summary(doc), suggestion="delete",
+                                           reason=deletion_reason(doc, since, now))))
+        elif doc["status"] == ACTIVE:
+            kept.append(doc)
+    relations = _relations(kept)
+    titles = {doc["_id"]: doc["title"] for doc in kept}
+    pointing: Dict[str, str] = {}  # each memory archived behind another, and the one at the end of its chain
+    for doc_id, relation in relations.items():
+        if relation[0] in ("merge", "replace"):
+            by = relation[1]
+            while by in relations and relations[by][0] in ("merge", "replace"):  # that one is archived too
+                by = relations[by][1]
+            pointing[doc_id] = by
+    pointed_to = set(pointing.values())
+    for doc in kept:
+        relation = relations.get(doc["_id"])
+        advice = cleanup_advice(doc, now)
+        if advice and advice[0] == "archive" and doc["_id"] in pointed_to:  # not archived under what points to it
+            advice = ("review", advice[1] + "; the memories it replaces point to it")
+        gone = (missing or {}).get(doc["_id"])
+        shown: Optional[Dict[str, Any]] = None
+        order = (0, 0)
+        if doc["_id"] in pointing:
+            kind, newer, _ = relation
+            by = pointing[doc["_id"]]
+            reason = ("near-identical to the newer %s" if kind == "merge"
+                      else "replaced by the newer %s, which has the same title") % newer
+            shown = dict(summary(doc), suggestion=kind, reason=reason, by=by, byTitle=titles[by])
+            order = (2 if kind == "merge" else 3, 0)
+        elif advice:
+            shown = dict(summary(doc), suggestion=advice[0], reason=advice[1])
+            order = (4 if advice[0] == "archive" else 5, -_unconfirmed_days(doc, now))
+        elif relation:
+            shown = dict(summary(doc), suggestion="review", other=relation[1],
+                         reason="its words overlap %d%% with the newer %s" % (round(relation[2] * 100), relation[1]))
+            order = (6, 0)
+        elif gone:
+            shown = dict(summary(doc), suggestion="review", reason="cites `%s`, which no longer exists" % gone)
+            order = (7, 0)
+            gone = None
+        if shown:
+            if gone:
+                shown["reason"] += "; it cites `%s`, which no longer exists" % gone
+            found.append((order, shown))
     return [shown for _, shown in sorted(found, key=lambda pair: pair[0])]
 
 
 def _marked(doc: Dict[str, Any], shown: Dict[str, Any]) -> Dict[str, Any]:
-    if stale(doc):
+    if doc.get("missingFile"):
+        shown["missingFile"] = doc["missingFile"]
+    if stale(doc) or doc.get("missingFile"):
         shown["unverified"] = True
     if doc.get("status") == ARCHIVED:
         shown["archived"] = True
+    if doc.get("supersededBy"):
+        shown["supersededBy"] = doc["supersededBy"]
     return shown
 
 
@@ -531,8 +657,10 @@ def _shown(text: Any) -> str:
 def _entry(doc: Dict[str, Any]) -> str:
     tags = "".join(" #" + _shown(tag) for tag in doc["tags"])
     kind = _shown(doc["type"]) + (", crew" if doc.get("scope") == "crew" else "")
-    if stale(doc):
+    if stale(doc) or doc.get("missingFile"):
         kind += ", unverified"
+    if doc.get("missingFile"):
+        kind += ", `%s` is gone" % _shown(doc["missingFile"])
     return ("- [%s] (%s) %s%s" % (_shown(doc["_id"]), kind, _shown(doc["title"]), tags))[:LINE_MAX]
 
 

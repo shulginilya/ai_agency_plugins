@@ -41,6 +41,13 @@ def _remote_name(host: str, path: str) -> str:
     return ("%s/%s" % (host, path.strip("/"))).lower()
 
 
+def root(directory: Path) -> Path:
+    """The folder a project's files are named from: the repository's top, else the directory itself."""
+    directory = Path(directory)
+    top = _git(directory, "rev-parse", "--show-toplevel")
+    return Path(top) if top else directory
+
+
 def identify(directory: Path) -> str:
     directory = Path(directory)
     top = _git(directory, "rev-parse", "--show-toplevel")
