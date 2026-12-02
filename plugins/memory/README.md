@@ -173,7 +173,7 @@ their type, and the rest become facts in this project, tagged `imported`.
 is left out, and why, and the write is refused if a file changed since it was
 listed. A section that looks like a secret is left out, never shown. A memory's id comes
 from its file and heading, so a second run adds nothing, and an edited file is not
-imported again: update that memory instead. A heading used once and later repeated in the same file may import its older section again; `/memory:clean` lists near-identical memories to merge.
+imported again: update that memory instead. Editing a section under a heading that is repeated in the file imports it again, and so may a heading used once and later repeated; `/memory:clean` lists near-identical memories to merge.
 
 ## Limits
 

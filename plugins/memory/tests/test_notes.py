@@ -483,6 +483,31 @@ class RoundThreeTests(Base):
         self.assertIn("real", self.titles())
         self.assertNotIn("not a heading", self.titles())
 
+    def test_a_line_of_inline_code_does_not_open_a_fence(self):
+        self.put("inline.md", "```x``` is code\n# real\ny\n")
+        self.approve()
+        self.assertIn("real", self.titles())
+
+    def test_a_longer_marker_closes_a_fence(self):
+        self.put("fence.md", "```\n# inside\n`````\n# real\ny\n")
+        self.approve()
+        self.assertIn("real", self.titles())
+        self.assertNotIn("inside", self.titles())
+
+    def test_a_marker_with_text_after_it_does_not_close_a_fence(self):
+        self.put("fence.md", "```\n``` text\n# inside\n```\n# real\ny\n")
+        self.approve()
+        self.assertIn("real", self.titles())
+        self.assertNotIn("inside", self.titles())
+
+    def test_an_edited_section_under_a_heading_used_once_is_not_imported_again(self):
+        path = self.put("plain.md", "# Rule\nold\n\n# Other\nz\n")
+        self.approve()
+        path.write_text("# Rule\nnew\n\n# Other\nz\n", encoding="utf-8")
+        code, out, err = self.run_main(str(self.notes))
+        self.assertEqual(code, 0, err)
+        self.assertIn("would add 0", out)
+
     def test_a_renamed_file_is_not_approved_with_the_old_code(self):
         path = self.put("a.md", headed(description="A"))
         code = self.code_of(self.preview())

@@ -75,6 +75,8 @@ def _sections(text: str, stem: str) -> List[Tuple[str, str]]:
     fence = ""  # the marker that opened the code block we are in; only the same one, as long, closes it
     for line in text.lstrip("﻿").split("\n"):
         mark = FENCE.match(line)
+        if mark and mark.group(1)[0] == "`" and "`" in mark.group(2) and not fence:
+            mark = None  # inline code, not a fence: an opening backtick fence has no backtick after it
         if mark and not fence:
             fence = mark.group(1)
         elif mark and fence and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence) \
