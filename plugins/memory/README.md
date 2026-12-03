@@ -1,10 +1,11 @@
 # memory
 
-Facts that survive across sessions. An agent saves one when you ask, and the
+Facts that survive across sessions. An agent saves one when you ask, or
+proposes one it thinks is worth keeping and saves it only when you confirm. The
 next session in the same project starts with the list. A fact belongs to one
 role, to the project, or to the whole crew.
 
-Phase 2 of persistent memory: one machine, one user, explicit saves.
+Phase 2 of persistent memory: one machine, one user, saves you ask for or confirm.
 
 ## Setup
 

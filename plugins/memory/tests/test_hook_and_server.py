@@ -114,7 +114,9 @@ class ServerTests(unittest.TestCase):
                                          "restore", "share", "update"])
         for tool in tools.values():
             self.assertFalse({"project", "cwd"} & set(tool["inputSchema"]["properties"]))
-        self.assertIn("only when the user explicitly asks", tools["remember"]["description"])
+        self.assertIn("only when the user explicitly asks to remember something, or said yes to a memory "
+                      "you proposed", tools["remember"]["description"])
+        self.assertIn("never without that request or that yes", tools["remember"]["description"])
         self.assertIn("only when the user explicitly asks", tools["forget"]["description"])
 
     def test_remember_recall_get_forget(self):

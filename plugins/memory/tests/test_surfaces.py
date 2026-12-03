@@ -60,8 +60,9 @@ class ToolTests(Base):
                 properties = tool["inputSchema"]["properties"]
                 self.assertIn("agent", properties)
                 self.assertFalse({"project", "cwd"} & set(properties))
-        for name in ("remember", "update", "confirm", "archive", "restore", "share", "forget"):
+        for name in ("update", "confirm", "archive", "restore", "share", "forget"):
             self.assertIn("only when the user explicitly asks", tools[name]["description"])
+        self.assertIn("or said yes to a memory you proposed", tools["remember"]["description"])
         for name in ("update", "confirm", "archive", "restore", "share", "forget"):
             self.assertIn("approved", tools[name]["inputSchema"]["properties"])
         for name in ("archive", "restore"):
