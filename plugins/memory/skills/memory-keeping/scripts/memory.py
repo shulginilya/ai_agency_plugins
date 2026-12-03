@@ -24,7 +24,8 @@ each only after the user saw the list and approved it.
 clean only lists what could be deleted or archived. purge deletes for good, and
 only what clean lists for deletion. update, confirm, archive, restore, purge,
 share and forget also take --agent, --session and --approved. DIR picks the
-project (default: CLAUDE_PROJECT_DIR, else the current directory). Run remember,
+project (default: CLAUDE_PROJECT_DIR, else the current directory). Run remember
+only when the user explicitly asks or said yes to a memory you proposed. Run
 update, confirm, archive, restore, purge, share and forget only when the user
 explicitly asks, and give --approved only after the user approved a change to a
 crew memory.

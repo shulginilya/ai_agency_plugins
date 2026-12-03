@@ -71,9 +71,11 @@ proposed. Never call `remember` without that request or that yes.
   need, propose it as a memory without waiting to be asked: a correction the
   user made, a preference or rule the user stated, a lasting decision about the
   project, or a non-obvious fact about how the project works. Show its title,
-  body, type and scope, and ask whether to save it. On a yes, save exactly what
-  you showed. A no, or no answer, saves nothing, and do not propose the same
-  fact again in this session.
+  body, type and scope, and ask whether to save it. The scope you show is the
+  one `remember` gives it: your role's when you have one, the project's
+  otherwise. Widening it is a separate `share` the user asks for. On a yes, save
+  exactly what you showed. A no, or no answer, saves nothing, and do not propose
+  the same fact again in this session.
 
 Do not propose what the repository already records (code, git history,
 CLAUDE.md, AGENTS.md), a fact that matters only to this conversation, or a
