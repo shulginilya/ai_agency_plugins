@@ -397,6 +397,8 @@ class IndexTests(unittest.TestCase):
         text = records.index_text("github.com/o/r", [], 0)
         self.assertIn("no memories saved", text)
         self.assertIn("github.com/o/r", text)
+        self.assertNotIn("Save one only when the user explicitly asks", text)
+        self.assertIn("Save one only when the user asks, or says yes to one you propose.", text)
 
     def test_one_memory_is_listed_under_the_data_notice(self):
         doc = make(tags=["db"])
