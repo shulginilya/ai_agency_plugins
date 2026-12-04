@@ -46,8 +46,11 @@ CONFIG_RE = re.compile(
 )
 NEXT_SERVER_PATH_RE = re.compile(
     r"(^|/)pages/api/|(^|/)app/(.*/)?route\.[cm]?[jt]s$|(^|/)middleware\.[cm]?[jt]s$"
-    # proxy.ts replaced middleware.ts in Next.js 16; it counts only at an app's root or in its src/.
-    r"|^((apps|packages)/[^/]+/)?(src/)?proxy\.[cm]?[jt]s$"
+    # proxy.ts replaced middleware.ts in Next.js 16. It counts only at an app's root or in its src/: the repo
+    # root, apps/<x>/ or packages/<x>/, or one top-level folder that is not a code folder (web/, frontend/).
+    # A custom pageExtensions names it proxy.page.ts.
+    r"|^((apps|packages)/[^/]+/|(?!(lib|utils|components|hooks|helpers|shared|common|types|src)/)[^/]+/)?"
+    r"(src/)?proxy(\.[a-z]+)?\.[cm]?[jt]s$"
 )
 
 IMPORT_RE = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"]([^'"\n]+)['"]""")
@@ -68,6 +71,8 @@ SERVER_SCOPES = ("@nestjs/", "@aws-sdk/", "@fastify/", "@koa/", "@auth/")
 SERVER_ENTRY_POINTS = (
     "eve/server", "eve/channels", "eve/sandbox", "eve/workflow", "eve/tools", "eve/memory", "eve/schedules",
     "eve/agents", "eve/connections", "eve/models", "eve/instrumentation", "eve/local-dev",
+    "eve/experimental/channels", "eve/experimental/schedules", "eve/experimental/workflow", "eve/extensions",
+    "eve/extension", "eve/vercel", "eve/hooks", "eve/skills",
 )
 # Browser entry points of packages listed above as server code.
 REACT_ENTRY_POINTS = ("next-auth/react", "eve/client", "eve/react")

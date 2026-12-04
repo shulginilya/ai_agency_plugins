@@ -415,7 +415,8 @@ class ClassifyTest(unittest.TestCase):
 
     def test_next_16_proxy_is_server_code_by_its_path(self):
         for path in ("src/proxy.ts", "proxy.js", "proxy.mts", "src/proxy.cjs", "apps/web/proxy.ts",
-                     "apps/web/src/proxy.ts", "packages/site/proxy.ts"):
+                     "apps/web/src/proxy.ts", "packages/site/proxy.ts", "web/proxy.ts", "frontend/src/proxy.ts",
+                     "proxy.page.ts", "src/proxy.page.js"):
             with self.subTest(path=path):
                 self.assertEqual(ts_scope.tags_of(path, "export function proxy() {}"), ["node"])
         for path in ("src/proxy-utils.ts", "src/lib/myproxy.ts", "src/proxy/index.ts", "src/lib/proxy.ts",
@@ -428,7 +429,9 @@ class ClassifyTest(unittest.TestCase):
 
     def test_auth_and_database_packages_are_server_code(self):
         for spec in ("next-auth", "next-auth/providers/github", "@auth/drizzle-adapter", "@auth/core/types",
-                     "postgres", "server-only", "drizzle-orm", "express", "eve/channels/auth", "eve/server"):
+                     "postgres", "server-only", "drizzle-orm", "express", "eve/channels/auth", "eve/server",
+                     "eve/experimental/channels/github", "eve/experimental/schedules", "eve/experimental/workflow",
+                     "eve/extensions/code/sandbox", "eve/extension", "eve/vercel", "eve/hooks", "eve/skills"):
             with self.subTest(spec=spec):
                 self.assertEqual(ts_scope.tags_of("src/a.ts", "import x from '%s'" % spec), ["node"])
 

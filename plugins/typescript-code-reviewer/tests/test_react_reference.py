@@ -247,7 +247,8 @@ class NextSixteenAccuracyTests(unittest.TestCase):
 
     def test_the_suspense_check_exempts_loading_files_and_instant_false(self):
         check = self.item("Request data outside `<Suspense>`.")
-        for phrase in ("`loading.js`", "`export const instant = false`", "Not a finding"):
+        for phrase in ("`loading.js`", "`export const instant = false`", "Not a finding",
+                       "does not cover the `layout.js` in the same segment"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, check)
 
