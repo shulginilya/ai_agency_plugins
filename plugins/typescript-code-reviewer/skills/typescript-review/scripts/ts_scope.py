@@ -48,9 +48,10 @@ NEXT_SERVER_PATH_RE = re.compile(
     r"(^|/)pages/api/|(^|/)app/(.*/)?route\.[cm]?[jt]s$|(^|/)middleware\.[cm]?[jt]s$"
     # proxy.ts replaced middleware.ts in Next.js 16. It counts only at an app's root or in its src/: the repo
     # root, apps/<x>/ or packages/<x>/, or one top-level folder that is not a code folder (web/, frontend/).
-    # A custom pageExtensions names it proxy.page.ts.
-    r"|^((apps|packages)/[^/]+/|(?!(lib|utils|components|hooks|helpers|shared|common|types|src)/)[^/]+/)?"
-    r"(src/)?proxy(\.[a-z]+)?\.[cm]?[jt]s$"
+    # Never inside app/ or pages/. A custom pageExtensions names it proxy.page.ts; tests, stories, mocks,
+    # configs and declarations next to it are not the proxy.
+    r"|^((apps|packages)/[^/]+/|(?!(app|pages|lib|utils|components|hooks|helpers|shared|common|types|src)/)[^/]+/)?"
+    r"(src/)?proxy(\.(?!(d|test|spec|stories|story|mock|mocks|config|fixture|fixtures)\.)[a-z]+)?\.[cm]?[jt]s$"
 )
 
 IMPORT_RE = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"]([^'"\n]+)['"]""")

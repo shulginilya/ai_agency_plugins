@@ -420,9 +420,14 @@ class ClassifyTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(ts_scope.tags_of(path, "export function proxy() {}"), ["node"])
         for path in ("src/proxy-utils.ts", "src/lib/myproxy.ts", "src/proxy/index.ts", "src/lib/proxy.ts",
-                     "src/components/proxy.ts", "lib/proxy.ts"):
+                     "src/components/proxy.ts", "lib/proxy.ts", "app/proxy.ts", "pages/proxy.ts",
+                     "src/proxy.stories.ts", "src/proxy.mock.ts", "src/proxy.config.ts"):
             with self.subTest(path=path):
                 self.assertEqual(ts_scope.tags_of(path, ""), [])
+        for path, tags in (("proxy.test.ts", ["test"]), ("src/proxy.spec.ts", ["test"]),
+                           ("proxy.d.ts", ["declaration"])):
+            with self.subTest(path=path):
+                self.assertEqual(ts_scope.tags_of(path, ""), tags)
         for path in ("middleware.ts", "app/api/x/route.ts", "pages/api/x.ts"):
             with self.subTest(path=path):
                 self.assertEqual(ts_scope.tags_of(path, ""), ["node"])
@@ -434,6 +439,14 @@ class ClassifyTest(unittest.TestCase):
                      "eve/extensions/code/sandbox", "eve/extension", "eve/vercel", "eve/hooks", "eve/skills"):
             with self.subTest(spec=spec):
                 self.assertEqual(ts_scope.tags_of("src/a.ts", "import x from '%s'" % spec), ["node"])
+
+    def test_every_server_entry_point_and_its_subpaths_are_server_code(self):
+        for entry in ts_scope.SERVER_ENTRY_POINTS:
+            for spec in (entry, entry + "/x"):
+                with self.subTest(spec=spec):
+                    self.assertEqual(ts_scope.tags_of("src/a.ts", "import x from '%s'" % spec), ["node"])
+        self.assertIn("eve/tools", ts_scope.SERVER_ENTRY_POINTS)
+        self.assertGreaterEqual(len(ts_scope.SERVER_ENTRY_POINTS), 20)
 
     def test_client_entry_points_of_server_packages_are_react_not_node(self):
         for spec in ("next-auth/react", "eve/client", "eve/react"):
