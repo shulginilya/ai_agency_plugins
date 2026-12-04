@@ -868,6 +868,34 @@ class CrewContextHookTest(unittest.TestCase):
             self.assertNotIn(unattended, text)
 
 
+class TicketFirstTest(unittest.TestCase):
+    """A change request without a ticket number gets a ticket before any work (#200)."""
+
+    def setUp(self):
+        self.text = CREW_SKILL.read_text(encoding="utf-8")
+        self.flat = " ".join(self.text.split())
+
+    def test_a_request_without_a_number_gets_a_ticket_first(self):
+        self.assertIn("A change request without a ticket number gets a ticket first", self.flat)
+        self.assertIn("in In Definition with the `ticket-management` skill", self.flat)
+        self.assertIn("reuse an open ticket for the same work", self.flat)
+        self.assertIn('then run "Do ticket #N" from step 1', self.flat)
+
+    def test_ship_filing_the_ticket_is_only_a_fallback(self):
+        self.assertIn("Only as a fallback, for work that already exists with no ticket, does `/developer:ship` "
+                      "file one", self.flat)
+
+    def test_routing_builds_only_after_the_ticket_is_in_progress(self):
+        self.assertIn("Feature, ticket or change: `/developer:implement`, only after the ticket exists and is "
+                      "In progress", self.flat)
+
+    def test_the_rule_is_loaded_for_a_request_without_a_number(self):
+        description = re.search(r"^description: (.+)$", self.text, re.M).group(1)
+        self.assertIn("a change without a ticket number", description)
+        self.assertIn("A change request without a ticket number gets a ticket first",
+                      crew_context.message("b", "o/r"))
+
+
 class CreateBoardTest(unittest.TestCase):
     def test_default_columns_are_the_team_flow(self):
         self.assertEqual(create_board.parse_columns(None),
