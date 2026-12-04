@@ -186,6 +186,41 @@ class AccuracyTests(unittest.TestCase):
         self.assertNotIn("start them without awaiting", check)
 
 
+NEXT16 = "Next.js 16: Cache Components and Proxy"
+NEXT_DOCS = re.compile(r"\]\((https://nextjs\.org/docs/[^)]+)\)")
+# One phrase per check the ticket asks for, found in that check only.
+NEXT16_CHECKS = ("A `use cache` entry shared across users.", "Request data reached from a cached scope.",
+                 "Errors from a cached function.", "A write that the writer does not see.",
+                 "`revalidateTag` with one argument.", "Request data outside `<Suspense>`.",
+                 "The proxy as the only access check.", "`runtime` set in `proxy.ts`.")
+
+
+class NextSixteenTests(unittest.TestCase):
+    def setUp(self):
+        self.body = sections(read(REACT)).get(NEXT16, "")
+        self.items = [flat(line) for line in self.body.splitlines() if BULLET.match(line)]
+
+    def test_each_check_is_present_once_with_a_failure_and_a_nextjs_doc(self):
+        for phrase in NEXT16_CHECKS:
+            with self.subTest(check=phrase):
+                found = [item for item in self.items if phrase in item]
+                self.assertEqual(len(found), 1)
+                self.assertIn("Failure:", found[0])
+                self.assertTrue(NEXT_DOCS.search(found[0]), "no nextjs.org/docs link")
+
+    def test_it_says_when_it_applies_and_to_skip_it_otherwise(self):
+        intro = flat(self.body.split("\n- ", 1)[0])
+        for phrase in ("`cacheComponents: true`", "`proxy.ts`", "Skip"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, intro)
+
+    def test_cached_errors_and_runtime_apis_name_the_behaviour_tsc_cannot_see(self):
+        text = " ".join(self.items)
+        for phrase in ("`instanceof NotFoundError` is false", "passes `next build`", "Server Function"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+
 class WiringTests(unittest.TestCase):
     def test_the_react_pass_still_loads_react_md(self):
         self.assertIn("[references/react.md](references/react.md)", read(REVIEW / "SKILL.md"))

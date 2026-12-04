@@ -4,7 +4,7 @@ description: Reviews a TypeScript change — a React frontend, a Node.js backend
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.5.0"
+  version: "0.6.0"
 ---
 
 # TypeScript review

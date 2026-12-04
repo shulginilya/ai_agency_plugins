@@ -413,6 +413,30 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(ts_scope.tags_of("src/__tests__/a.ts", ""), ["test"])
         self.assertEqual(ts_scope.tags_of("apps/web/tsconfig.app.json", ""), ["config"])
 
+    def test_next_16_proxy_is_server_code_by_its_path(self):
+        for path in ("src/proxy.ts", "proxy.js", "proxy.mts", "src/proxy.cjs"):
+            with self.subTest(path=path):
+                self.assertEqual(ts_scope.tags_of(path, "export function proxy() {}"), ["node"])
+        for path in ("src/proxy-utils.ts", "src/lib/myproxy.ts", "src/proxy/index.ts"):
+            with self.subTest(path=path):
+                self.assertEqual(ts_scope.tags_of(path, ""), [])
+        for path in ("middleware.ts", "app/api/x/route.ts", "pages/api/x.ts"):
+            with self.subTest(path=path):
+                self.assertEqual(ts_scope.tags_of(path, ""), ["node"])
+
+    def test_auth_and_database_packages_are_server_code(self):
+        for spec in ("next-auth", "next-auth/providers/github", "@auth/drizzle-adapter", "@auth/core/types",
+                     "postgres", "server-only", "drizzle-orm", "express", "eve/channels/auth", "eve/server"):
+            with self.subTest(spec=spec):
+                self.assertEqual(ts_scope.tags_of("src/a.ts", "import x from '%s'" % spec), ["node"])
+
+    def test_client_entry_points_of_server_packages_are_react_not_node(self):
+        for spec in ("next-auth/react", "eve/client", "eve/react"):
+            with self.subTest(spec=spec):
+                self.assertEqual(ts_scope.tags_of("src/a.ts", "import { x } from '%s'" % spec), ["react"])
+        both = "import { signIn } from 'next-auth/react'\nimport NextAuth from 'next-auth'"
+        self.assertEqual(ts_scope.tags_of("src/a.tsx", both), ["react", "node"])
+
     def test_hatches_ignore_strings_comments_and_comparisons(self):
         quiet = ['const s = "type: any";', "// accepts any value: any", "if (a !== b) {}", "const ok = !x;",
                  "// @ts-expect-error -- the library's types are wrong", "let n!: number;"]
