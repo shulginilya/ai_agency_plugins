@@ -703,7 +703,8 @@ def message(board: str, repo: str) -> str:
         'crew board "%s" is used by %s. For ticket work ("do ticket #N", "pick up the next issue"), '
         "follow the crew-workflow skill: every step through its crew command, no asking from In "
         "Definition to In approval, stop at In approval, a card the Captain moves to QA starts /qa:verify, "
-        "stop at Ready for Merge." % (clean_title(board), repo)
+        "stop at Ready for Merge. A change request without a ticket number gets a ticket first, then the "
+        "same flow." % (clean_title(board), repo)
     )
 
 

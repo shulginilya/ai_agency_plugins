@@ -1,10 +1,10 @@
 ---
 name: crew-workflow
-description: Runs ticket work through the crew in a repository whose GitHub Projects board has the crew columns (In approval, QA). Each step uses its crew command, nothing asks from In Definition to In approval, work stops at In approval, a card the Captain moves to QA starts QA, and work stops at Ready for Merge. Use when asked to do, work, build or ship a ticket or issue, or pick up the next one.
+description: Runs ticket work through the crew where the GitHub Projects board has the crew columns (In approval, QA). Each step uses its crew command, nothing asks until In approval, work stops there, a card the Captain moves to QA starts QA, and work stops at Ready for Merge. Use when asked to do, build or ship a ticket, pick up the next one, or make a change without a ticket number.
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.5.0"
+  version: "0.6.0"
 ---
 
 # Crew workflow
@@ -52,9 +52,13 @@ Without either line, this skill does not apply.
    hook says it could not, move the card to Done straight away, without
    asking, with the `ticket-management` skill.
 7. **No PR without a ticket, and never a second ticket for the same work.**
-   For a ticket that exists, run `/developer:ship #N` so it reuses #N. Only
-   work with no ticket gets a new one from `/developer:ship`. Tickets are
-   written with the `ticket-management` skill.
+   **A change request without a ticket number gets a ticket first**, before
+   any file is changed: reuse an open ticket for the same work, else create one
+   in In Definition with the `ticket-management` skill, then run "Do ticket #N"
+   from step 1. For a ticket that exists, run `/developer:ship #N` so it reuses
+   #N. Only as a fallback, for work that already exists with no ticket, does
+   `/developer:ship` file one. Tickets are written with the
+   `ticket-management` skill.
 8. **When a step cannot be settled, ask the Captain.** Only for a decision
    that is truly the Captain's, such as a missing priority or a conflict
    between the ticket and the code. Do not guess on anything irreversible.
@@ -126,8 +130,9 @@ asking:
 
 ## Routing
 
-- Feature, ticket or change: `/developer:implement`. Build it test-first: each
-  slice in red-green-refactor cycles with the `test-driven-development` skill.
+- Feature, ticket or change: `/developer:implement`, only after the ticket
+  exists and is In progress (rule 7). Build it test-first: each slice in
+  red-green-refactor cycles with the `test-driven-development` skill.
 - Restructure without behaviour change: `/developer:refactor`.
 - New or changed UI: `/designer:spec` before building, so every state, the
   copy and the accessibility are decided up front. Then `/designer:review` on
