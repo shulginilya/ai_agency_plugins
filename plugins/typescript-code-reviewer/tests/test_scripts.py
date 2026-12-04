@@ -414,10 +414,12 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(ts_scope.tags_of("apps/web/tsconfig.app.json", ""), ["config"])
 
     def test_next_16_proxy_is_server_code_by_its_path(self):
-        for path in ("src/proxy.ts", "proxy.js", "proxy.mts", "src/proxy.cjs"):
+        for path in ("src/proxy.ts", "proxy.js", "proxy.mts", "src/proxy.cjs", "apps/web/proxy.ts",
+                     "apps/web/src/proxy.ts", "packages/site/proxy.ts"):
             with self.subTest(path=path):
                 self.assertEqual(ts_scope.tags_of(path, "export function proxy() {}"), ["node"])
-        for path in ("src/proxy-utils.ts", "src/lib/myproxy.ts", "src/proxy/index.ts"):
+        for path in ("src/proxy-utils.ts", "src/lib/myproxy.ts", "src/proxy/index.ts", "src/lib/proxy.ts",
+                     "src/components/proxy.ts", "lib/proxy.ts"):
             with self.subTest(path=path):
                 self.assertEqual(ts_scope.tags_of(path, ""), [])
         for path in ("middleware.ts", "app/api/x/route.ts", "pages/api/x.ts"):
@@ -434,6 +436,10 @@ class ClassifyTest(unittest.TestCase):
         for spec in ("next-auth/react", "eve/client", "eve/react"):
             with self.subTest(spec=spec):
                 self.assertEqual(ts_scope.tags_of("src/a.ts", "import { x } from '%s'" % spec), ["react"])
+        for spec in ("eve/events", "eve/sessions", "eve/vue", "eve/svelte", "eve/solid", "@auth/sveltekit/client",
+                     "@auth/solid-start/client"):
+            with self.subTest(spec=spec):
+                self.assertEqual(ts_scope.tags_of("src/a.ts", "import type { X } from '%s'" % spec), [])
         both = "import { signIn } from 'next-auth/react'\nimport NextAuth from 'next-auth'"
         self.assertEqual(ts_scope.tags_of("src/a.tsx", both), ["react", "node"])
 

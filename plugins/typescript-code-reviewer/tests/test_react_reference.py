@@ -221,6 +221,37 @@ class NextSixteenTests(unittest.TestCase):
                 self.assertIn(phrase, text)
 
 
+class NextSixteenAccuracyTests(unittest.TestCase):
+    """Parts of the Next.js 16 checks the ticket names, and exemptions that keep them from false findings."""
+
+    def setUp(self):
+        self.items = [flat(line) for line in sections(read(REACT))[NEXT16].splitlines() if BULLET.match(line)]
+
+    def item(self, heading):
+        found = [item for item in self.items if heading in item]
+        assert len(found) == 1, (heading, found)
+        return found[0]
+
+    def test_the_proxy_check_names_the_server_function_matcher_gap(self):
+        check = self.item("The proxy as the only access check.")
+        for phrase in ("`matcher` that excludes a path", "skips the proxy for that Server Function"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, check)
+
+    def test_the_write_check_names_max_and_every_immediate_invalidation(self):
+        check = self.item("A write that the writer does not see.")
+        for phrase in ("`revalidateTag(tag, 'max')`", "`updateTag`", "`revalidateTag(tag, { expire: 0 })`",
+                       "`revalidatePath`", "not a finding"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, check)
+
+    def test_the_suspense_check_exempts_loading_files_and_instant_false(self):
+        check = self.item("Request data outside `<Suspense>`.")
+        for phrase in ("`loading.js`", "`export const instant = false`", "Not a finding"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, check)
+
+
 class WiringTests(unittest.TestCase):
     def test_the_react_pass_still_loads_react_md(self):
         self.assertIn("[references/react.md](references/react.md)", read(REVIEW / "SKILL.md"))
