@@ -104,8 +104,8 @@ class NextTests(Cases):
     def test_the_previous_caching_model_says_when_it_applies(self):
         text = section(REACT, "Next.js: caching without Cache Components")
         self.assertIn("`cacheComponents: true`", text)
-        self.assertIn("Next.js 14", flat(text))
-        self.assertIn("15", text)
+        self.assertIn("Next.js 14 and 15 cache by default differently", flat(text))
+        self.assertIn("upgrades to 15 or later", flat(text))
         self.assert_sourced(text, {
             "A write that leaves the cached read": "guides/caching-without-cache-components",
             "An `unstable_cache` key that misses": self.DOCS + "api-reference/functions/unstable_cache",
@@ -131,6 +131,33 @@ class NodeTests(Cases):
         self.assertIn("not a finding", cors)
         for word in ("Server Action", "`Authorization` header", "not a finding"):
             self.assertIn(word, csrf)
+
+
+class ExemptionTests(unittest.TestCase):
+    """What correct code looks like: each phrase keeps a check from flagging it."""
+
+    def assert_says(self, path: Path, title: str, *phrases: str):
+        line = check(read(path), title)
+        for phrase in phrases:
+            with self.subTest(check=title, phrase=phrase):
+                self.assertIn(phrase, line)
+
+    def test_accessibility(self):
+        self.assert_says(A11Y, "A control only a mouse can use", "the keyboard already reaches another way")
+        self.assert_says(A11Y, "The focus indicator removed", "`outline-hidden`", "`:focus:not(:focus-visible)`",
+                         "`tabindex=\"-1\"`")
+        self.assert_says(A11Y, "A control with no name", "`title`", "wrapping `<label>`", "a **minor**")
+        self.assert_says(A11Y, "A form error that is only visual", "names the field", "live region")
+
+    def test_next(self):
+        self.assert_says(REACT, "`redirect()` or `notFound()` caught", "already navigated")
+        self.assert_says(REACT, "A write that leaves the cached read", "`updateTag`", "`{ expire: 0 }`", "`'max'`")
+        self.assert_says(REACT, "A page frozen at build time", "on the server", "in the browser")
+        self.assert_says(REACT, "A default that depends on the version", "13 and 14", "`cookies()` or `headers()`",
+                         "`POST` Route Handler", "`Authorization`")
+
+    def test_cors_names_which_origins_get_the_cookie(self):
+        self.assert_says(NODE, "Any origin allowed with credentials", "`SameSite=None`", "same-site")
 
 
 class ReadmeTests(unittest.TestCase):
