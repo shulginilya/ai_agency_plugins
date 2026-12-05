@@ -86,7 +86,7 @@ React client and the Node.js server.
 | Types | always | [references/types.md](references/types.md) |
 | Correctness | always | below |
 | Tests | always | below |
-| React | a `react` file changed | [references/react.md](references/react.md) |
+| React | a `react` file changed | [references/react.md](references/react.md), then [references/react-best-practices.md](references/react-best-practices.md) |
 | Node | a `node` file changed | [references/node.md](references/node.md), then [references/node-best-practices.md](references/node-best-practices.md) |
 
 `references/node-best-practices.md` turns the Node.js Best Practices guide
@@ -96,6 +96,10 @@ scope never lists (lockfiles, `Dockerfile`, compose files, `.dockerignore`,
 `.nvmrc`), so give the node pass the base ref and all changed paths:
 `git diff --name-only $(git merge-base <base> HEAD)` plus untracked files
 (`git ls-files --others --exclude-standard`).
+
+`references/react-best-practices.md` turns React's docs and the Testing
+Library docs into checks: the react pass applies all of it, and the tests pass
+applies its Testing section to the tests of `react` files.
 
 **Node.js best practices only.** Two cases use this mode: a question about
 whether existing Node.js code, or the `Dockerfile` of a Node app, follows
