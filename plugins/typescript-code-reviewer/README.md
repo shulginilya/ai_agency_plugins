@@ -52,6 +52,15 @@ changed; node when a Node.js file changed. Each has a checklist in
   proxy: `use cache` entries shared across users, request APIs reached from a
   cached scope, errors that lose their class through the cache, writes the
   writer does not see (`updateTag`), and the proxy as the only auth check.
+- `react-best-practices.md`: React's docs ([react.dev](https://react.dev),
+  CC BY 4.0) and the [Testing Library docs](https://testing-library.com/docs)
+  (MIT) as review checks, each citing its page and naming the failure: render
+  purity and immutability, calling components and hooks, effects that are not
+  needed, and React tests that pass while the code is broken (un-awaited async
+  queries, a `waitFor` that cannot wait, absence asserted too early, missing
+  cleanup, removed `react-dom/test-utils` APIs). The react pass applies it
+  after `react.md`, and the tests pass applies its Testing section to tests of
+  react files. Query choice and other style are never findings.
 - `node.md`: floating promises, Express 4 async handlers, timeouts, the event
   loop, input typed but not validated, injection, path traversal, SSRF, auth
   gaps, resource cleanup.
