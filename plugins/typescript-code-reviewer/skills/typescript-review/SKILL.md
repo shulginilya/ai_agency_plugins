@@ -79,6 +79,38 @@ A red check is a **blocker** finding. Its failure is the command and the
 first errors it printed. Record each check in `findings.json` with its
 result: `pass`, `fail` or `not run` (with the reason, such as no such script).
 
+## 2b. Check advisories
+
+Do this when the `react` pass runs, or the change touches a `package.json` or a
+lockfile. In each such package's directory that has a lockfile, run its
+manager's audit: `npm audit --json --package-lock-only`, `pnpm audit --json`,
+`yarn npm audit --recursive --json` (Yarn 2 and later; `yarn audit --json` on
+Yarn 1) or `bun audit --json`. It is never pre-approved, so the user is asked:
+it sends dependency names and versions to the registry. Run only the audit,
+never `fix`, `--fix` or `--force`: those change the project.
+[npm audit](https://docs.npmjs.com/cli/v11/commands/npm-audit)
+
+For a PR that is not trusted, this is running the change's code: a package
+manager obeys the repository's `.npmrc` and `.yarnrc.yml`, which can point at
+another registry or another binary. Ask as for section 2, and do not run it at
+all when the diff changes one of those files.
+
+Report a published advisory for `react`, `react-dom`, a `react-server-dom-*`
+package or `next` at the locked version, even when the diff does not change it,
+and for any other dependency only when the diff adds or upgrades it. Name the
+package, the locked version, the advisory link, its severity and the patched
+version, all from the audit's output. For a version the change adds or
+upgrades to, a high or critical advisory the app can reach is a **blocker**,
+any other a **major**. One that was already there is a **minor**, so it does
+not block an unrelated change, but name a critical or high one first in the
+report.
+
+Record it in `checks` as `advisories`: `pass` when nothing is reported,
+`fail` only with a blocker, else `not run` with the reason. An audit exits
+non-zero when it finds something, so read its output, not its status. When it
+was declined, refused or failed, or there is no lockfile, say that advisories
+were not checked. Never claim a version is safe or vulnerable from memory.
+
 ## 3. Read for context
 
 Read every changed file in full, not just the hunks, and the code around the
