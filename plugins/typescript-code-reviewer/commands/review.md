@@ -45,7 +45,9 @@ Follow the `typescript-review` skill:
    and the escape hatches; give the node pass the base ref and all changed paths too
    (`git merge-base <base> HEAD`, then `git diff --name-only <that commit>`,
    plus `git ls-files --others --exclude-standard`), since
-   `references/node-best-practices.md` reads lockfiles and Dockerfiles the scope leaves out. Never fix what you find.
+   `references/node-best-practices.md` reads lockfiles and Dockerfiles the scope leaves out.
+   Give the react pass the same base ref and paths: `references/accessibility.md` reads the changed
+   `.css`, `.scss`, `.sass` or `.less` files, which the scope leaves out too. Never fix what you find.
 5. Write `findings.json` beside the snapshot, outside the repository, and run
    `python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/review_report.py <findings.json> --commit <sha>`.
    Save what it prints as `<review.md>`, beside it, with the Write tool; no `>`, which asks for permission.

@@ -6,7 +6,7 @@ file, a `'use client'` module, or one that imports React, Next.js or a
 defects are about when code runs, not what it says.
 
 The checks come from two sources. The correctness and security checks (hooks,
-state, hydration, untrusted data, errors, accessibility that breaks use) are
+state, hydration, untrusted data, errors) are
 this plugin's own; where React's docs back one, it links to the page. After
 this file, apply [react-best-practices.md](react-best-practices.md): purity,
 calling components and hooks, effects that are not needed, and React tests,
@@ -137,15 +137,28 @@ at `Search.tsx:24` sets state from every response in arrival order."
 - A `Suspense` boundary missing above a component that suspends, or a loading state that never ends because an error path never sets it back.
 - A form that submits twice on double click or Enter because nothing disables it while the request is in flight.
 
-## Accessibility that breaks use
+## Accessibility
 
-Only what stops someone from using the feature. Leave the rest to a full
-accessibility review.
+Apply [accessibility.md](accessibility.md): keyboard and focus, names and text
+alternatives, and what a screen reader hears, including the changed
+stylesheets. It covers only what a diff can show.
 
-- A clickable `div` with no role, keyboard handler or focus.
-- An icon-only button with no accessible name.
-- An input with no label.
-- Focus lost after a modal closes.
+## Next.js: redirects and not-found
+
+Any Next.js App Router app.
+
+- **`redirect()` or `notFound()` caught.** `redirect()`, `permanentRedirect()` or `notFound()` called inside a `try` block, or in a function a `try` calls, whose `catch` does not throw the error again. These work by throwing, so the `catch` swallows them. Failure: after a save the user stays on the form and sees "something went wrong" although the write succeeded, or a missing record renders a broken page instead of the 404. Call it outside the `try`, or call `unstable_rethrow(error)` first in the `catch`; a `catch` that rethrows is not a finding. [redirect](https://nextjs.org/docs/app/api-reference/functions/redirect) [unstable_rethrow](https://nextjs.org/docs/app/api-reference/functions/unstable_rethrow)
+
+## Next.js: caching without Cache Components
+
+Apply these only to an App Router app that does not set `cacheComponents: true`
+in `next.config` (with it, use the Next.js 16 section below). Check the version
+in `package.json`: Next.js 14 and 15 cache by default differently.
+
+- **A write that leaves the cached read.** A Server Action or Route Handler changes data that is read through `fetch` with `cache: 'force-cache'` or `next.revalidate`, through `unstable_cache`, or on a prerendered page, and calls neither `revalidateTag` nor `revalidatePath` for it. Failure: the user saves and keeps seeing the old value until the revalidate time passes, or for good when none is set. [Caching and revalidating](https://nextjs.org/docs/app/guides/caching-without-cache-components)
+- **An `unstable_cache` key that misses an input.** The cached function reads a variable from the surrounding scope (a user or tenant id) that is neither an argument nor in the key parts. Failure: the first caller's result is served to the next one, so user B sees user A's data. A **blocker** when private data crosses users. Calling `cookies()` or `headers()` inside it is not supported either: read them outside and pass the values in. [unstable_cache](https://nextjs.org/docs/app/api-reference/functions/unstable_cache)
+- **A page frozen at build time.** A page that shows changing data, uses no request-time API (`cookies()`, `headers()`, `searchParams`) and sets no `revalidate`, `dynamic = 'force-dynamic'` or `cache: 'no-store'`. Failure: it is prerendered by `next build`, so production shows the build's data until the next deploy; development renders on every request and hides it. A route `next build` lists as dynamic is not a finding: run it when unsure. [Caching and revalidating](https://nextjs.org/docs/app/guides/caching-without-cache-components)
+- **A default that depends on the version.** On Next.js 14, a new `fetch` with no `cache` option, or a `GET` Route Handler that does not read the request, is cached. Failure: name the data that goes stale. In a diff that upgrades to 15 or later, calls that relied on that default are no longer cached: name the backend or paid API that now gets every request. [Upgrading to 15](https://nextjs.org/docs/app/guides/upgrading/version-15)
 
 ## Next.js 16: Cache Components and Proxy
 

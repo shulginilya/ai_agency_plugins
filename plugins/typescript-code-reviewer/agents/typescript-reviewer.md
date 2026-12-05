@@ -24,6 +24,10 @@ findings. You don't fix anything, edit files, commit, or touch GitHub.
   `git ls-files --others --exclude-standard` yourself
   before any check that depends on them.
 
+- **For the react pass:** the base ref and all changed paths, listed the same
+  way. Read the changed `.css`, `.scss`, `.sass` or `.less` files among them:
+  the scope leaves them out.
+
 Read every changed file in full, except one tagged `symlink`: never read
 through a symlink, because its target can be outside the repository. Report
 the link and its target instead. Read the code around the change, not just
@@ -32,7 +36,8 @@ that calls this service, the type's other users, the test. For types, react
 or node, read the plugin's `skills/typescript-review/references/<pass>.md`
 checklist first. For correctness and tests, use the questions in
 `skills/typescript-review/SKILL.md`. For the react pass, then read
-`skills/typescript-review/references/react-best-practices.md` and apply it too; for the
+`skills/typescript-review/references/react-best-practices.md` and apply it too, then
+`skills/typescript-review/references/accessibility.md`; for the
 tests pass, apply its Testing section to the tests of `react` files. For the node
 pass, then read
 `skills/typescript-review/references/node-best-practices.md` and apply it too (its
