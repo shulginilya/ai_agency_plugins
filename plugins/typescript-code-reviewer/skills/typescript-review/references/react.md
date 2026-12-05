@@ -66,7 +66,7 @@ at `Search.tsx:24` sets state from every response in arrival order."
 
 - **Rules of hooks.** A hook called after an early `return`, inside a condition or a loop, or from a plain function. React throws "Rendered more hooks than during the previous render" when the condition flips. [react.dev: Rules of Hooks](https://react.dev/reference/rules/rules-of-hooks)
 - **Effect dependencies.** A value read in `useEffect`, `useMemo` or `useCallback` but missing from the deps: the effect sees the first render's value forever (stale closure). Name the prop or state change that the effect then ignores. [react.dev: exhaustive-deps](https://react.dev/reference/eslint-plugin-react-hooks)
-- **Effects that run every render.** A dependency that is a new object, array or function each render (`{...}`, `[]`, an inline arrow, a non-memoized context value) re-runs the effect on every render; with a `setState` inside, it loops. Depend on the primitive the effect reads (`user.id`, not `user`) [`rerender-dependencies`](https://github.com/vercel-labs/agent-skills/blob/main/skills/react-best-practices/rules/rerender-dependencies.md). A `useEffectEvent` function listed in the deps does the same: its identity changes every render by design [`advanced-effect-event-deps`](https://github.com/vercel-labs/agent-skills/blob/main/skills/react-best-practices/rules/advanced-effect-event-deps.md).
+- **Effects that run every render.** A dependency that is a new object, array or function each render (`{...}`, `[]`, an inline arrow, a non-memoized context value) re-runs the effect on every render; with a `setState` inside, it loops. Where React Compiler is on (below), it memoizes such values, so this applies only to code the compiler does not reach. Depend on the primitive the effect reads (`user.id`, not `user`) [`rerender-dependencies`](https://github.com/vercel-labs/agent-skills/blob/main/skills/react-best-practices/rules/rerender-dependencies.md). A `useEffectEvent` function listed in the deps does the same: its identity changes every render by design [`advanced-effect-event-deps`](https://github.com/vercel-labs/agent-skills/blob/main/skills/react-best-practices/rules/advanced-effect-event-deps.md).
 - **Missing cleanup.** A subscription, interval, timeout, event listener, WebSocket or observer created in an effect with no cleanup: it leaks and fires after unmount, and StrictMode's double mount makes it fire twice.
 - **Async races.** A fetch in an effect with no `AbortController` or ignore flag: typing `ab` then `abc` fast can show `ab`'s results last. Name the ordering that shows stale data. [react.dev: Fetching data](https://react.dev/learn/you-might-not-need-an-effect#fetching-data)
 - **`setState` from an old value.** `setCount(count + 1)` twice in one tick adds one, and a callback that closes over `count` keeps the value it was created with; use the updater form when the next state depends on the last. [`rerender-functional-setstate`](https://github.com/vercel-labs/agent-skills/blob/main/skills/react-best-practices/rules/rerender-functional-setstate.md)
@@ -110,6 +110,23 @@ at `Search.tsx:24` sets state from every response in arrival order."
 - **Analytics, logging or error tracking in the critical path.** A third-party SDK imported by the root layout and initialized before hydration. Failure: give the kilobytes and main-thread time it adds before the page is interactive. Load it after hydration. [`bundle-defer-third-party`](https://github.com/vercel-labs/agent-skills/blob/main/skills/react-best-practices/rules/bundle-defer-third-party.md)
 - **Paths the bundler cannot analyze.** ``import(`./locales/${lang}`)``, `require(name)` or a file path built from a variable. Failure: the bundler includes every file the pattern could match, or output tracing ships a whole directory with the server bundle. [`bundle-analyzable-paths`](https://github.com/vercel-labs/agent-skills/blob/main/skills/react-best-practices/rules/bundle-analyzable-paths.md)
 - **A render-blocking script.** A `<script src>` in the document head with neither `defer` nor `async`, or `next/script` with a blocking strategy for code that is not critical. Failure: the page does not render until the script downloads and runs. [`rendering-script-defer-async`](https://github.com/vercel-labs/agent-skills/blob/main/skills/react-best-practices/rules/rendering-script-defer-async.md)
+
+## React Compiler
+
+It is on when `babel-plugin-react-compiler` is in the Babel or Vite config, or
+`reactCompiler` is set in `next.config` (`experimental.reactCompiler` on Next.js
+15), or `experiments.reactCompiler` in Expo's app config. The compiler memoizes components and hooks itself, so there never ask for
+`useMemo`, `useCallback` or `memo` to stop a re-render or a recomputation. Never
+ask to remove memoization that is already there either: that can change what the
+compiler produces. [React Compiler](https://react.dev/learn/react-compiler/introduction)
+[Next.js: reactCompiler](https://nextjs.org/docs/app/api-reference/config/next-config-js/reactCompiler)
+
+The checks below still apply where the compiler does not reach: a function with
+`"use no memo"`; in annotation mode (`compilationMode: 'annotation'`), one
+without `"use memo"`; one that breaks the Rules of React, which it skips; an
+expensive function that is not a component or hook and runs for many components;
+and everything memoization does not fix (long lists, input that waits for a
+render, subscriptions to values that change on every event).
 
 ## Re-renders and rendering
 
