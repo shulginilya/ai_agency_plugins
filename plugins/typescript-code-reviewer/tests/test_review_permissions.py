@@ -112,6 +112,41 @@ class NoSubstitutionTests(unittest.TestCase):
                 self.assertNotIn("$(", read(path))
 
 
+class QuotedCommandTests(unittest.TestCase):
+    # Read-only to Claude Code without a rule, checked by running it.
+    BUILT_IN = {"git diff --name-only <that commit>"}
+    # These change things or reach out, so they are meant to ask.
+    ASKS = {
+        "git fetch origin <baseRefName>",
+        "gh pr checkout <N>",
+        "git checkout <branch>",
+        "gh pr review <N> --comment --body-file <review.md>",
+        "gh pr review <N> --comment --body-file review.md",
+    }
+
+    def test_every_quoted_git_or_gh_command_is_a_known_case(self):
+        for path in (
+            COMMAND,
+            SKILL,
+            PLUGIN / "agents" / "typescript-reviewer.md",
+            SKILL.parent / "references" / "node-best-practices.md",
+        ):
+            text = re.sub(r"^```.*?^```", "", read(path), flags=re.S | re.M)
+            for quoted in re.findall(r"`([^`]+)`", text):
+                command = flat(quoted)
+                if not re.match(r"(git|gh) ", command):
+                    continue
+                with self.subTest(path=path.name, command=command):
+                    self.assertTrue(
+                        pre_approved(command) or command in self.BUILT_IN | self.ASKS
+                    )
+
+    def test_no_script_output_is_redirected(self):
+        for path in (COMMAND, SKILL):
+            with self.subTest(path=path.name):
+                self.assertNotRegex(read(path), r"\.py[^\n`]* > ")
+
+
 class ReadmeTests(unittest.TestCase):
     def test_the_readme_says_what_a_review_asks_permission_for(self):
         text = flat(read(README))

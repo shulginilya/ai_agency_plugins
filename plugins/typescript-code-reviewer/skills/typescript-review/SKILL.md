@@ -16,14 +16,14 @@ finding with a failure scenario, and say nothing about the rest.
 
 ```bash
 python scripts/ts_scope.py --base origin/main                  # files, tags, passes, strictness, checks, escape hatches
-python scripts/review_report.py findings.json --commit SHA > review.md   # 0 approve, 1 request changes, 2 bad input
+python scripts/review_report.py findings.json --commit SHA     # prints the report; 0 approve, 1 request changes, 2 bad input
 ```
 
 ## 1. Scope the change
 
-Before anything else, record the repository's state in a
-temporary file outside it: `python scripts/repo_guard.py snapshot --out
-<state.json>`. When the review is done, before you leave the commit under
+Before anything else, record the repository's state:
+`python scripts/repo_guard.py snapshot`. It prints `snapshot: <state.json>`, in
+a new temporary folder outside the repository; keep the review's own files there. When the review is done, before you leave the commit under
 review, run `python scripts/repo_guard.py check <state.json>`. Exit 1 lists
 what changed since the snapshot: name every line in the report and never revert
 or delete anything yourself, since a check can write files too and the user

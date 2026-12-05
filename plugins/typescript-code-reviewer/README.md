@@ -113,7 +113,6 @@ commands that read: `git status --porcelain`, `git branch --show-current`,
 and `gh api user --jq .login`. It does not pre-approve the rest, so installing,
 the repo's typecheck, lint and tests, a fetch or checkout of a PR and posting
 the review go through your permission settings, which normally means a prompt.
-Writing the report into that temporary folder with `>` may ask too.
 A run with no one to answer is refused those commands unless your settings
 allow them.
 

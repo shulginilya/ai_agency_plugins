@@ -25,12 +25,12 @@ Follow the `typescript-review` skill:
      is `headRefOid`, and use `origin/<baseRefName>` as the base.
    `--post` only applies to a PR number or link; without one, say it was ignored.
 2. First record the repository's state:
-   `python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/repo_guard.py snapshot --out <state.json>`,
-   with `<state.json>` in a temporary directory outside the repository.
+   `python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/repo_guard.py snapshot`.
+   It prints `snapshot: <state.json>`, in a new temporary folder outside the repository.
    Then run `python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/ts_scope.py --base <base>`. "nothing to review":
    list all changed paths (`git merge-base <base> HEAD`, then `git diff --name-only <that commit>`,
    plus `git ls-files --others --exclude-standard`). If they include a `Dockerfile`, compose file or `.dockerignore`
-   of a Node app, review those in the skill's *Node.js best practices only* mode, write that report to `<review.md>`, in a temporary directory outside the repository, yourself
+   of a Node app, review those in the skill's *Node.js best practices only* mode, write that report to `<review.md>`, beside the snapshot, yourself
    (`review_report.py` needs the full passes), and continue at step 6. Otherwise say so and stop (after
    returning to your branch).
 3. Run the checks it printed (install first if it says so). For a PR that is not trusted, ask before
@@ -46,8 +46,9 @@ Follow the `typescript-review` skill:
    (`git merge-base <base> HEAD`, then `git diff --name-only <that commit>`,
    plus `git ls-files --others --exclude-standard`), since
    `references/node-best-practices.md` reads lockfiles and Dockerfiles the scope leaves out. Never fix what you find.
-5. Write `findings.json` in a temporary directory, outside the repository, and run
-   `python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/review_report.py <findings.json> --commit <sha> > <review.md>`.
+5. Write `findings.json` beside the snapshot, outside the repository, and run
+   `python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/review_report.py <findings.json> --commit <sha>`.
+   Save what it prints as `<review.md>`, beside it, with the Write tool; no `>`, which asks for permission.
    On request changes the script also saves the verdict and findings to `~/Documents/code_reviews/` (its stderr names the file).
 6. With a PR number or link and `--post`: `gh pr review <N> --comment --body-file <review.md>`. Otherwise post nothing.
    Never edit, commit or push code, never create or edit a ticket, and never move a board card.
