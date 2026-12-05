@@ -24,16 +24,16 @@ Follow the `typescript-review` skill:
      work. Otherwise `git fetch origin <baseRefName>`, `gh pr checkout <N>`, confirm `git rev-parse HEAD`
      is `headRefOid`, and use `origin/<baseRefName>` as the base.
    `--post` only applies to a PR number or link; without one, say it was ignored.
-2. Run `python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/ts_scope.py --base <base>`. "nothing to review":
-   list all changed paths (`git diff --name-only $(git merge-base <base> HEAD)` plus
-   `git ls-files --others --exclude-standard`). If they include a `Dockerfile`, compose file or `.dockerignore`
-   of a Node app, review those in the skill's *Node.js best practices only* mode, write that report to `<review.md>` yourself
-   (`review_report.py` needs the full passes), and continue at step 6. Otherwise say so and stop (after
-   returning to your branch).
-3. Before installing or running anything, record the repository's state:
+2. First record the repository's state:
    `python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/repo_guard.py snapshot --out <state.json>`,
    with `<state.json>` in a temporary directory outside the repository.
-   Run the checks it printed (install first if it says so). For a PR that is not trusted, ask before
+   Then run `python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/ts_scope.py --base <base>`. "nothing to review":
+   list all changed paths (`git diff --name-only $(git merge-base <base> HEAD)` plus
+   `git ls-files --others --exclude-standard`). If they include a `Dockerfile`, compose file or `.dockerignore`
+   of a Node app, review those in the skill's *Node.js best practices only* mode, write that report to `<review.md>`, in a temporary directory outside the repository, yourself
+   (`review_report.py` needs the full passes), and continue at step 6. Otherwise say so and stop (after
+   returning to your branch).
+3. Run the checks it printed (install first if it says so). For a PR that is not trusted, ask before
    installing or running anything, naming the author and whether it comes from a fork: install and the
    repo's scripts run the PR's code on this machine. Without a yes, record each check as `not run`.
    A red check is a blocker finding.
@@ -49,7 +49,7 @@ Follow the `typescript-review` skill:
    On request changes the script also saves the verdict and findings to `~/Documents/code_reviews/` (its stderr names the file).
 6. With a PR number or link and `--post`: `gh pr review <N> --comment --body-file <review.md>`. Otherwise post nothing.
    Never edit, commit or push code, never create or edit a ticket, and never move a board card.
-7. If you recorded the state in step 3, compare it:
+7. If you recorded the state in step 2, compare it:
    `python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/repo_guard.py check <state.json>`.
    Exit 1 lists what changed: name every line in your report and never revert or delete any of it yourself.
    Exit 2: say it could not be compared.

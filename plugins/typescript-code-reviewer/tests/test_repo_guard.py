@@ -147,17 +147,84 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(self.run_guard("check", str(self.state)).returncode, 2)
 
 
+    def test_names_the_console_cannot_encode_are_still_listed(self):
+        self.snapshot()
+        self.write("\u65e5\u672c.ts", "x\n")
+        self.write("a.ts", "export const a = 2;\n")
+        env = dict(os.environ, PYTHONIOENCODING="cp1252")
+        out = subprocess.run([sys.executable, str(GUARD), "check", str(self.state), "--repo", str(self.repo)],
+                             capture_output=True, env=env)
+        self.assertEqual(out.returncode, 1, out.stderr)
+        self.assertNotIn(b"Traceback", out.stderr)
+        self.assertIn(b"a.ts", out.stdout)
+        self.assertIn(b"\\u65e5\\u672c.ts", out.stdout)
+
+    @unittest.skipIf(os.name == "nt", "Windows has no newlines in file names")
+    def test_a_file_name_cannot_forge_a_line_or_send_escapes(self):
+        self.snapshot()
+        self.write("n\n  repository unchanged\x1b[2J", "x\n")
+        out = self.run_guard("check", str(self.state))
+        self.assertEqual(out.returncode, 1)
+        self.assertNotIn("\x1b", out.stdout)
+        self.assertEqual(len(out.stdout.strip().splitlines()), 2, out.stdout)
+
+    def test_a_linked_parent_folder_is_not_read_through(self):
+        self.write("dir/c.ts", "inside\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "dir")
+        outside = Path(self.tmp.name) / "elsewhere"
+        outside.mkdir()
+        (outside / "c.ts").write_text("one\n", encoding="utf-8")
+        shutil.rmtree(str(self.repo / "dir"))
+        try:
+            os.symlink(str(outside), str(self.repo / "dir"), target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("no symlinks here")
+        self.snapshot()
+        (outside / "c.ts").write_text("two\n", encoding="utf-8")
+        self.unchanged()
+
+    def test_a_further_edit_inside_a_nested_repository_is_seen(self):
+        nested = self.repo / "nested"
+        nested.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=str(nested), check=True, capture_output=True)
+        (nested / "s.ts").write_text("one\n", encoding="utf-8")
+        self.snapshot()
+        self.unchanged()
+        (nested / "s.ts").write_text("two\n", encoding="utf-8")
+        self.changed("nested")
+
+    def test_a_snapshot_of_another_repository_is_an_error(self):
+        self.snapshot()
+        other = Path(self.tmp.name) / "other"
+        other.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=str(other), check=True, capture_output=True)
+        out = subprocess.run([sys.executable, str(GUARD), "check", str(self.state), "--repo", str(other)],
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 2, out.stdout)
+        self.assertIn("not of", out.stderr.replace("the snapshot is of", "not of"))
+
+
 class WiringTests(unittest.TestCase):
     def step(self, n: int) -> str:
         text = COMMAND.read_text(encoding="utf-8")
         return flat(text[text.index("\n%d. " % n):text.index("\n%d. " % (n + 1))])
 
     def test_the_command_records_before_running_and_compares_before_returning(self):
-        first = self.step(3)
-        self.assertLess(first.index("repo_guard.py snapshot"), first.index("Run the checks"))
+        first = self.step(2)  # before the jump to step 6 that the Node.js best practices only mode takes
+        self.assertLess(first.index("repo_guard.py snapshot"), first.index("ts_scope.py"))
+        self.assertIn("outside the repository", first.split("<review.md>", 1)[1])
+        self.assertNotIn("repo_guard.py snapshot", self.step(3))
+        self.assertIn("recorded the state in step 2", self.step(7))
         last = self.step(7)
         self.assertLess(last.index("repo_guard.py check"), last.index("git checkout <branch>"))
         self.assertIn("never revert", last)
+
+    def test_the_skill_records_before_the_scope_so_every_mode_has_a_snapshot(self):
+        text = SKILL.read_text(encoding="utf-8")
+        self.assertLess(text.index("repo_guard.py snapshot"), text.index("## 2. Run the checks"))
+        mode = flat(text.split("**Node.js best practices only.**", 1)[1].split("\n\n", 1)[0])
+        self.assertIn("repository's state", mode)
 
     def test_the_skill_says_the_same(self):
         text = flat(SKILL.read_text(encoding="utf-8"))

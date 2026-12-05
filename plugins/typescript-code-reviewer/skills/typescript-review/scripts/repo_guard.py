@@ -57,7 +57,7 @@ def fingerprint(path: Path) -> str:
     if path.is_symlink():
         return "link:" + os.readlink(str(path))
     if path.is_dir():
-        return "dir"
+        return nested(path)
     if not path.is_file():
         return "absent"
     digest = hashlib.sha256()
@@ -65,6 +65,27 @@ def fingerprint(path: Path) -> str:
         for chunk in iter(lambda: handle.read(65536), b""):
             digest.update(chunk)
     return "%s:%o" % (digest.hexdigest(), path.stat().st_mode & 0o777)
+
+
+def nested(path: Path) -> str:
+    """A submodule or nested repository is one line in `git status`, so its own state is recorded."""
+    if not (path / ".git").exists():
+        return "dir"
+    try:
+        state = json.dumps(state_of(path), sort_keys=True)
+    except GuardError:
+        return "dir:unreadable"
+    return "repo:" + hashlib.sha256(state.encode("ascii")).hexdigest()
+
+
+def behind_link(repo: Path, path: str) -> bool:
+    """Whether a folder on the way to the file is a symlink, so that opening it would follow the link."""
+    folder = repo
+    for part in Path(path).parts[:-1]:
+        folder = folder / part
+        if folder.is_symlink():
+            return True
+    return False
 
 
 def index_of(repo: Path) -> Dict[str, str]:
@@ -82,7 +103,8 @@ def files_of(repo: Path) -> Dict[str, str]:
     for record in status.split("\0"):
         if record:
             path = record[3:]
-            out[path] = "%s %s" % (record[:2], fingerprint(repo / path))
+            held = "behind a link" if behind_link(repo, path) else fingerprint(repo / path)
+            out[path] = "%s %s" % (record[:2], held)
     return out
 
 
@@ -122,6 +144,11 @@ def differences(before: Dict[str, Any], after: Dict[str, Any]) -> List[str]:
     return out
 
 
+def shown(text: str) -> str:
+    """ASCII only, control characters escaped: a name can neither break the output nor forge a line of it."""
+    return text.encode("unicode_escape").decode("ascii")
+
+
 def load(path: Path) -> Dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -157,21 +184,21 @@ def main(argv: Optional[List[str]] = None) -> int:
             if inside(out, top):
                 raise GuardError("the snapshot must be outside the repository, not %s" % out)
             out.write_text(json.dumps(state_of(top)), encoding="utf-8")
-            print("recorded %s" % top)
+            print("recorded %s" % shown(str(top)))
             return 0
         before = load(Path(args.snapshot))
         if before["top"] != str(top):
             raise GuardError("the snapshot is of %s, not %s" % (before["top"], top))
         found = differences(before, state_of(top))
     except (GuardError, OSError) as exc:
-        print("repo_guard: %s" % exc, file=sys.stderr)
+        print("repo_guard: %s" % shown(str(exc)), file=sys.stderr)
         return 2
     if not found:
         print("repository unchanged")
         return 0
-    # backslashreplace: a file name that is not valid UTF-8 must still be printable
-    text = "repository changed since the snapshot:\n" + "\n".join("  " + line for line in found)
-    print(text.encode("utf-8", "backslashreplace").decode("utf-8"))
+    print("repository changed since the snapshot:")
+    for line in found:
+        print("  " + shown(line))
     return 1
 
 
