@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import sys
 import unittest
 from pathlib import Path
 
@@ -55,12 +56,31 @@ class AdvisoryTests(unittest.TestCase):
     def test_an_old_vulnerability_does_not_block_an_unrelated_change(self):
         text = self.advisories()
         self.assertIn("already there is a **minor**", text)
-        self.assertIn("adds or upgrades", text)
+        self.assertIn("a version the change moves to", text)
 
-    def test_an_untrusted_pr_is_asked_about_like_any_run_of_its_code(self):
+    def test_an_untrusted_pr_is_never_audited(self):
         text = self.advisories()
-        for phrase in ("not trusted", ".yarnrc.yml", ".npmrc"):
-            self.assertIn(phrase, text)
+        self.assertIn("Never run an audit for a PR that is not trusted", text)
+        for name in (".pnpmfile.cjs", "yarnPath", ".npmrc"):
+            self.assertIn(name, text)
+
+    def test_workspaces_downgrades_and_ignore_settings_are_covered(self):
+        text = self.advisories()
+        for phrase in ("at or above it that holds the lockfile", "yarn npm audit --all --recursive --json",
+                       "adds, upgrades or downgrades", "`findings`", "ignoreCves"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        guide = flat(read(REVIEW / "references" / "node-best-practices.md"))
+        self.assertIn("added, upgraded or downgraded", guide)
+
+    def test_a_check_with_findings_that_do_not_block_has_its_own_result(self):
+        sys.path.insert(0, str(REVIEW / "scripts"))
+        import review_report
+
+        data = {"passes": ["types", "correctness", "tests"], "findings": [],
+                "checks": [{"name": "advisories", "result": "findings"}]}
+        out = review_report.render(review_report.judge(review_report.load(data)))
+        self.assertIn("advisories findings", out)
 
     def test_the_command_runs_the_step_and_does_not_pre_approve_it(self):
         self.assertIn("section 2b", flat(read(COMMAND)))
@@ -89,6 +109,7 @@ class MiddlewareTests(Cases):
             "A matcher that misses": self.DOCS,
             "A middleware version with the authorization bypass": "GHSA-f82v-jwr5-mffw",
         })
+        self.assertIn("as section 2b says", flat(text))
         for version in ("12.3.5", "13.5.9", "14.2.25", "15.2.3"):
             self.assertIn(version, text)
 
@@ -107,6 +128,11 @@ class PagesRouterTests(Cases):
             "A webhook body already parsed": self.DOCS + "building-your-application/routing/api-routes",
             "A request that never gets a response": self.DOCS + "building-your-application/routing/api-routes",
         })
+
+
+class WebhookTests(unittest.TestCase):
+    def test_only_signatures_over_the_raw_body_need_the_parser_off(self):
+        self.assertIn("computed over the raw body", flat(section(REACT, "Next.js: Pages Router")))
 
 
 class ReadmeTests(unittest.TestCase):

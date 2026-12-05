@@ -77,36 +77,43 @@ anything, naming the author and the fork; without a yes, record each check as
 
 A red check is a **blocker** finding. Its failure is the command and the
 first errors it printed. Record each check in `findings.json` with its
-result: `pass`, `fail` or `not run` (with the reason, such as no such script).
+result: `pass`, `fail`, `not run` (with the reason, such as no such script) or,
+for `advisories`, `findings`.
 
 ## 2b. Check advisories
 
 Do this when the `react` pass runs, or the change touches a `package.json` or a
-lockfile. In each such package's directory that has a lockfile, run its
-manager's audit: `npm audit --json --package-lock-only`, `pnpm audit --json`,
-`yarn npm audit --recursive --json` (Yarn 2 and later; `yarn audit --json` on
-Yarn 1) or `bun audit --json`. It is never pre-approved, so the user is asked:
+lockfile. For each such package, go to the directory at or above it that holds
+the lockfile (a workspace keeps one at its root) and run its manager's audit:
+`npm audit --json --package-lock-only`, `pnpm audit --json`,
+`yarn npm audit --all --recursive --json` (Yarn 2 and later; `yarn audit --json`
+on Yarn 1) or `bun audit --json`. It is never pre-approved, so the user is asked:
 it sends dependency names and versions to the registry. Run only the audit,
 never `fix`, `--fix` or `--force`: those change the project.
 [npm audit](https://docs.npmjs.com/cli/v11/commands/npm-audit)
 
-For a PR that is not trusted, this is running the change's code: a package
-manager obeys the repository's `.npmrc` and `.yarnrc.yml`, which can point at
-another registry or another binary. Ask as for section 2, and do not run it at
-all when the diff changes one of those files.
+Never run an audit for a PR that is not trusted, even with a yes: a package
+manager obeys files in the repository that run code or redirect the request
+(`.pnpmfile.cjs`, the `yarnPath` binary and plugins, `.npmrc`, `.yarnrc`,
+`.yarnrc.yml`, `bunfig.toml`). Record it as `not run` and say why.
+
+When the diff adds or changes an audit ignore setting (`auditConfig` with
+`ignoreCves`, `npmAuditIgnoreAdvisories`, `npmAuditExcludePackages`), report it
+and say that the audit's output leaves those advisories out.
 
 Report a published advisory for `react`, `react-dom`, a `react-server-dom-*`
 package or `next` at the locked version, even when the diff does not change it,
-and for any other dependency only when the diff adds or upgrades it. Name the
+and for any other dependency only when the diff adds, upgrades or downgrades
+it. Name the
 package, the locked version, the advisory link, its severity and the patched
-version, all from the audit's output. For a version the change adds or
-upgrades to, a high or critical advisory the app can reach is a **blocker**,
+version, all from the audit's output. For a version the change moves to, a high or critical advisory the app can reach is a **blocker**,
 any other a **major**. One that was already there is a **minor**, so it does
 not block an unrelated change, but name a critical or high one first in the
 report.
 
-Record it in `checks` as `advisories`: `pass` when nothing is reported,
-`fail` only with a blocker, else `not run` with the reason. An audit exits
+Record it in `checks` as `advisories`: `pass` when nothing is reported, `fail`
+with a blocker, `findings` when it reports only lesser ones, `not run` with the
+reason when it did not run. An audit exits
 non-zero when it finds something, so read its output, not its status. When it
 was declined, refused or failed, or there is no lockfile, say that advisories
 were not checked. Never claim a version is safe or vulnerable from memory.

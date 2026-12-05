@@ -77,8 +77,8 @@ changed; node when a Node.js file changed. Each has a checklist in
   review runs the package manager's audit and reports vulnerable `react` and
   `next` versions even if the change does not touch them. The audit is not
   pre-approved, because it sends dependency names and versions to the registry.
-  It never runs a fix. If you decline, the report says advisories were not
-  checked.
+  It never runs a fix, and never runs for a PR that is not trusted. If it is
+  not run, the report says advisories were not checked.
 - `node.md`: floating promises, Express 4 async handlers, timeouts, the event
   loop, input typed but not validated, injection, path traversal, SSRF, auth
   gaps, unverified webhooks, CORS with credentials, CSRF, resource cleanup.
