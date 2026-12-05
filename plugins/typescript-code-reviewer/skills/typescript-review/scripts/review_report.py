@@ -7,7 +7,7 @@ findings.json:
 
     {"target": "PR #43", "commit": "abc1234",
      "passes": ["types", "correctness", "tests", "react"],
-     "checks": [{"name": "typecheck", "command": "pnpm run typecheck", "result": "pass|fail|not run"}],
+     "checks": [{"name": "typecheck", "command": "pnpm run typecheck", "result": "pass|fail|findings|not run"}],
      "findings": [{"severity": "blocker|major|minor|nit", "pass": "types", "file": "src/a.ts", "line": 12,
                    "claim": "...", "why": "...", "failure": "...", "fix": "..."}]}
 
@@ -17,7 +17,8 @@ them. Every blocker, major and minor finding needs a `failure`: concrete inputs
 or state and the wrong result they produce. A finding without one is a hunch,
 and the file is refused. Nits need no failure and never change the verdict.
 `checks` is optional; a check whose result is fail must also appear as a
-blocker finding. `--commit` overrides the file's commit.
+blocker finding, and `findings` marks one that ran and reported nothing that
+blocks. `--commit` overrides the file's commit.
 
 The verdict follows fixed rules, so it cannot be argued into an approve:
 
@@ -49,7 +50,7 @@ SEVERITIES = ("blocker", "major", "minor", "nit")
 BLOCKING = ("blocker", "major")
 PASSES = ("types", "correctness", "tests", "react", "node")
 REQUIRED_PASSES = ("types", "correctness", "tests")
-CHECK_RESULTS = ("pass", "fail", "not run")
+CHECK_RESULTS = ("pass", "fail", "findings", "not run")
 EXIT = {"approve": 0, "request-changes": 1}
 MARKER_RE = re.compile(r"<!--\s*typescript-review:verdict\b([^>]*)-->")
 ATTR_RE = re.compile(r'(\w+)=("[^"]*"|\S+)')

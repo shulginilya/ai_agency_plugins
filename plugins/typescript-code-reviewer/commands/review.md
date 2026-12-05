@@ -37,6 +37,7 @@ Follow the `typescript-review` skill:
    installing or running anything, naming the author and whether it comes from a fork: install and the
    repo's scripts run the PR's code on this machine. Without a yes, record each check as `not run`.
    A red check is a blocker finding.
+   Then check advisories as the skill's section 2b says, when it applies: the audit is not pre-approved.
 4. Read every changed file in full and the users of anything whose contract changed. Run the types,
    correctness and tests passes always, react and node when the scope lists them. Never read a file the
    scope tags `symlink`: report the link and its target instead. Give each pass to a

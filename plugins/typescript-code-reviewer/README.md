@@ -70,6 +70,15 @@ changed; node when a Node.js file changed. Each has a checklist in
 - `react.md` also checks Next.js `redirect()` and `notFound()` swallowed by a
   `catch`, and caching in apps without Cache Components (stale reads after a
   write, `unstable_cache` keys, build-time pages, Next.js 14 and 15 defaults).
+- `react.md` also has the Next.js Middleware rules (including the 2025
+  authorization bypass) and Pages Router checks: access control, props that
+  leak, fallback pages, cached errors and API routes.
+- Advisories: when React files, a `package.json` or a lockfile are involved, the
+  review runs the package manager's audit and reports vulnerable `react` and
+  `next` versions even if the change does not touch them. The audit is not
+  pre-approved, because it sends dependency names and versions to the registry.
+  It never runs a fix, and never runs for a PR that is not trusted. If it is
+  not run, the report says advisories were not checked.
 - `node.md`: floating promises, Express 4 async handlers, timeouts, the event
   loop, input typed but not validated, injection, path traversal, SSRF, auth
   gaps, unverified webhooks, CORS with credentials, CSRF, resource cleanup.

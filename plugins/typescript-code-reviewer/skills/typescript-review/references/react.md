@@ -159,12 +159,33 @@ in `package.json`: Next.js 14 and 15 cache by default differently.
 - **A page frozen at build time.** A page that reads changing data on the server (a `fetch`, database or SDK call in the page, its layout or a server component), uses no request-time API (`cookies()`, `headers()`, `searchParams`) and sets no `revalidate`, `dynamic = 'force-dynamic'` or `cache: 'no-store'`. Failure: it is prerendered by `next build`, so production shows the build's data until the next deploy; development renders on every request and hides it. Data fetched in the browser, or a route `next build` lists as dynamic, is not a finding: run it when unsure. [Caching and revalidating](https://nextjs.org/docs/app/guides/caching-without-cache-components)
 - **A default that depends on the version.** On Next.js 13 and 14, a new `fetch` that reads data with no `cache` option, or a `GET` Route Handler that does not read the request, is cached. Failure: name the data that goes stale. Such a `fetch` is not cached after `cookies()` or `headers()`, in a `POST` Route Handler, under `dynamic = 'force-dynamic'` or a `fetchCache` that skips the cache, or with an `Authorization` or `Cookie` header below another uncached request. In a diff that upgrades to 15 or later, calls that relied on that default are no longer cached: name the backend or paid API that now gets every request. [Upgrading to 15](https://nextjs.org/docs/app/guides/upgrading/version-15)
 
+## Next.js: Middleware
+
+Apps with a `middleware.ts` (or `.js`): Next.js 15 or earlier, and a 16 app
+that keeps it for the Edge runtime. A `proxy.ts` follows the section below.
+
+- **The middleware as the only access check.** A page, Route Handler, API route or Server Action that returns private data or writes, trusting `middleware.ts` to have checked the session. Failure: a path the `matcher` leaves out, a moved action (it is a POST to the page that uses it) or a bypass in the framework reaches it with no check; name the one anyone can call. Check again where the data is read. A **blocker** when private data or a write is exposed. [Middleware](https://nextjs.org/docs/15/app/api-reference/file-conventions/middleware)
+- **A matcher that misses.** A `matcher` that does not cover a protected path (`/dashboard` without `/dashboard/:path*`, a negative lookahead that excludes `api`), or one built from a variable. Failure: name the URL the middleware never runs for; a variable is ignored at build time, so the matcher is not what the code says. [Middleware: matcher](https://nextjs.org/docs/15/app/api-reference/file-conventions/middleware#matcher)
+- **A middleware version with the authorization bypass.** Authorization in middleware on `next` before 12.3.5, 13.5.9, 14.2.25 or 15.2.3 on its line (11.x too), self-hosted. Failure: a request with a crafted `x-middleware-subrequest` header skips the middleware. Upgrade; rate it as section 2b says, so a version that was already there does not block an unrelated change. Moving authorization into middleware on such a version is a **blocker**. [GHSA-f82v-jwr5-mffw](https://github.com/advisories/GHSA-f82v-jwr5-mffw)
+
+## Next.js: Pages Router
+
+Files under `pages/` (or `src/pages/`). The App Router sections do not apply to
+them.
+
+- **An API route or `getServerSideProps` with no access check.** A handler in `pages/api` or a `getServerSideProps` that reads or changes private data with no session and ownership check of its own; a check in the page component or a redirect in the browser does not count. Failure: anyone who requests the URL gets the data or makes the change. A **blocker**. [Authentication](https://nextjs.org/docs/pages/guides/authentication)
+- **Private data returned as props.** `getServerSideProps` or `getStaticProps` returning a whole record or a token. Failure: every prop is serialized into the page's HTML and its data request, whether or not the component renders it. Return only the fields the page uses. [getServerSideProps](https://nextjs.org/docs/pages/api-reference/functions/get-server-side-props)
+- **A fallback page that reads missing props.** `getStaticPaths` with `fallback: true` and a component that does not check `router.isFallback`. Failure: the first visit to an ungenerated path renders with empty props and `post.title` throws, which also breaks `next build`. [getStaticPaths](https://nextjs.org/docs/pages/api-reference/functions/get-static-paths)
+- **A failed fetch cached as the page.** `getStaticProps` with `revalidate` that returns props or `notFound` when its fetch failed (`res.ok` unchecked, a `catch` returning empty data). Failure: the error state replaces the good page for everyone until the next regeneration. Throw, so the last good page keeps being served. [Incremental Static Regeneration](https://nextjs.org/docs/pages/guides/incremental-static-regeneration)
+- **A webhook body already parsed.** An API route that verifies a signature computed over the raw body (Stripe, GitHub, Svix and the like) without `export const config = { api: { bodyParser: false } }`. Failure: it checks a re-serialized body, so real events are rejected, or the check gets dropped. [API Routes](https://nextjs.org/docs/pages/building-your-application/routing/api-routes)
+- **A request that never gets a response.** An API route with a branch, often an unhandled method or a `catch`, that neither responds nor ends. Failure: that request hangs until it times out. [API Routes](https://nextjs.org/docs/pages/building-your-application/routing/api-routes)
+
 ## Next.js 16: Cache Components and Proxy
 
 Apply these checks only to a Next.js 16+ app: the cache checks when
 `next.config` sets `cacheComponents: true`, the proxy checks when the app has a
 `proxy.ts` (or `.js`). Skip this section otherwise: older versions cache
-differently, and a `middleware.ts` follows the Middleware rules. Next.js
+differently, and a `middleware.ts` follows the Middleware rules above. Next.js
 changes fast, so where the repository bundles its docs
 (`node_modules/next/dist/docs/`), read them over this list. Several of these
 fail only at run time, or only when `next build` runs, so tsc and lint pass.
