@@ -17,6 +17,7 @@ README = PLUGIN / "README.md"
 RULES = "How a practice becomes a finding"
 NOT_FINDINGS = "Not findings"
 TESTING = "Testing"
+ACTIONS = "Actions, optimistic state and `use`"
 BULLET = re.compile(r"^\s*([-*+]|\d+\.)\s")
 SOURCE = re.compile(r"\]\(https://(react\.dev|testing-library\.com/docs)/[^)\s]+\)")
 TESTS_ROUTING = re.compile(r"tests pass[^.]*Testing section[^.]*`react` files", re.S)
@@ -31,6 +32,11 @@ CHECKS = {
     "Effects that are not needed": ("State reset in an effect when the entity changes.",
                                     "A parent told through an effect.", "A chain of effects.",
                                     "An external store copied into state.", "`setState` during render with no guard."),
+    ACTIONS: ("An expected failure thrown from an action.", "An action dispatched outside a Transition.",
+              "Action arguments in the wrong order.", "An optimistic update outside an Action.",
+              "A failed optimistic change with no message.", "A success that never updates the base value.",
+              "An absolute optimistic value for a relative change.", "A promise created during render.",
+              "`use` inside `try`/`catch`."),
     TESTING: ("An async query or interaction not awaited.", "A `waitFor` that cannot wait.",
               "Absence asserted too early.", "An update outside `act`.", "An event on a detached container.",
               "`fireEvent` doing what a user cannot.", "A query that can match another element.",
@@ -153,6 +159,24 @@ class AccuracyTests(unittest.TestCase):
         self.assertNotIn("submit in that window", check)
         self.assertIn("a field the effect forgets", check)
         self.assertIn("*Props copied into state*", check)
+
+
+class ReactNineteenTests(unittest.TestCase):
+    def setUp(self):
+        self.body = sections(read(REFERENCE))[ACTIONS]
+
+    def test_the_section_applies_to_react_19_only(self):
+        intro = flat(self.body.split("\n- ", 1)[0])
+        self.assertIn("React 19", intro)
+        self.assertIn("Skip", intro)
+
+    def test_each_check_cites_one_of_the_three_pages(self):
+        for line in items(self.body):
+            with self.subTest(check=line[:60]):
+                self.assertRegex(line, r"\(https://react\.dev/reference/react/(useActionState|useOptimistic|use)#")
+
+    def test_use_in_a_condition_or_loop_is_not_a_finding(self):
+        self.assertRegex(flat(sections(read(REFERENCE))[NOT_FINDINGS]), r"`use` called in a condition or a loop")
 
 
 class ReactChecklistTests(unittest.TestCase):

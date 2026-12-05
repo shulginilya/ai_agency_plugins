@@ -1,6 +1,6 @@
 ---
 name: typescript-review
-description: Reviews a TypeScript change — a React frontend, a Node.js backend or both — for the defects tsc lets through, types that lie at run time, hook and render bugs, React and Next.js performance (waterfalls, bundle size, re-renders), async, input and injection bugs on the server, and missing tests, and reports findings that each carry a concrete failure scenario with an approve or request-changes verdict by fixed rules. Scopes the change first (files tagged react or node, tsconfig strictness, escape hatches added, the repo's own typecheck, lint and test commands) and runs those checks. Use when asked to review TypeScript, React, Next.js, Node.js, Express or NestJS code, a .ts or .tsx diff, a branch or a pull request, to check type safety before merging, or to check Node.js code or a Node app's Dockerfile against Node.js best practices.
+description: Reviews a TypeScript change — a React frontend, a Node.js backend or both — for the defects tsc lets through, types that lie at run time, hook and render bugs, React and Next.js performance (waterfalls, bundle size, re-renders), async, input and injection bugs on the server, and missing tests, and reports findings that each carry a concrete failure scenario with an approve or request-changes verdict by fixed rules. Scopes the change first (files tagged react or node, tsconfig strictness, escape hatches added, the repo's own typecheck, lint and test commands) and runs those checks. Use when asked to review TypeScript, React, Next.js, Node.js or Express code, a .ts or .tsx diff, a branch or a pull request, to check type safety before merging, or to check Node.js code or a Node app's Dockerfile against Node.js best practices.
 license: MIT
 metadata:
   author: ilya-shulgin
@@ -56,6 +56,14 @@ a `skipLibCheck` added, a major upgrade of React, TypeScript, Express or a
 type package can break code the diff never touched.
 
 ## 2. Run the checks
+
+Before installing or running anything, record the repository's state in a
+temporary file outside it: `python scripts/repo_guard.py snapshot --out
+<state.json>`. When the review is done, before you leave the commit under
+review, run `python scripts/repo_guard.py check <state.json>`. Exit 1 lists
+what changed since the snapshot: name every line in the report and never revert
+or delete anything yourself, since a check can write files too and the user
+decides what to keep. Exit 2 means it could not tell: say so.
 
 Run each command the scope printed, from the directory it names: typecheck,
 lint, test. If it says to install first, install with the lockfile command it
