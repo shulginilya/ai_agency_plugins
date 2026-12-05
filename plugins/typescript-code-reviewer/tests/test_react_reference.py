@@ -45,8 +45,7 @@ KEPT = ("Rules of hooks.", "the first render's value forever (stale closure)", "
         "Index keys on a list", "Hydration mismatch.", "Server-only code in the client bundle.",
         "without a sanitizer: stored XSS", "`javascript:` URLs run script", "Spreading untrusted objects into props",
         "no error boundary above it", "A `Suspense` boundary missing above a component that suspends",
-        "submits twice on double click", "An icon-only button with no accessible name", "A clickable `div` with no role",
-        "An input with no label", "Focus lost after a modal closes")
+        "submits twice on double click")  # the accessibility checks moved to accessibility.md
 
 
 def read(path: Path) -> str:
