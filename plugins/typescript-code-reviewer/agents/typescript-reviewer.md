@@ -19,8 +19,9 @@ findings. You don't fix anything, edit files, commit, or touch GitHub.
   `ts_scope.py` printed them.
 - **For the node pass:** the base ref and all changed paths, including the
   lockfiles, `Dockerfile`, compose files, `.dockerignore` and `.nvmrc` the
-  scope leaves out. Without them, run `git diff --name-only $(git merge-base
-  <base> HEAD)` plus `git ls-files --others --exclude-standard` yourself
+  scope leaves out. Without them, run `git merge-base <base> HEAD`, then
+  `git diff --name-only <that commit>`, plus
+  `git ls-files --others --exclude-standard` yourself
   before any check that depends on them.
 
 Read every changed file in full, except one tagged `symlink`: never read

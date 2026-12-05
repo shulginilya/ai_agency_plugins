@@ -30,7 +30,9 @@ class GuardTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name) / "repo"
         self.repo.mkdir()
-        self.state = Path(self.tmp.name) / "state.json"
+        self.temp = Path(self.tmp.name) / "temp"
+        self.temp.mkdir()
+        self.state = Path(self.tmp.name) / "no snapshot yet"
         self.git("init", "-q")
         for key, value in (("user.name", "dev"), ("user.email", "dev@example.com"), ("commit.gpgsign", "false")):
             self.git("config", key, value)
@@ -48,13 +50,16 @@ class GuardTests(unittest.TestCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
 
-    def run_guard(self, *args: str) -> subprocess.CompletedProcess:
+    def run_guard(self, *args: str, temp: Path = None) -> subprocess.CompletedProcess:
+        folder = str(temp or self.temp)
+        env = dict(os.environ, TMPDIR=folder, TEMP=folder, TMP=folder)
         return subprocess.run([sys.executable, str(GUARD), *args, "--repo", str(self.repo)],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, encoding="utf-8", env=env)
 
     def snapshot(self) -> None:
-        out = self.run_guard("snapshot", "--out", str(self.state))
+        out = self.run_guard("snapshot")
         self.assertEqual(out.returncode, 0, out.stderr)
+        self.state = Path(out.stdout.split("snapshot: ", 1)[1].strip())
 
     def changed(self, *expected: str) -> None:
         out = self.run_guard("check", str(self.state))
@@ -134,12 +139,29 @@ class GuardTests(unittest.TestCase):
         outside.write_text("two\n", encoding="utf-8")
         self.unchanged()
 
-    def test_a_snapshot_inside_the_repository_is_refused(self):
-        for target in (self.repo / "state.json", self.repo / ".git" / "state.json"):
-            with self.subTest(target=target.name):
-                out = self.run_guard("snapshot", "--out", str(target))
-                self.assertEqual(out.returncode, 2)
-                self.assertFalse(target.exists())
+    def test_each_snapshot_is_a_new_file_in_a_folder_of_its_own(self):
+        self.snapshot()
+        first = self.state
+        self.snapshot()
+        self.assertNotEqual(first.parent, self.state.parent)
+        for state in (first, self.state):
+            self.assertEqual(state.parent.parent.resolve(), self.temp.resolve())
+
+    def test_the_caller_cannot_choose_where_the_snapshot_is_written(self):
+        victim = Path(self.tmp.name) / "profile"
+        victim.write_text("keep me\n", encoding="utf-8")
+        for flag in ("--out", "--o"):
+            with self.subTest(flag=flag):
+                out = self.run_guard("snapshot", flag, str(victim))
+                self.assertEqual(out.returncode, 2, out.stdout)
+                self.assertEqual(victim.read_text(encoding="utf-8"), "keep me\n")
+
+    def test_a_temporary_folder_inside_the_repository_is_refused(self):
+        inner = self.repo / "out"
+        inner.mkdir()
+        out = self.run_guard("snapshot", temp=inner)
+        self.assertEqual(out.returncode, 2, out.stdout)
+        self.assertEqual(list(inner.iterdir()), [])
 
     def test_a_missing_or_broken_snapshot_is_an_error_not_a_pass(self):
         self.assertEqual(self.run_guard("check", str(self.state)).returncode, 2)
@@ -213,7 +235,7 @@ class WiringTests(unittest.TestCase):
     def test_the_command_records_before_running_and_compares_before_returning(self):
         first = self.step(2)  # before the jump to step 6 that the Node.js best practices only mode takes
         self.assertLess(first.index("repo_guard.py snapshot"), first.index("ts_scope.py"))
-        self.assertIn("outside the repository", first.split("<review.md>", 1)[1])
+        self.assertIn("beside the snapshot", first.split("<review.md>", 1)[1])
         self.assertNotIn("repo_guard.py snapshot", self.step(3))
         self.assertIn("recorded the state in step 2", self.step(7))
         last = self.step(7)

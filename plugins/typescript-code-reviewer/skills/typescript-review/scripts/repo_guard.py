@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Say whether a review changed the repository it read.
 
-    repo_guard.py snapshot --out FILE [--repo DIR]   # before installing or running anything
+    repo_guard.py snapshot [--repo DIR]              # before installing or running anything
     repo_guard.py check FILE [--repo DIR]            # before leaving the repository
 
 The snapshot holds HEAD, the branch, the refs and stashes, the index, and the content of every file
-`git status` lists (modified, staged or untracked). FILE must be outside the repository.
+`git status` lists (modified, staged or untracked). `snapshot` writes it to a new folder of its own
+in the temporary directory and prints `snapshot: FILE`. The caller cannot choose the path: the review
+runs this without a permission prompt, so it must not be able to overwrite a file.
 
 It detects, it does not block or revert, and it does not see ignored files, `.git` settings and hooks,
 anything outside the repository, or actions on GitHub. Code that sets out to hide its edits can.
@@ -21,6 +23,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -164,11 +167,21 @@ def inside(path: Path, folder: Path) -> bool:
     return path == folder or folder in path.parents
 
 
+def record(top: Path) -> Path:
+    """The state, in a new private folder outside the repository."""
+    temp = Path(tempfile.gettempdir()).resolve()
+    if inside(temp, top):
+        raise GuardError("the temporary directory %s is inside the repository" % temp)
+    state = json.dumps(state_of(top))
+    out = Path(tempfile.mkdtemp(prefix="repo_guard-", dir=str(temp))) / "state.json"
+    out.write_text(state, encoding="utf-8")
+    return out
+
+
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     commands = parser.add_subparsers(dest="command")
     snapshot = commands.add_parser("snapshot")
-    snapshot.add_argument("--out", required=True)
     check = commands.add_parser("check")
     check.add_argument("snapshot")
     for sub in (snapshot, check):
@@ -180,11 +193,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         top = top_of(Path(args.repo))
         if args.command == "snapshot":
-            out = Path(args.out).resolve()
-            if inside(out, top):
-                raise GuardError("the snapshot must be outside the repository, not %s" % out)
-            out.write_text(json.dumps(state_of(top)), encoding="utf-8")
-            print("recorded %s" % shown(str(top)))
+            out = record(top)
+            print("recorded %s" % shown(str(top)), flush=True)
+            # As bytes and unescaped: the path is passed back, and a console codec may not hold it.
+            sys.stdout.buffer.write(("snapshot: %s\n" % out).encode("utf-8", "replace"))
             return 0
         before = load(Path(args.snapshot))
         if before["top"] != str(top):

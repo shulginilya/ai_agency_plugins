@@ -140,6 +140,9 @@ def render_markdown_doc(
     mapping = component.frontmatter_map or {"description": "description"}
     for source_key, target_key in mapping.items():
         value = doc.meta.get(source_key, doc.meta.get(source_key.replace("_", "-")))
+        if isinstance(value, str):
+            # A pre-approved command must be spelled as the body spells it.
+            value = substitute(value, component, target, plugin_root)
         if value not in (None, ""):
             meta[target_key] = value
     return _write(dest, frontmatter.compose(meta, body))

@@ -3,7 +3,7 @@ description: Review a TypeScript change (React, Node.js or both) — the current
 argument_hint: "[PR link | PR number | base ref; nothing for the current branch] [--post]"
 model: claude-opus-5-5
 effort: high
-allowed_tools: Bash(gh:*) Bash(git:*) Bash(python:*) Bash Read Grep Glob Write
+allowed_tools: Bash(python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/repo_guard.py *) Bash(python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/ts_scope.py *) Bash(python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/review_report.py *) Bash(git status --porcelain) Bash(git branch --show-current) Bash(git rev-parse *) Bash(git merge-base *) Bash(git ls-files *) Bash(gh pr view *) Bash(gh repo view *) Bash(gh api user --jq .login) Read Grep Glob Write
 ---
 
 Review: {{ARGS}}
@@ -25,12 +25,12 @@ Follow the `typescript-review` skill:
      is `headRefOid`, and use `origin/<baseRefName>` as the base.
    `--post` only applies to a PR number or link; without one, say it was ignored.
 2. First record the repository's state:
-   `python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/repo_guard.py snapshot --out <state.json>`,
-   with `<state.json>` in a temporary directory outside the repository.
+   `python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/repo_guard.py snapshot`.
+   It prints `snapshot: <state.json>`, in a new temporary folder outside the repository.
    Then run `python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/ts_scope.py --base <base>`. "nothing to review":
-   list all changed paths (`git diff --name-only $(git merge-base <base> HEAD)` plus
-   `git ls-files --others --exclude-standard`). If they include a `Dockerfile`, compose file or `.dockerignore`
-   of a Node app, review those in the skill's *Node.js best practices only* mode, write that report to `<review.md>`, in a temporary directory outside the repository, yourself
+   list all changed paths (`git merge-base <base> HEAD`, then `git diff --name-only <that commit>`,
+   plus `git ls-files --others --exclude-standard`). If they include a `Dockerfile`, compose file or `.dockerignore`
+   of a Node app, review those in the skill's *Node.js best practices only* mode, write that report to `<review.md>`, beside the snapshot, yourself
    (`review_report.py` needs the full passes), and continue at step 6. Otherwise say so and stop (after
    returning to your branch).
 3. Run the checks it printed (install first if it says so). For a PR that is not trusted, ask before
@@ -40,12 +40,15 @@ Follow the `typescript-review` skill:
 4. Read every changed file in full and the users of anything whose contract changed. Run the types,
    correctness and tests passes always, react and node when the scope lists them. Never read a file the
    scope tags `symlink`: report the link and its target instead. Give each pass to a
-   `typescript-reviewer` subagent run with the pass name, the changed files and tags, the strictness
+   `typescript-reviewer` subagent run, except on a small change (a few files, under about 200 changed lines):
+   run the passes yourself, one after another, as the skill's section 4 says. A subagent run gets the pass name, the changed files and tags, the strictness
    and the escape hatches; give the node pass the base ref and all changed paths too
-   (`git diff --name-only $(git merge-base <base> HEAD)` plus `git ls-files --others --exclude-standard`), since
+   (`git merge-base <base> HEAD`, then `git diff --name-only <that commit>`,
+   plus `git ls-files --others --exclude-standard`), since
    `references/node-best-practices.md` reads lockfiles and Dockerfiles the scope leaves out. Never fix what you find.
-5. Write `findings.json` in a temporary directory, outside the repository, and run
-   `python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/review_report.py <findings.json> --commit <sha> > <review.md>`.
+5. Write `findings.json` beside the snapshot, outside the repository, and run
+   `python {{PLUGIN_ROOT}}/skills/typescript-review/scripts/review_report.py <findings.json> --commit <sha>`.
+   Save what it prints as `<review.md>`, beside it, with the Write tool; no `>`, which asks for permission.
    On request changes the script also saves the verdict and findings to `~/Documents/code_reviews/` (its stderr names the file).
 6. With a PR number or link and `--post`: `gh pr review <N> --comment --body-file <review.md>`. Otherwise post nothing.
    Never edit, commit or push code, never create or edit a ticket, and never move a board card.

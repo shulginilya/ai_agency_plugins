@@ -16,14 +16,14 @@ finding with a failure scenario, and say nothing about the rest.
 
 ```bash
 python scripts/ts_scope.py --base origin/main                  # files, tags, passes, strictness, checks, escape hatches
-python scripts/review_report.py findings.json --commit SHA > review.md   # 0 approve, 1 request changes, 2 bad input
+python scripts/review_report.py findings.json --commit SHA     # prints the report; 0 approve, 1 request changes, 2 bad input
 ```
 
 ## 1. Scope the change
 
-Before anything else, record the repository's state in a
-temporary file outside it: `python scripts/repo_guard.py snapshot --out
-<state.json>`. When the review is done, before you leave the commit under
+Before anything else, record the repository's state:
+`python scripts/repo_guard.py snapshot`. It prints `snapshot: <state.json>`, in
+a new temporary folder outside the repository; keep the review's own files there. When the review is done, before you leave the commit under
 review, run `python scripts/repo_guard.py check <state.json>`. Exit 1 lists
 what changed since the snapshot: name every line in the report and never revert
 or delete anything yourself, since a check can write files too and the user
@@ -53,8 +53,9 @@ the ref and `HEAD`; with no `--base` it uses `origin/HEAD`, else `main` or
   whether it can be wrong; it is a finding only with a failure scenario.
 
 "nothing to review" means no TypeScript, JavaScript or config file changed.
-Before you stop, list all changed paths (`git diff --name-only $(git merge-base
-<base> HEAD)` plus `git ls-files --others --exclude-standard`): when they
+Before you stop, list all changed paths (`git merge-base <base> HEAD`, then
+`git diff --name-only <that commit>`, plus
+`git ls-files --others --exclude-standard`): when they
 include a `Dockerfile`, compose file or `.dockerignore` of a Node app, review
 those files in the *Node.js best practices only* mode (section 4) instead.
 Otherwise say so and stop.
@@ -102,8 +103,8 @@ into checks: the node pass applies all of it, and the tests pass applies its
 Testing section to the tests of `node` files. Some of its checks need files the
 scope never lists (lockfiles, `Dockerfile`, compose files, `.dockerignore`,
 `.nvmrc`), so give the node pass the base ref and all changed paths:
-`git diff --name-only $(git merge-base <base> HEAD)` plus untracked files
-(`git ls-files --others --exclude-standard`).
+`git merge-base <base> HEAD`, then `git diff --name-only <that commit>`, plus
+untracked files (`git ls-files --others --exclude-standard`).
 
 `references/react-best-practices.md` turns React's docs and the Testing
 Library docs into checks: the react pass applies all of it, and the tests pass
