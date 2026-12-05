@@ -56,7 +56,7 @@ changed; node when a Node.js file changed. Each has a checklist in
   CC BY 4.0) and the [Testing Library docs](https://testing-library.com/docs)
   (MIT) as review checks, each citing its page and naming the failure: render
   purity and immutability, calling components and hooks, effects that are not
-  needed, and React tests that pass while the code is broken (un-awaited async
+  needed, React 19's `useActionState`, `useOptimistic` and `use`, and React tests that pass while the code is broken (un-awaited async
   queries, a `waitFor` that cannot wait, absence asserted too early, missing
   cleanup, removed `react-dom/test-utils` APIs). The react pass applies it
   after `react.md`, and the tests pass applies its Testing section to tests of
@@ -78,7 +78,7 @@ changed; node when a Node.js file changed. Each has a checklist in
 **request changes** otherwise. A red typecheck, lint or test run is a
 blocker. Nits never change the verdict.
 
-Two scripts, both standard-library Python:
+Three scripts, all standard-library Python:
 
 - `skills/typescript-review/scripts/ts_scope.py` compares the working tree
   with the merge base of a ref (default: the remote's default branch) and
@@ -92,6 +92,13 @@ Two scripts, both standard-library Python:
   tsconfig's effective strictness (following `extends`, and TypeScript 6's
   strict default) with what tsc will not catch under it, and the escape
   hatches the diff adds (`any`, `as unknown as`, `!`, `@ts-ignore`, ...).
+- `skills/typescript-review/scripts/repo_guard.py` records the repository's
+  state before the review installs or runs anything and compares it before the
+  review leaves: HEAD, branch, refs, stashes, staged changes and the content of
+  modified and untracked files. It reports a change; it does not block or
+  revert one. It does not see ignored files, `.git` settings and hooks,
+  anything outside the repository or actions on GitHub, and code run by the
+  checks could hide an edit from it. A check that writes files shows up too.
 - `skills/typescript-review/scripts/review_report.py` turns recorded
   findings into the verdict and the report. It refuses a finding that isn't a
   nit and has no failure scenario, a failed check with no blocker, and a
