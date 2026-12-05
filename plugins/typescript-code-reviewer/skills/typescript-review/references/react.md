@@ -111,6 +111,23 @@ at `Search.tsx:24` sets state from every response in arrival order."
 - **Paths the bundler cannot analyze.** ``import(`./locales/${lang}`)``, `require(name)` or a file path built from a variable. Failure: the bundler includes every file the pattern could match, or output tracing ships a whole directory with the server bundle. [`bundle-analyzable-paths`](https://github.com/vercel-labs/agent-skills/blob/main/skills/react-best-practices/rules/bundle-analyzable-paths.md)
 - **A render-blocking script.** A `<script src>` in the document head with neither `defer` nor `async`, or `next/script` with a blocking strategy for code that is not critical. Failure: the page does not render until the script downloads and runs. [`rendering-script-defer-async`](https://github.com/vercel-labs/agent-skills/blob/main/skills/react-best-practices/rules/rendering-script-defer-async.md)
 
+## React Compiler
+
+It is on when `babel-plugin-react-compiler` is in the Babel or Vite config, or
+`reactCompiler` is set in `next.config` (`experimental.reactCompiler` on Next.js
+15). The compiler memoizes components and hooks itself, so there never ask for
+`useMemo`, `useCallback` or `memo` to stop a re-render or a recomputation. Never
+ask to remove memoization that is already there either: that can change what the
+compiler produces. [React Compiler](https://react.dev/learn/react-compiler/introduction)
+[Next.js: reactCompiler](https://nextjs.org/docs/app/api-reference/config/next-config-js/reactCompiler)
+
+The checks below still apply where the compiler does not reach: a function with
+`"use no memo"`; in annotation mode (`compilationMode: 'annotation'`), one
+without `"use memo"`; one that breaks the Rules of React, which it skips; an
+expensive function that is not a component or hook and runs for many components;
+and everything memoization does not fix (long lists, input that waits for a
+render, subscriptions to values that change on every event).
+
 ## Re-renders and rendering
 
 - **Derived data recomputed** on every render over a large list with no `useMemo`: give the size where it hurts. Expensive work above an early return runs even when the component renders nothing; move it into a memoized child [`rerender-memo`](https://github.com/vercel-labs/agent-skills/blob/main/skills/react-best-practices/rules/rerender-memo.md). One `useMemo` that does two independent expensive things recomputes both when either input changes [`rerender-split-combined-hooks`](https://github.com/vercel-labs/agent-skills/blob/main/skills/react-best-practices/rules/rerender-split-combined-hooks.md).

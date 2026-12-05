@@ -79,6 +79,11 @@ changed; node when a Node.js file changed. Each has a checklist in
   pre-approved, because it sends dependency names and versions to the registry.
   It never runs a fix, and never runs for a PR that is not trusted. If it is
   not run, the report says advisories were not checked.
+- Where React Compiler is on, the review does not ask for manual memoization.
+  Accessibility also covers blocked paste, drag-only actions, disabled zoom,
+  `autocomplete`, unstructured groups and tables, captions, moving content and
+  focus after navigation. The node pass checks TypeScript that Node runs
+  directly (type stripping).
 - `node.md`: floating promises, Express 4 async handlers, timeouts, the event
   loop, input typed but not validated, injection, path traversal, SSRF, auth
   gaps, unverified webhooks, CORS with credentials, CSRF, resource cleanup.
