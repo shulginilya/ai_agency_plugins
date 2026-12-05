@@ -47,7 +47,11 @@ changed; node when a Node.js file changed. Each has a checklist in
   waterfalls, bundle size, server actions without auth, request data in module
   state, whole records sent to client components, re-renders. Performance
   findings need an order-of-magnitude estimate, and the guide's
-  micro-optimizations are listed as never findings.
+  micro-optimizations are listed as never findings. For Next.js 16 apps with
+  `cacheComponents` or a `proxy.ts`, it also checks Cache Components and the
+  proxy: `use cache` entries shared across users, request APIs reached from a
+  cached scope, errors that lose their class through the cache, writes the
+  writer does not see (`updateTag`), and the proxy as the only auth check.
 - `node.md`: floating promises, Express 4 async handlers, timeouts, the event
   loop, input typed but not validated, injection, path traversal, SSRF, auth
   gaps, resource cleanup.
@@ -71,7 +75,10 @@ Two scripts, both standard-library Python:
   with the merge base of a ref (default: the remote's default branch) and
   prints the changed TypeScript, JavaScript and config files with their tags
   (react, node, test, declaration, config, symlink — a symlink is never read
-  through, only its target printed), the passes to run, each package's
+  through, only its target printed; Next.js `proxy.ts`, route handlers and
+  modules importing server packages such as `next-auth`, `@auth/*`,
+  `postgres` or `server-only` are node, their browser entry points such as
+  `next-auth/react` are react), the passes to run, each package's
   package manager, install, typecheck, lint and test commands, each
   tsconfig's effective strictness (following `extends`, and TypeScript 6's
   strict default) with what tsc will not catch under it, and the escape

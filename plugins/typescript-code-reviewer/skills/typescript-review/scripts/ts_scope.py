@@ -44,7 +44,15 @@ CONFIG_RE = re.compile(
     r"(^|/)(tsconfig[^/]*\.json|package\.json|\.eslintrc(\.[a-z]+)?|eslint\.config\.[cm]?[jt]s"
     r"|(vite|vitest|jest|next|webpack|rollup|tsup|babel)\.config\.[cm]?[jt]s|babel\.config\.json|\.babelrc)$"
 )
-NEXT_SERVER_PATH_RE = re.compile(r"(^|/)pages/api/|(^|/)app/(.*/)?route\.[cm]?[jt]s$|(^|/)middleware\.[cm]?[jt]s$")
+NEXT_SERVER_PATH_RE = re.compile(
+    r"(^|/)pages/api/|(^|/)app/(.*/)?route\.[cm]?[jt]s$|(^|/)middleware\.[cm]?[jt]s$"
+    # proxy.ts replaced middleware.ts in Next.js 16. It counts only at an app's root or in its src/: the repo
+    # root, apps/<x>/ or packages/<x>/, or one top-level folder that is not a code folder (web/, frontend/).
+    # Never inside app/ or pages/. A custom pageExtensions names it proxy.page.ts; tests, stories, mocks,
+    # configs and declarations next to it are not the proxy.
+    r"|^((apps|packages)/[^/]+/|(?!(app|pages|lib|utils|components|hooks|helpers|shared|common|types|src)/)[^/]+/)?"
+    r"(src/)?proxy(\.(?!(d|test|spec|stories|story|mock|mocks|config|fixture|fixtures)\.)[a-z]+)?\.[cm]?[jt]s$"
+)
 
 IMPORT_RE = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"]([^'"\n]+)['"]""")
 DIRECTIVE_RE = re.compile(r"""^\s*['"]use (client|server)['"]\s*;?\s*$""", re.M)
@@ -57,8 +65,19 @@ SERVER_PACKAGES = {
     "express", "fastify", "koa", "hono", "@hapi/hapi", "@trpc/server", "@prisma/client", "prisma", "pg",
     "mysql2", "mongoose", "mongodb", "typeorm", "drizzle-orm", "knex", "sequelize", "ioredis", "redis", "bullmq",
     "ws", "socket.io", "jsonwebtoken", "bcrypt", "multer", "helmet", "dotenv", "nodemailer",
+    "next-auth", "postgres", "server-only",
 }
-SERVER_SCOPES = ("@nestjs/", "@aws-sdk/", "@fastify/", "@koa/")
+SERVER_SCOPES = ("@nestjs/", "@aws-sdk/", "@fastify/", "@koa/", "@auth/")
+# Packages that are server code only in some entry points; the rest (eve/events, ...) stay shared.
+SERVER_ENTRY_POINTS = (
+    "eve/server", "eve/channels", "eve/sandbox", "eve/workflow", "eve/tools", "eve/memory", "eve/schedules",
+    "eve/agents", "eve/connections", "eve/models", "eve/instrumentation", "eve/local-dev",
+    "eve/experimental/channels", "eve/experimental/schedules", "eve/experimental/workflow", "eve/extensions",
+    "eve/extension", "eve/vercel", "eve/hooks", "eve/skills",
+)
+# Browser entry points of packages listed above as server code.
+REACT_ENTRY_POINTS = ("next-auth/react", "eve/client", "eve/react")
+CLIENT_ENTRY_POINTS = REACT_ENTRY_POINTS + ("@auth/sveltekit/client", "@auth/solid-start/client")
 REACT_PACKAGES = {"react", "react-dom", "react-native", "next", "preact", "@remix-run/react"}
 REACT_PREFIXES = ("react-", "@tanstack/react-", "@testing-library/react")
 
@@ -198,8 +217,16 @@ def base_package(spec: str) -> str:
     return "/".join(parts[:2]) if spec.startswith("@") else parts[0]
 
 
+def is_entry_point(spec: str, entries: Tuple[str, ...]) -> bool:
+    return any(spec == e or spec.startswith(e + "/") for e in entries)
+
+
 def is_node_module(spec: str) -> bool:
+    if is_entry_point(spec, CLIENT_ENTRY_POINTS):
+        return False
     if spec.startswith("node:") or spec in NODE_BUILTINS or spec == "next/server":
+        return True
+    if is_entry_point(spec, SERVER_ENTRY_POINTS):
         return True
     return base_package(spec) in SERVER_PACKAGES or spec.startswith(SERVER_SCOPES)
 
@@ -207,6 +234,8 @@ def is_node_module(spec: str) -> bool:
 def is_react_module(spec: str) -> bool:
     if spec == "next/server":
         return False
+    if is_entry_point(spec, REACT_ENTRY_POINTS):
+        return True
     return base_package(spec) in REACT_PACKAGES or spec.startswith(REACT_PREFIXES)
 
 
