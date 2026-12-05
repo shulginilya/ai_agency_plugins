@@ -121,6 +121,38 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(mine & theirs, set())
 
 
+class AccuracyTests(unittest.TestCase):
+    """Checks whose first wording would have filed false findings."""
+
+    def item(self, heading):
+        found = [flat(line) for line in checks(read(REFERENCE)) if heading in line]
+        self.assertEqual(len(found), 1, heading)
+        return found[0]
+
+    def test_test_utils_flags_only_removed_apis_on_react_19(self):
+        check = self.item("Removed `react-dom/test-utils` APIs.")
+        for phrase in ("React 19", "`act` is still exported", "On React 18 nothing is removed", "not a finding"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, check)
+        self.assertNotIn("The diff adds an import from `react-dom/test-utils`", check)
+
+    def test_a_hook_in_a_memo_changes_the_hook_count_rather_than_throwing_at_once(self):
+        check = self.item("A hook inside a callback or `try`.")
+        self.assertRegex(check, r"event handler or an effect[^.;]*invalid hook call")
+        self.assertRegex(check, r"`useMemo` callback or a reducer[^.]*Rendered fewer hooks than expected")
+
+    def test_a_render_time_id_fails_on_hydration_not_on_its_own_label(self):
+        check = self.item("A new value on every render.")
+        self.assertNotIn("htmlFor", check)
+        self.assertIn("hydration", check)
+
+    def test_the_state_reset_check_names_only_a_reachable_failure(self):
+        check = self.item("State reset in an effect when the entity changes.")
+        self.assertNotIn("submit in that window", check)
+        self.assertIn("a field the effect forgets", check)
+        self.assertIn("*Props copied into state*", check)
+
+
 class ReactChecklistTests(unittest.TestCase):
     def test_checks_react_dev_backs_link_to_their_page(self):
         lines = checks(read(REACT))
