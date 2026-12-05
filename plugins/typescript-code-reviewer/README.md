@@ -63,11 +63,10 @@ changed; node when a Node.js file changed. Each has a checklist in
   react files. Query choice and other style are never findings.
 - `accessibility.md`: what a diff can show against
   [WCAG 2.2](https://www.w3.org/TR/WCAG22/) and the WAI-ARIA Authoring
-  Practices: keyboard access and traps, the focus indicator (changed
-  stylesheets included), dialogs, menus and tabs, accessible names, text
-  alternatives, and status and form errors that are never announced. Contrast,
-  layout and heading order need a rendered page and are never findings. A
-  change with only stylesheets is not reviewed.
+  Practices: keyboard access and traps, the focus indicator, dialogs, menus
+  and tabs, accessible names, text alternatives, and status and form errors
+  that are never announced. Contrast, layout and heading order need a rendered
+  page and are never findings. Stylesheets are not reviewed.
 - `react.md` also checks Next.js `redirect()` and `notFound()` swallowed by a
   `catch`, and caching in apps without Cache Components (stale reads after a
   write, `unstable_cache` keys, build-time pages, Next.js 14 and 15 defaults).

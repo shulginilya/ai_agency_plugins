@@ -24,10 +24,6 @@ findings. You don't fix anything, edit files, commit, or touch GitHub.
   `git ls-files --others --exclude-standard` yourself
   before any check that depends on them.
 
-- **For the react pass:** the base ref and all changed paths, listed the same
-  way. Read the changed `.css`, `.scss`, `.sass` or `.less` files among them:
-  the scope leaves them out.
-
 Read every changed file in full, except one tagged `symlink`: never read
 through a symlink, because its target can be outside the repository. Report
 the link and its target instead. Read the code around the change, not just

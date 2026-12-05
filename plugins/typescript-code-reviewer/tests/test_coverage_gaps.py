@@ -16,7 +16,6 @@ SKILL = REVIEW / "SKILL.md"
 COMMAND = PLUGIN / "commands" / "review.md"
 AGENT = PLUGIN / "agents" / "typescript-reviewer.md"
 README = PLUGIN / "README.md"
-STYLESHEETS = "`.css`, `.scss`, `.sass` or `.less`"
 
 
 def read(path: Path) -> str:
@@ -86,10 +85,12 @@ class AccessibilityTests(Cases):
                 self.assertIn("references/accessibility.md", read(path))
         self.assertIn("accessibility.md", read(COMMAND))
 
-    def test_changed_stylesheets_reach_the_react_pass(self):
-        for path in (A11Y, SKILL, COMMAND, AGENT):
+    def test_stylesheets_are_not_reviewed(self):
+        self.assertIn("Stylesheets are not reviewed", flat(section(A11Y, "Not findings")))
+        self.assertIn("Stylesheets are not reviewed", flat(read(README)))
+        for path in (A11Y, REACT, SKILL, COMMAND, AGENT):
             with self.subTest(path=path.name):
-                self.assertIn(STYLESHEETS, flat(read(path)))
+                self.assertNotRegex(read(path), r"\.(css|scss|sass|less)\b|[Cc]hanged\s+stylesheets")
 
 
 class NextTests(Cases):

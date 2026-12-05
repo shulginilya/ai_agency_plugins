@@ -140,8 +140,7 @@ at `Search.tsx:24` sets state from every response in arrival order."
 ## Accessibility
 
 Apply [accessibility.md](accessibility.md): keyboard and focus, names and text
-alternatives, and what a screen reader hears, including the changed
-stylesheets. It covers only what a diff can show.
+alternatives and what a screen reader hears. It covers only what a diff can show.
 
 ## Next.js: redirects and not-found
 

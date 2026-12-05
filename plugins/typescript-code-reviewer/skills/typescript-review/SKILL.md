@@ -107,9 +107,6 @@ scope never lists (lockfiles, `Dockerfile`, compose files, `.dockerignore`,
 untracked files (`git ls-files --others --exclude-standard`).
 
 `references/accessibility.md` holds the accessibility checks a diff can show.
-The react pass also reads the changed `.css`, `.scss`, `.sass` or `.less`
-files, which the scope never lists, so give it the base ref and all changed
-paths too.
 
 `references/react-best-practices.md` turns React's docs and the Testing
 Library docs into checks: the react pass applies all of it, and the tests pass
