@@ -104,6 +104,20 @@ class ClaudeCodeTest(BuildTestCase):
         self.assertIn("$ARGUMENTS", text)
 
 
+class CommandFrontmatterPlaceholderTest(unittest.TestCase):
+    def test_a_pre_approved_script_path_is_resolved_like_the_body(self):
+        plugin = load_plugin(ROOT / "plugins" / "typescript-code-reviewer")
+        target = {t.id: t for t in load_targets(ROOT / "targets")}["claude-code"]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = build(plugin, target, Path(tmp)).root
+            text = (out / "commands" / "review.md").read_text(encoding="utf-8")
+        meta, body = frontmatter.parse(text)
+        script = "${CLAUDE_PLUGIN_ROOT}/skills/typescript-review/scripts/ts_scope.py"
+        self.assertIn("Bash(python %s *)" % script, meta["allowed-tools"])
+        self.assertIn("python %s --base" % script, body)
+        self.assertNotIn("{{", text)
+
+
 class DegradationTest(BuildTestCase):
     def test_agents_become_skills_where_subagents_do_not_exist(self):
         for target_id in ("codex", "cursor", "gemini-cli", "agents"):

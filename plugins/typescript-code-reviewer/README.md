@@ -105,6 +105,23 @@ Three scripts, all standard-library Python:
   review whose passes leave out types, correctness or tests. It exits 0 on
   approve and 1 on request changes.
 
+## What it asks permission for
+
+In Claude Code the review command pre-approves only its three scripts and some
+commands that read: `git status --porcelain`, `git branch --show-current`,
+`git rev-parse`, `git merge-base`, `git ls-files`, `gh pr view`, `gh repo view`
+and `gh api user --jq .login`. It does not pre-approve the rest, so installing,
+the repo's typecheck, lint and tests, a fetch or checkout of a PR and posting
+the review go through your permission settings, which normally means a prompt.
+Writing the report into that temporary folder with `>` may ask too.
+A run with no one to answer is refused those commands unless your settings
+allow them.
+
+This is not a sandbox. Your own allow rules and permission mode still apply,
+Claude Code runs commands it knows to be read-only without asking, and the
+command still pre-approves writing files, for its findings and report. The
+`typescript-reviewer` subagent keeps its `Bash` tool, under the same prompts.
+
 ## Try it
 
 ```bash

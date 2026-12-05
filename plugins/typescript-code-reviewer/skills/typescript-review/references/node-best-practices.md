@@ -14,7 +14,7 @@ and examples. Section 1 (architecture and project layout) is design choice,
 not defect, so it is under *Not findings*, except configuration (1.4), which
 is under Going to production.
 
-**All changed paths** means `git diff --name-only $(git merge-base <base> HEAD)`
+**All changed paths** means `git merge-base <base> HEAD`, then `git diff --name-only <that commit>`,
 plus `git ls-files --others --exclude-standard`: every file the change touches
 since the merge base, untracked files included. That is the set `ts_scope.py`
 compares, but the scope lists only code and config files, and the lockfile
