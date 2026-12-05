@@ -139,12 +139,14 @@ class AccuracyTests(unittest.TestCase):
     def test_a_hook_in_a_memo_changes_the_hook_count_rather_than_throwing_at_once(self):
         check = self.item("A hook inside a callback or `try`.")
         self.assertRegex(check, r"event handler or an effect[^.;]*invalid hook call")
-        self.assertRegex(check, r"`useMemo` callback or a reducer[^.]*Rendered fewer hooks than expected")
+        self.assertRegex(check, r"`useMemo` callback[^.;]*Rendered fewer hooks than expected")
+        self.assertRegex(check, r"in a reducer[^.;]*Rendered more hooks than during the previous render")
 
     def test_a_render_time_id_fails_on_hydration_not_on_its_own_label(self):
         check = self.item("A new value on every render.")
         self.assertNotIn("htmlFor", check)
-        self.assertIn("hydration", check)
+        self.assertRegex(check, r"shown value[^.;]*hydration error")
+        self.assertRegex(check, r"mismatched attribute[^.;]*only logs a warning")
 
     def test_the_state_reset_check_names_only_a_reachable_failure(self):
         check = self.item("State reset in an effect when the entity changes.")
