@@ -65,7 +65,7 @@ changed; node when a Node.js file changed. Each has a checklist in
   [WCAG 2.2](https://www.w3.org/TR/WCAG22/) and the WAI-ARIA Authoring
   Practices: keyboard access and traps, the focus indicator, dialogs, menus
   and tabs, accessible names, text alternatives, and status and form errors
-  that are never announced. Contrast, layout and heading order need a rendered
+  that are never announced, `aria-expanded` on show-and-hide buttons, time limits, hard-coded ids, `iframe` titles and page titles. Contrast, layout and heading order need a rendered
   page and are never findings. Stylesheets are not reviewed.
 - `react.md` also checks Next.js `redirect()` and `notFound()` swallowed by a
   `catch`, and caching in apps without Cache Components (stale reads after a

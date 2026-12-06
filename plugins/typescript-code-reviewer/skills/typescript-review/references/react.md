@@ -203,8 +203,10 @@ receive, and the `id` of `sitemap`, became Promises too (they were synchronous
 in 15). The Pages Router is not affected.
 
 Severity: on 15 a synchronous read is a **minor** because it works with a
-development warning; on 16 it breaks, so rate the failure by the review's scale
-(a crash on a normal path is a blocker, the wrong record a major).
+development warning, except a plain-object type for `params` or `searchParams` in a
+TypeScript project, which can fail `next build` on 15 too (the types now expect a
+Promise): rate that as a failed build. On 16 it breaks, so rate the failure by the
+review's scale (a crash on a normal path is a blocker, the wrong record a major).
 
 - **`params` or `searchParams` read without `await`.** A `page`, `layout`, `route`, `default` or `generateMetadata` (and, on 16 only, the image function of `opengraph-image`, `twitter-image`, `icon` or `apple-icon`) that reads `params.slug` or `searchParams.q`, destructures `{ params: { slug } }`, or types them as plain objects (`params: { slug: string }`). Failure: they are Promises, so on 15 the read works and logs a development warning, and on 16 `slug` is `undefined`: every URL renders the wrong record or a not-found page. `await params`, `use(props.params)` in a component that cannot be async, a `Promise<...>` type, `generateStaticParams` and `generateImageMetadata` (they receive plain `params`), the object `useParams()` returns, and the Pages Router's `context.params` (synchronous there) are not findings. [Next.js 15 upgrade](https://nextjs.org/docs/app/guides/upgrading/version-15) [Next.js 16 upgrade](https://nextjs.org/docs/app/guides/upgrading/version-16)
 - **`cookies()`, `headers()` or `draftMode()` used without `await`.** `cookies().get('token')`, `headers().get(...)` or `const { isEnabled } = draftMode()` from `next/headers`. Failure: they return Promises; on 15 it works with a development warning, and on 16 `.get` is not a function, so the request throws, and an auth check that reads the session cookie fails on every request. `await cookies()` is correct. [Next.js 15 upgrade](https://nextjs.org/docs/app/guides/upgrading/version-15) [Next.js 16 upgrade](https://nextjs.org/docs/app/guides/upgrading/version-16)
