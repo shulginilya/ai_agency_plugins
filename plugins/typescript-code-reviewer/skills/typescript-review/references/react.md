@@ -213,6 +213,19 @@ review's scale (a crash on a normal path is a blocker, the wrong record a major)
 - **An `UnsafeUnwrapped` cast or a codemod error comment left in.** `cookies() as unknown as UnsafeUnwrappedCookies` (or `UnsafeUnwrappedHeaders`, `UnsafeUnwrappedDraftMode`), or a comment the async request APIs codemod left for a case it could not migrate. Failure: the migration is unfinished. The Next.js guide says to resolve them instead of counting them as repairs, and the cast stops working when synchronous access is removed. Rate it as the checks above. [Next.js 15 upgrade](https://nextjs.org/docs/app/guides/upgrading/version-15) [Next.js 16 upgrade](https://nextjs.org/docs/app/guides/upgrading/version-16)
 - **An `id` read without `await` on 16.** The `id` a `sitemap` function receives (from `generateSitemaps`), or the `id` an image function receives (from `generateImageMetadata`), used as a number or a string: `sitemap({ id })` with `id * 50000`, or `Image({ params, id })` passing `id` on. Failure: on 16 it is a Promise, so `id * 50000` is `NaN` and the sitemap is empty or wrong, and an image id becomes `[object Promise]` in a URL or key; on 15 it was a plain value, so this is not a finding there. `await id` is correct. [Next.js 16 upgrade](https://nextjs.org/docs/app/guides/upgrading/version-16)
 
+## Next.js 16.3 and later: root params
+
+Apply this section on Next.js 16.3 or later (`package.json`; the App Router).
+A root param is a dynamic segment above the root layout (`app/[lang]/layout.tsx`),
+and `next/root-params` exports one async getter per such segment
+(`import { lang } from 'next/root-params'`). Check the version's docs before
+reporting the second check, since the Next.js team plans to widen where the
+getters work.
+
+- **A root param getter read without `await`.** `lang()` or `locale()` from `next/root-params` used as a value: `<html lang={lang()}>`, `const locale = lang()` then `locale.startsWith('en')`, or a lookup keyed on it. Failure: the getter returns a Promise, so the `lang` attribute is `[object Promise]`, the string method throws, and a dictionary lookup finds nothing, so every page renders in the wrong language or errors. `await lang()` is correct. A segment below the root layout has no getter: it comes through the `params` prop (see the section above), and importing it from `next/root-params` fails the build. [next/root-params](https://nextjs.org/docs/app/api-reference/functions/next-root-params)
+- **A root param getter called where it is unsupported.** `next/root-params` imported in a Client Component (`'use client'`), a Route Handler, a Server Action or Proxy. Failure: the docs exclude Client Components, Server Actions and Route Handlers; in a Client Component the build fails, and for the others the 16.3 post says support is planned, so the call cannot be relied on. Pass the value in as an argument, or read it from the route's `params`. A call in a Server Component, a server utility it calls, a `use cache` function or a nested `generateStaticParams` is not a finding. [next/root-params](https://nextjs.org/docs/app/api-reference/functions/next-root-params) [Next.js 16.3](https://nextjs.org/blog/next-16-3)
+- **A root param with Cache Components and no `generateStaticParams`.** An app with `cacheComponents: true` in `next.config` whose root layout sits under a dynamic segment (`app/[lang]/layout.tsx`), when some page route under it gets no value for a root param from any `generateStaticParams` on its path (the root layout's, or a page's that also returns the parent param). With several root params, every root param needs a value. Failure: the docs say each root parameter must have at least one value or the build fails. An app without `cacheComponents`, where the function is optional, is not a finding. [next/root-params](https://nextjs.org/docs/app/api-reference/functions/next-root-params)
+
 ## Next.js: redirects and not-found
 
 Any Next.js App Router app.
