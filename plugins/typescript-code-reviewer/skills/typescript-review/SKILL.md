@@ -106,7 +106,7 @@ separately, so take them from there and report each once. List the ignored
 advisories next to the `advisories` check. For `react`, `react-dom`, a
 `react-server-dom-*` package or `next`, rate an ignored advisory as the next
 paragraph rates the advisory itself when the change moves to that version (a
-blocker or a major); one that was already ignored is a **minor**. A setting the
+blocker or a major); one that was already ignored, at a version the change does not move, is a **minor**. A setting the
 diff adds or changes is a finding too.
 
 Report a published advisory for `react`, `react-dom`, a `react-server-dom-*`

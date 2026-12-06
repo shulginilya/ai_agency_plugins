@@ -53,6 +53,16 @@ class NewChecksTests(unittest.TestCase):
     def test_the_anchor_without_href_is_in_the_mouse_only_check(self):
         line = check("A control only a mouse can use.")
         self.assertIn("`a` with no `href`", line)
+        self.assertNotIn("`a` with no `href` (or", line)
+        self.assertIn("reachable and works with Enter", line)
+
+    def test_round_1_wording_of_the_new_checks(self):
+        self.assertIn("or an error disappears before it can be read", check("A time limit the user cannot extend."))
+        self.assertIn("turns the limit off or lengthens it at least tenfold", check("A time limit the user cannot extend."))
+        self.assertIn("opens a modal dialog", check("A show-and-hide button with no state."))
+        title = check("A new Next.js page with no title.")
+        for phrase in ("site-wide", "renders itself"):
+            self.assertIn(phrase, title)
 
 
 class WordingFixesTests(unittest.TestCase):
@@ -62,10 +72,15 @@ class WordingFixesTests(unittest.TestCase):
                        "can fail `next build`"):
             self.assertIn(phrase, text)
 
+    def test_the_params_check_says_a_plain_object_type_fails_the_build(self):
+        line = [ln for ln in REACT.read_text(encoding="utf-8").splitlines()
+                if ln.startswith("- **`params` or `searchParams` read without `await`")][0]
+        self.assertIn("fails `next build` on 15", line)
+
     def test_an_ignored_advisory_is_rated_as_the_advisory_itself(self):
         text = flat(SKILL)
         for phrase in ("rate an ignored advisory as the next paragraph rates the advisory",
-                       "one that was already ignored is a **minor**",
+                       "one that was already ignored, at a version the change does not move, is a **minor**",
                        "pnpm 12.4 and later lists ignored advisories separately",
                        "report each once"):
             self.assertIn(phrase, text)
