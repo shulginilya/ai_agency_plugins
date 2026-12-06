@@ -29,11 +29,11 @@ def check(title: str) -> str:
 class AsyncApiTests(unittest.TestCase):
     CHECKS = [
         ("`params` or `searchParams` read without `await`",
-         ("`slug` is `undefined`", "`use(props.params)`", "`Promise<...>`", "Pages Router")),
+         ("`slug` is `undefined`", "`use(props.params)`", "`Promise<...>`", "Pages Router", "`generateStaticParams`", "`useParams()`", "on 16 only")),
         ("`cookies()`, `headers()` or `draftMode()` used without `await`",
          ("is not a function", "development warning", "`await cookies()`")),
         ("An `UnsafeUnwrapped` cast or a codemod error comment left in",
-         ("UnsafeUnwrappedCookies", "**major** on 16", "resolve them")),
+         ("UnsafeUnwrappedCookies", "Rate it as the checks above", "resolve them")),
     ]
 
     def test_each_check_names_a_failure_both_guides_and_what_is_exempt(self):
@@ -42,6 +42,17 @@ class AsyncApiTests(unittest.TestCase):
             for phrase in ("Failure:", V15, V16) + phrases:
                 with self.subTest(check=title, phrase=phrase):
                     self.assertIn(phrase, line)
+
+    def test_the_id_check_is_for_16(self):
+        line = check("An `id` read without `await` on 16")
+        for phrase in ("Failure:", V16, "`sitemap`", "`NaN`", "`generateImageMetadata`", "`await id`", "not a finding there"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, line)
+
+    def test_one_severity_rule_covers_the_section(self):
+        text = flat(REACT)
+        for phrase in ("is a **minor** because it works with a development warning", "rate the failure by the review's scale"):
+            self.assertIn(phrase, text)
 
     def test_the_section_says_the_version(self):
         text = REACT.read_text(encoding="utf-8")
@@ -55,9 +66,13 @@ class FixedFindingsTests(unittest.TestCase):
         text = flat(SKILL)
         self.assertIn("whether the diff adds it or it was already there", text)
         self.assertIn("List the ignored advisories next to the `advisories` check", text)
+        for phrase in ("`next` as a **minor**, since the audit cannot show it", "A setting the diff adds or changes is a finding too",
+                       "`audit.ignore`", "`pnpm-workspace.yaml`", "`ignoreGhsas`"):
+            self.assertIn(phrase, text)
 
     def test_use_action_state_is_in_the_next_14_scope(self):
         self.assertIn("`useFormStatus`, `useActionState`, `useOptimistic` and `use()` also apply", flat(REACT))
+        self.assertIn("`useFormState` stands for `useActionState`", flat(REACT))
 
     def test_an_allowance_in_ci_counts(self):
         text = flat(NODE)

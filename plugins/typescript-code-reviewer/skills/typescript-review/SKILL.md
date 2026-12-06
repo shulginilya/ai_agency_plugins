@@ -97,8 +97,9 @@ manager obeys files in the repository that run code or redirect the request
 (`.pnpmfile.cjs`, the `yarnPath` binary and plugins, `.npmrc`, `.yarnrc`,
 `.yarnrc.yml`, `bunfig.toml`). Record it as `not run` and say why.
 
-When the project has an audit ignore setting (`auditConfig` with `ignoreCves`,
-`npmAuditIgnoreAdvisories`, `npmAuditExcludePackages`), whether the diff adds it
+When the project has an audit ignore setting (`audit.ignore` in `pnpm-workspace.yaml`,
+`auditConfig` with `ignoreGhsas`, or `ignoreCves` on older pnpm, Yarn's
+`npmAuditIgnoreAdvisories` and `npmAuditExcludePackages`), whether the diff adds it
 or it was already there, read it and say that the audit's output leaves those
 advisories out. List the ignored advisories next to the `advisories` check, and
 report an ignored advisory for `react`, `react-dom`, a `react-server-dom-*`
