@@ -61,7 +61,7 @@ class NewChecksTests(unittest.TestCase):
         self.assertIn("turns the limit off or lengthens it at least tenfold", check("A time limit the user cannot extend."))
         self.assertIn("opens a modal dialog", check("A show-and-hide button with no state."))
         title = check("A new Next.js page with no title.")
-        for phrase in ("site-wide", "renders itself"):
+        for phrase in ("site-wide", "renders itself", "only where no layout above sets a `title`", "more than one `<title>`"):
             self.assertIn(phrase, title)
 
 
