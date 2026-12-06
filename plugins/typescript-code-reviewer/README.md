@@ -81,6 +81,8 @@ changed; node when a Node.js file changed. Each has a checklist in
   not run, the report says advisories were not checked.
 - Node supply chain (dependencies from git or a URL, install scripts, publishing
   without provenance), Express `trust proxy`, and container health checks.
+- Next.js 16.3 root params (`next/root-params` getters read without `await`, or
+  used outside a Server Component).
 - Next.js 15 and later async request APIs (`params`, `searchParams`,
   `cookies()`, `headers()` read without `await`).
 - React 19 forms (`useActionState`, `useOptimistic`, `useFormStatus`, `use()`),
