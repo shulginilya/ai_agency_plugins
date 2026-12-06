@@ -59,6 +59,10 @@ class RootParamsTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, line)
         self.assertNotIn("cannot be relied on", line)
+        for phrase in ("in Proxy", "resolves to `undefined`", "`request.nextUrl.pathname`", "`/undefined/`"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, line)
+        self.assertNotIn("Server Action, Proxy or `unstable_cache` the call throws", line)
 
     def test_the_preamble_limits_the_planned_support_to_route_handlers(self):
         text = flat(REACT)
