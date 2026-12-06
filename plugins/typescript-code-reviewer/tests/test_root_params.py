@@ -51,6 +51,24 @@ class RootParamsTests(unittest.TestCase):
         for phrase in ("Apply this section on Next.js 16.3 or later", "`next/root-params`"):
             self.assertIn(phrase, flat(REACT))
 
+    def test_round_2_wording_of_the_unsupported_places(self):
+        line = check("A root param getter called where it is unsupported.")
+        for phrase in ("`unstable_cache`", "throws at run time", "permanent", "except Route Handlers",
+                       "whose root param comes from a parent `generateStaticParams`",
+                       "not nested inside `unstable_cache`", "with no parent providing it fails the build"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, line)
+        self.assertNotIn("cannot be relied on", line)
+        for phrase in ("in Proxy", "resolves to `undefined`", "`request.nextUrl.pathname`", "`/undefined/`"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, line)
+        self.assertNotIn("Server Action, Proxy or `unstable_cache` the call throws", line)
+
+    def test_the_preamble_limits_the_planned_support_to_route_handlers(self):
+        text = flat(REACT)
+        self.assertIn("before reporting a Route Handler call", text)
+        self.assertNotIn("before reporting the second check", text)
+
     def test_a_segment_below_the_root_layout_has_no_getter(self):
         line = check("A root param getter read without `await`.")
         self.assertIn("has no getter", line)
@@ -58,7 +76,10 @@ class RootParamsTests(unittest.TestCase):
         self.assertNotIn("is not a finding here", line)
 
     def test_readme_names_the_coverage(self):
-        self.assertIn("root params", flat(README))
+        text = flat(README)
+        self.assertIn("root params", text)
+        self.assertIn("called where unsupported", text)
+        self.assertNotIn("used outside a Server Component", text)
 
 
 if __name__ == "__main__":
