@@ -19,16 +19,16 @@ K8S = "https://kubernetes.io/docs/tasks/configure-pod-container/configure-livene
 # (file, title, source link, phrases that name what is exempt or what fails)
 CHECKS = [
     (NODE, "A dependency installed from git, a URL or a tarball", NPM + "cli/v11/using-npm/scripts",
-     ("full commit SHA", "`prepare`", "`workspace:`", "`allow-git`", "next lock update", "npm 12")),
+     ("full commit SHA", "`prepare`", "`workspace:`", "`allow-git`", "next lock update", "npm 12", "already in `.npmrc`")),
     (NODE, "An install script that runs on someone else's machine", NPM + "cli/v11/using-npm/scripts",
-     ('"hasInstallScript": true', "`allowScripts`", "`prepare`", "npm 12", "`dangerously-allow-all-scripts`", "npm 11")),
+     ('"hasInstallScript": true', "`allowScripts`", "`prepare`", "npm 12", "`dangerously-allow-all-scripts`", "npm 11", "a `false` denial is not a finding")),
     (NODE, "A publish with no provenance", NPM + "generating-provenance-statements",
      ("`--provenance`", "`permissions: id-token: write`", "trusted publishing", "private source repository", "self-hosted runner")),
     (NODE, "`trust proxy` missing behind a proxy", EXPRESS, ("`req.ip`", "one rate-limit bucket", "directly")),
     (NODE, "A `trust proxy` setting that trusts what the client sends", EXPRESS,
      ("`X-Forwarded-For`", "hop count", "overwrites", "append")),
     (NODE, "A health check that cannot succeed", DOCKER, ("`curl`", "`unhealthy`", "`node -e`")),
-    (NODE, "No health signal for a new service", K8S, ("`readinessProbe`", "ignores", "`condition: service_healthy`", "load balancer", "worker")),
+    (NODE, "No health signal for a new service", K8S, ("`readinessProbe`", "ignores", "`condition: service_healthy`", "does not hold back the dependent", "load balancer", "worker")),
 ]
 
 
