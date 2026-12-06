@@ -28,10 +28,12 @@ class RootParamsTests(unittest.TestCase):
     CHECKS = [
         ("A root param getter read without `await`.",
          ("`await lang()`", "Failure:", DOC, "`[object Promise]`", "`params` prop")),
-        ("A root param getter called outside a Server Component.",
-         ("Failure:", DOC, POST, "Route Handler", "Server Action", "Client Component")),
+        ("A root param getter called where it is unsupported.",
+         ("Failure:", DOC, POST, "Route Handler", "Server Action", "Client Component",
+          "a nested `generateStaticParams`", "`use cache`", "not a finding")),
         ("A root param with Cache Components and no `generateStaticParams`.",
-         ("`cacheComponents`", "Failure:", DOC, "at least one value", "the build fails")),
+         ("`cacheComponents`", "Failure:", DOC, "at least one value", "the build fails",
+          "from any `generateStaticParams` on its path", "every root param needs a value")),
     ]
 
     def test_each_check_names_a_failure_a_source_and_what_is_exempt(self):
@@ -48,6 +50,12 @@ class RootParamsTests(unittest.TestCase):
         self.assertLess(text.index(HEADING), text.index("## Next.js: redirects and not-found"))
         for phrase in ("Apply this section on Next.js 16.3 or later", "`next/root-params`"):
             self.assertIn(phrase, flat(REACT))
+
+    def test_a_segment_below_the_root_layout_has_no_getter(self):
+        line = check("A root param getter read without `await`.")
+        self.assertIn("has no getter", line)
+        self.assertIn("fails the build", line)
+        self.assertNotIn("is not a finding here", line)
 
     def test_readme_names_the_coverage(self):
         self.assertIn("root params", flat(README))
