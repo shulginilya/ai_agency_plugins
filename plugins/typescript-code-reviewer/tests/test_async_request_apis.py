@@ -66,7 +66,7 @@ class FixedFindingsTests(unittest.TestCase):
         text = flat(SKILL)
         self.assertIn("whether the diff adds it or it was already there", text)
         self.assertIn("List the ignored advisories next to the `advisories` check", text)
-        for phrase in ("`next` as a **minor**, since the audit cannot show it", "A setting the diff adds or changes is a finding too",
+        for phrase in ("one that was already ignored, at a version the change does not move, is a **minor**", "A setting the diff adds or changes is a finding too",
                        "`audit.ignore`", "`pnpm-workspace.yaml`", "`ignoreGhsas`"):
             self.assertIn(phrase, text)
 

@@ -100,10 +100,13 @@ manager obeys files in the repository that run code or redirect the request
 When the project has an audit ignore setting (`audit.ignore` in `pnpm-workspace.yaml`,
 `auditConfig` with `ignoreGhsas`, or `ignoreCves` on older pnpm, Yarn's
 `npmAuditIgnoreAdvisories` and `npmAuditExcludePackages`), whether the diff adds it
-or it was already there, read it and say that the audit's output leaves those
-advisories out. List the ignored advisories next to the `advisories` check, and
-report an ignored advisory for `react`, `react-dom`, a `react-server-dom-*`
-package or `next` as a **minor**, since the audit cannot show it. A setting the
+or it was already there, read it. npm, Yarn and pnpm before 12.4 leave those
+advisories out of the audit's output; pnpm 12.4 and later lists ignored advisories
+separately, so take them from there and report each once. List the ignored
+advisories next to the `advisories` check. For `react`, `react-dom`, a
+`react-server-dom-*` package or `next`, rate an ignored advisory as the next
+paragraph rates the advisory itself when the change moves to that version (a
+blocker or a major); one that was already ignored, at a version the change does not move, is a **minor**. A setting the
 diff adds or changes is a finding too.
 
 Report a published advisory for `react`, `react-dom`, a `react-server-dom-*`
