@@ -18,7 +18,7 @@ CHECKS = [
     ("Typed input lost after a returned error", R + "react-dom/components/form",
      ("resets uncontrolled fields", "`defaultValue`", "is not a finding")),
     ("An action called outside an Action", R + "react/useActionState", ("`startTransition`", "`useOptimistic`")),
-    ("An optimistic value the real state never confirms", R + "react/useOptimistic", ("Reverting on failure is correct",)),
+    ("An optimistic value the real state never confirms", R + "react/useOptimistic", ("Reverting on failure is correct", "`revalidatePath`", "`router.refresh()`")),
     ("An expected error thrown from a Server Function", N + "getting-started/error-handling",
      ("nearest error boundary", "return expected errors")),
     ("A promise made during render passed to `use()`", R + "react/use", ("Server Component", "not a finding")),
@@ -29,16 +29,16 @@ CHECKS = [
     ("A `NEXT_PUBLIC_` variable the build cannot inline", N + "guides/environment-variables",
      ("`process.env[", "frozen")),
     ("A server-only module that can still reach the browser", N + "guides/data-security",
-     ("import 'server-only'", "minor")),
+     ("import 'server-only'", "minor", "needs no marker")),
     ("A remote image host Next.js is not set up for", N + "api-reference/components/image",
-     ("`images.remotePatterns`", "`unoptimized`")),
+     ("`images.remotePatterns`", "`images.domains`", "`unoptimized`")),
     ("`<Image>` with no size", N + "api-reference/components/image", ("`fill`", "static import")),
     ("An error boundary file that is not a Client Component", N + "getting-started/error-handling",
      ("`'use client'`", "`global-error`")),
     ("An event-handler error expected to reach the error boundary", N + "getting-started/error-handling",
-     ("`startTransition`", "`useState`")),
+     ("`startTransition`", "`useState`", "`useEffect`")),
     ("Metadata that Next.js rejects", N + "api-reference/functions/generate-metadata",
-     ("`'use client'`", "both")),
+     ("`'use client'`", "the same file", "layout")),
     ("Metadata fetched twice", N + "api-reference/functions/generate-metadata", ("`cache()`", "memoized")),
 ]
 
@@ -69,9 +69,13 @@ class Tests(unittest.TestCase):
             self.assertEqual(text.count("\n" + head + "\n"), 1, head)
         self.assertEqual([text.index(h) for h in heads], sorted(text.index(h) for h in heads))
 
+    def test_the_app_router_scope_is_stated_in_the_section(self):
+        text = " ".join(REACT.read_text(encoding="utf-8").split())
+        self.assertIn("checks are for the App Router. On the Pages Router, `import 'server-only'` fails the build", text)
+
     def test_versions_are_said(self):
         text = " ".join(REACT.read_text(encoding="utf-8").split())
-        for phrase in ("only where the project is on React 19", "`package.json`"):
+        for phrase in ("only where the project is on React 19", "`package.json`", "Next.js App Router"):
             self.assertIn(phrase, text)
 
     def test_forwardref_on_react_19_is_not_a_finding(self):
