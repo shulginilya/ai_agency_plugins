@@ -16,7 +16,7 @@ N = "https://nextjs.org/docs/app/"
 CHECKS = [
     ("A pending state that never turns on", R + "react-dom/hooks/useFormStatus", ("always `false`",)),
     ("Typed input lost after a returned error", R + "react-dom/components/form",
-     ("resets uncontrolled fields", "`defaultValue`", "is not a finding")),
+     ("resets uncontrolled fields", "`defaultValue`", "is not a finding", "React 19 only", "Next.js 14")),
     ("An action called outside an Action", R + "react/useActionState", ("`startTransition`", "`useOptimistic`")),
     ("An optimistic value the real state never confirms", R + "react/useOptimistic", ("Reverting on failure is correct", "`revalidatePath`", "`router.refresh()`")),
     ("An expected error thrown from a Server Function", N + "getting-started/error-handling",
@@ -75,7 +75,7 @@ class Tests(unittest.TestCase):
 
     def test_versions_are_said(self):
         text = " ".join(REACT.read_text(encoding="utf-8").split())
-        for phrase in ("only where the project is on React 19", "`package.json`", "Next.js App Router"):
+        for phrase in ("only where the project is on React 19", "`package.json`", "Next.js App Router", "`useFormState` stands for `useActionState`"):
             self.assertIn(phrase, text)
 
     def test_forwardref_on_react_19_is_not_a_finding(self):
