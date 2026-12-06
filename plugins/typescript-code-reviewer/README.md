@@ -79,6 +79,8 @@ changed; node when a Node.js file changed. Each has a checklist in
   pre-approved, because it sends dependency names and versions to the registry.
   It never runs a fix, and never runs for a PR that is not trusted. If it is
   not run, the report says advisories were not checked.
+- Node supply chain (dependencies from git or a URL, install scripts, publishing
+  without provenance), Express `trust proxy`, and container health checks.
 - React 19 forms (`useActionState`, `useOptimistic`, `useFormStatus`, `use()`),
   secrets in `NEXT_PUBLIC_` variables, modules that need `server-only`, and the
   built-ins `next/image`, error boundaries and metadata.
