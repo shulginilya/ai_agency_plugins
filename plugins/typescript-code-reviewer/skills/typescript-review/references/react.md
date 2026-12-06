@@ -162,7 +162,7 @@ alternatives and what a screen reader hears. It covers only what a diff can show
 ## React 19: forms and newer APIs
 
 Apply these only where the project is on React 19 (`package.json`). The checks
-on `useFormStatus`, `useOptimistic` and `use()` also apply on a Next.js App
+on `useFormStatus`, `useActionState`, `useOptimistic` and `use()` also apply on a Next.js App
 Router app before Next.js 15, which ships its own React build with them; there
 `useFormState` stands for `useActionState`. A rule that needs another version
 says so. Each follows react.dev, in our own words.
@@ -191,6 +191,17 @@ On the Pages Router, `import 'server-only'` fails the build of modules that
 - **An event-handler error expected to reach the error boundary.** A `throw` in an `onClick` handler or in an async callback (a timer, a `fetch` callback, code after an `await`) that the change leaves to `error.tsx`. Failure: error boundaries do not catch those (they do catch errors in render and in `useEffect`), so the button does nothing and nothing is shown. Catch it and keep it in `useState`; a throw inside `startTransition` does reach the boundary and is correct. [Error handling](https://nextjs.org/docs/app/getting-started/error-handling)
 - **Metadata that Next.js rejects.** A `metadata` object or `generateMetadata` exported from a `'use client'` file, or both exported from the same file (a `metadata` in a layout beside a `generateMetadata` in its page is valid). Failure: the build fails, or the page has no title or social card. [generateMetadata](https://nextjs.org/docs/app/api-reference/functions/generate-metadata)
 - **Metadata fetched twice.** `generateMetadata` that reads the same record as the page through an ORM or HTTP client with no `cache()`. Failure: one extra database query per request, because only `fetch` is memoized across them. A **minor**; a plain `fetch` is already memoized. [generateMetadata](https://nextjs.org/docs/app/api-reference/functions/generate-metadata)
+
+## Next.js 15 and later: async request APIs
+
+Apply this section on Next.js 15 or later (`package.json`; the App Router).
+In 15, `params`, `searchParams`, `cookies()`, `headers()` and `draftMode()`
+became Promises, and reading them directly still worked with a development
+warning. In 16 synchronous access is removed. The Pages Router is not affected.
+
+- **`params` or `searchParams` read without `await`.** A `page`, `layout`, `route`, `default`, `generateMetadata`, `opengraph-image`, `twitter-image`, `icon` or `apple-icon` that reads `params.slug` or `searchParams.q`, destructures `{ params: { slug } }`, or types them as plain objects (`params: { slug: string }`). Failure: they are Promises, so on 15 the read works and logs a development warning, and on 16 `slug` is `undefined`: every URL renders the wrong record or a not-found page. `await params`, `use(props.params)` in a component that cannot be async, a `Promise<...>` type, and the Pages Router's `context.params` (synchronous there) are not findings. [Next.js 15 upgrade](https://nextjs.org/docs/app/guides/upgrading/version-15) [Next.js 16 upgrade](https://nextjs.org/docs/app/guides/upgrading/version-16)
+- **`cookies()`, `headers()` or `draftMode()` used without `await`.** `cookies().get('token')`, `headers().get(...)` or `const { isEnabled } = draftMode()` from `next/headers`. Failure: they return Promises; on 15 it works with a development warning, and on 16 `.get` is not a function, so the request throws, and an auth check that reads the session cookie fails on every request. `await cookies()` is correct. [Next.js 15 upgrade](https://nextjs.org/docs/app/guides/upgrading/version-15) [Next.js 16 upgrade](https://nextjs.org/docs/app/guides/upgrading/version-16)
+- **An `UnsafeUnwrapped` cast or a codemod error comment left in.** `cookies() as unknown as UnsafeUnwrappedCookies` (or `UnsafeUnwrappedHeaders`, `UnsafeUnwrappedDraftMode`), or a comment the async request APIs codemod left for a case it could not migrate. Failure: the migration is unfinished. The Next.js guide says to resolve them instead of counting them as repairs, and the cast stops working when synchronous access is removed. A **minor** on 15, a **major** on 16. [Next.js 15 upgrade](https://nextjs.org/docs/app/guides/upgrading/version-15) [Next.js 16 upgrade](https://nextjs.org/docs/app/guides/upgrading/version-16)
 
 ## Next.js: redirects and not-found
 
