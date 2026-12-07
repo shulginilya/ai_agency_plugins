@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -31,6 +32,17 @@ from typing import Any, Dict, List, Optional, Tuple
 MEMBERS = Path(__file__).resolve().parent / "members.json"
 CONFIG = Path(".claude") / "crew.json"
 OFF = "off"
+PLUGIN_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+
+
+def shown(name: str) -> str:
+    """A plugin name from the repository's crew.json as it may be printed, or "a plugin".
+
+    The file is the checked-out repository's, so its text is never echoed unless it looks
+    like a plugin name: nothing in it may read as a hook line of its own, or fail on a
+    console that is not UTF-8.
+    """
+    return name if PLUGIN_NAME.match(name) else "a plugin"
 
 
 def load_members(path: Path = MEMBERS) -> Dict[str, Any]:
@@ -97,16 +109,17 @@ def roster_line(root: Path, members: Optional[Dict[str, Any]] = None) -> Optiona
     """The session-start line naming every role that is off or replaced, or None for the default crew."""
     config, error = read_config(root)
     if error:
-        return ("crew roster: %s, so the default crew applies. Tell the Captain; /crew:roster shows it."
-                % error)
+        line = "crew roster: %s, so the default crew applies. Tell the Captain; /crew:roster shows it." % error
+        return " ".join(line.encode("ascii", "replace").decode("ascii").split())
     members = members or load_members()
     parts: List[str] = []
+    unknown = 0
     for role, chosen in config.items():
         if role not in members["roles"]:
-            parts.append("%s is no crew role and is ignored" % role)
+            unknown += 1
         elif not _valid(members, role, chosen):
             parts.append("%s names %s, which can't fill it, so its default %s applies"
-                         % (role, chosen, members["roles"][role]["default"]))
+                         % (role, shown(chosen), members["roles"][role]["default"]))
         elif chosen == OFF:
             parts.append("%s is off" % role)
         elif chosen != members["roles"][role]["default"]:
@@ -114,10 +127,14 @@ def roster_line(root: Path, members: Optional[Dict[str, Any]] = None) -> Optiona
             steps = ", ".join("%s: %s" % (s, c) for s, c in info["steps"].items())
             parts.append("%s is %s (%s; %s)" % (role, chosen, steps,
                                                 "moves its cards" if info["moves_cards"] else "moves no cards"))
+    if unknown:
+        parts.append("%d %s no crew role and %s ignored" % (unknown, "entry names" if unknown == 1 else "entries name",
+                                                          "is" if unknown == 1 else "are"))
     if not parts:
         return None
-    return ("crew roster (.claude/crew.json): %s. Follow the crew-workflow skill's Roster section for these roles."
+    line = ("crew roster (.claude/crew.json): %s. Follow the crew-workflow skill's Roster section for these roles."
             % "; ".join(parts))
+    return line.encode("ascii", "replace").decode("ascii")
 
 
 def write_config(root: Path, config: Dict[str, str], members: Dict[str, Any]) -> None:

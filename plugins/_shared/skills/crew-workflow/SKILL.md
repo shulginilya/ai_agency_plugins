@@ -187,7 +187,11 @@ applies, as above. `/crew:roster` shows the whole crew.
   it **moves no cards**, make the default role's moves yourself on its verdict,
   with the `ticket-management` skill, one column at a time: approve to In
   approval (QA when the ticket is labelled `skip_approval`), request changes to
-  In progress, and the fix loop as in step 8.
+  In progress, and the fix loop as in step 8. Such a replacement keeps no round
+  count, so count the rounds yourself: its reviews on the PR since the last
+  approve. When its fourth review still has findings, stop as step 8 does: move the card to Ready,
+  @mention the Captain on the PR with a summary of the rounds and what is still
+  open, and stop.
 - **A role that is off:** skip its steps, and make its moves as below. Never
   improvise the role's work in its place.
 
