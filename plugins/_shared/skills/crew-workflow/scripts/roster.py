@@ -42,7 +42,7 @@ def shown(name: str) -> str:
     like a plugin name: nothing in it may read as a hook line of its own, or fail on a
     console that is not UTF-8.
     """
-    return name if PLUGIN_NAME.match(name) else "a plugin"
+    return name if PLUGIN_NAME.fullmatch(name) else "a plugin"
 
 
 def load_members(path: Path = MEMBERS) -> Dict[str, Any]:
