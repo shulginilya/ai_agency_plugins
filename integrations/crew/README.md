@@ -25,6 +25,34 @@ routed for, and the rules every session keeps, come from the `## Routing` and
 under `crew` in `team.json` and give it a routing line in that skill;
 `tests/test_team_diagram.py` fails until both are there.
 
+## Crew members
+
+A plugin that can take a crew role declares it in its `plugin.json`:
+
+```json
+"crew": {"role": "qa"}
+```
+
+for the role's default member (every key of `crew` in `team.json` but `crew`
+itself), or, for a plugin that can replace a role in a repository:
+
+```json
+"crew": {"role": "code-reviewer",
+         "steps": {"review": "/typescript-code-reviewer:review <PR> --post"},
+         "moves_cards": false}
+```
+
+A default member's steps are its own commands. A replacement maps some of them
+to its own commands (a step it doesn't map is skipped where it is on the crew)
+and says whether it moves the board cards the default would; when it doesn't,
+the session makes those moves on its verdict. Then run
+`python integrations/crew/members.py`, which compiles every declaration into
+`plugins/_shared/skills/crew-workflow/scripts/members.json`, the catalogue the
+crew plugin's `/crew:add-member` reads. `tests/test_crew_members.py` fails when
+that file is stale, a declaration names an unknown role, step or command, or
+`team.json`'s crew and the default members differ. A repository picks its crew
+with `/crew:add-member` and `/crew:remove-member` (see `plugins/crew/README.md`).
+
 When the ticket lifecycle changes (a column in board-setup's `DEFAULT_COLUMNS`, or a
 plugin command that moves cards with `board.py move` or `tickets.py ... --status`),
 update `lifecycle.json` in the same PR. `tests/test_lifecycle_diagram.py` runs the

@@ -8,6 +8,7 @@
     "email": "ishulgin8@gmail.com"
   },
   "license": "MIT",
+  "crew": {"role": "designer"},
   "repository": "https://github.com/shulginilya/ai_agency_plugins",
   "keywords": ["design", "ux", "ui", "accessibility", "wcag", "design-system"],
   "targets": {

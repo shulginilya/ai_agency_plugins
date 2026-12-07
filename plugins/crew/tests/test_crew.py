@@ -87,6 +87,8 @@ class CrewContextHookTest(unittest.TestCase):
         self.calls = []
         self.now = 1_000_000.0
         self.env = {}
+        self.workdir = self.data / "work"  # the repository's root: .claude/crew.json is read from here
+        self.workdir.mkdir()
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -129,6 +131,7 @@ class CrewContextHookTest(unittest.TestCase):
         out = io.StringIO()
         env = dict({k: "" for k in crew_context.UNATTENDED_VARS}, **self.env)  # attended unless a test says not
         with mock.patch.object(crew_context, "_run", self._run), \
+                mock.patch.object(crew_context, "repo_root", lambda: self.workdir, create=True), \
                 mock.patch.dict(os.environ, env), \
                 mock.patch.object(crew_context.time, "time", return_value=self.now), \
                 mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_DATA": str(self.data)}), \
@@ -408,6 +411,49 @@ class CrewContextHookTest(unittest.TestCase):
         self.assertIn("moved #12 to QA", out)
         self.assertNotIn("#7", out)
         self.assertEqual(self._prompt(), "")  # still there, not moved again: not reported again
+
+    def _crew_json(self, roles=None, raw=None):
+        (self.workdir / ".claude").mkdir(exist_ok=True)
+        (self.workdir / ".claude" / "crew.json").write_text(
+            raw if raw is not None else json.dumps({"roles": roles}), encoding="utf-8")
+
+    def test_with_no_roster_the_session_start_output_is_unchanged(self):
+        self._crew_board()
+        self.qa_reply = self._qa()
+        lines = self._session_start().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertNotIn("roster", lines[0])
+
+    def test_session_start_names_the_roles_off_or_replaced(self):
+        self._crew_board()
+        self.qa_reply = self._qa()
+        self._crew_json({"designer": "off", "code-reviewer": "typescript-code-reviewer"})
+        lines = self._session_start().splitlines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("crew roster", lines[1])
+        self.assertIn("designer is off", lines[1])
+        self.assertIn("/typescript-code-reviewer:review <PR> --post", lines[1])
+        self.assertIn("Roster section", lines[1])
+        self.assertNotIn("roster", self._prompt())  # a prompt does not repeat it
+
+    def test_a_malformed_roster_is_reported_and_the_board_line_still_printed(self):
+        self._crew_board()
+        self.qa_reply = self._qa()
+        self._crew_json(raw="{oops")
+        out = self._session_start()
+        self.assertIn('crew board "Shop board"', out)
+        self.assertIn("could not be read", out)
+        self.assertIn("default crew applies", out)
+
+    def test_with_qa_off_a_card_moved_to_qa_starts_no_verify(self):
+        self._crew_board()
+        self._crew_json({"qa": "off"})
+        self.qa_reply = self._qa((7, "t1"))
+        out = self._session_start()
+        self.assertNotIn("moved #7", out)
+        self.assertIn("qa is off", out)
+        self.assertEqual(self._qa_calls(), [])
+        self.assertNotIn("#7", self._prompt())
 
     def test_a_card_moved_out_and_back_between_checks_is_reported_again(self):
         # The whole reject, fix, review and approval loop can run inside one turn,
@@ -1020,6 +1066,8 @@ class WorkflowOwnedByNoRoleTest(unittest.TestCase):
         imports = set(re.findall(r"^(?:from|import) (\w+)", source, re.M))
         self.assertLessEqual(imports, {"__future__", "json", "os", "re", "subprocess", "sys", "time",
                                        "pathlib", "typing"}, imports)
+        # the roster comes from the crew-workflow skill this plugin ships, loaded by path
+        self.assertIn('"crew-workflow"', source)
 
     def test_the_crew_roster_is_the_workflow_and_the_roles(self):
         team = json.loads((REPO / "integrations" / "crew" / "team.json").read_text(encoding="utf-8"))

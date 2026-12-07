@@ -4,7 +4,7 @@ description: Runs ticket work through the crew where the GitHub Projects board h
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.6.0"
+  version: "0.7.0"
 ---
 
 # Crew workflow
@@ -170,6 +170,38 @@ asking:
 - Sprint planning: `/scrum-master:plan-sprint`.
 - New project board: `/crew:create-board`, only when the Captain asks
   for one.
+- This repository's crew: `/crew:roster` shows it, `/crew:add-member` and
+  `/crew:remove-member` change it, only when the Captain asks (see Roster).
+
+## Roster
+
+Each repository can take a crew role off, or give it to another plugin, in its
+checked-in `.claude/crew.json`. The session-start line `crew roster ...` names
+every role that is off or replaced; without that line the full default crew
+applies, as above. `/crew:roster` shows the whole crew.
+
+- **A replaced role:** run the replacement's command that the line names for
+  that step instead of the default's (`review: /typescript-code-reviewer:review
+  <PR> --post` replaces `/code-reviewer:review <PR>`). A step the replacement
+  names no command for is skipped, as if the role were off. When the line says
+  it **moves no cards**, make the default role's moves yourself on its verdict,
+  with the `ticket-management` skill, one column at a time: approve to In
+  approval (QA when the ticket is labelled `skip_approval`), request changes to
+  In progress, and the fix loop as in step 8.
+- **A role that is off:** skip its steps, and make its moves as below. Never
+  improvise the role's work in its place.
+
+| Off | What happens instead |
+| --- | --- |
+| scrum-master | No refine: check the ticket has testable acceptance criteria yourself, ask the Captain when it has none, and move it In Definition → Backlog → Ready → In progress |
+| designer | No spec and no UI review; UI work is built from the ticket alone |
+| qa | No test plan and no `/qa:verify`: the hook starts no QA. The Captain moves the card from In approval on; stop at In approval as always |
+| developer | Nothing is built or shipped by the crew: once the ticket is In progress, stop and hand it to the Captain. When the Captain's PR exists and its card is In review, carry on from step 8 |
+| code-reviewer | No code review: move the card In review → In approval after `/developer:verify` passes on the PR's head, and say no review ran |
+| devops | No `/devops:ci` or `/devops:triage`: report a red CI run to the Captain |
+
+The rules above still hold: never skip a column, stop at In approval, never
+merge.
 
 ## Who moves which card
 

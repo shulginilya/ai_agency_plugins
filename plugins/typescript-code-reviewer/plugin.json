@@ -8,6 +8,7 @@
     "email": "ishulgin8@gmail.com"
   },
   "license": "MIT",
+  "crew": {"role": "code-reviewer", "steps": {"review": "/typescript-code-reviewer:review <PR> --post"}, "moves_cards": false},
   "homepage": "https://github.com/shulginilya/ai_agency_plugins",
   "repository": "https://github.com/shulginilya/ai_agency_plugins",
   "keywords": ["code-review", "typescript", "react", "nodejs", "pull-request", "type-safety"],
