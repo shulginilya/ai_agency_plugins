@@ -10,8 +10,7 @@ saved, it only checks that the login works and that the tables are there.
 AI_AGENCY_MEMORY_URI set, that database is used and nothing is asked or saved.
 
 Safe to run again. It never prints the connection string or its password, and
-it never deletes anything. A MongoDB config left from before 0.14.0 is kept in
-the config file under "mongo", unused.
+it never deletes anything.
 
 Exit status: 0 done, 1 stopped (the message says why).
 """
@@ -153,7 +152,6 @@ class Setup:
         config = self._config()
         changed = self._environment()
         memconfig.add_driver_path(self.env)
-        changed = self._clear_pause_mark() or changed
         if given:
             self.log("Using the database in %s." % memconfig.ENV_URI)
             changed = self._ready(_connection(given, self.env), "the database in %s" % memconfig.ENV_URI) or changed
@@ -162,12 +160,12 @@ class Setup:
             if saved and urlsplit(saved).scheme in memconfig.SCHEMES and not connect:
                 changed = self._ready(_connection(saved, self.env), "the saved database", saved=True) or changed
             else:
-                changed = self._connect(ask(), config) or changed
+                changed = self._connect(ask()) or changed
         self.log("Memory is ready. Restart the session so the memory tools load it." if changed
                  else "Nothing changed. Memory is ready.")
         return changed
 
-    def _connect(self, typed: str, config: dict) -> bool:
+    def _connect(self, typed: str) -> bool:
         """Test a new string, make the tables, save it. Nothing is saved on a failure."""
         typed = typed.strip()
         uri = _connection(typed, self.env)
@@ -176,12 +174,7 @@ class Setup:
             raise SetupError("that string has no host, user and password: copy the whole connection string from "
                              "the Neon console (%s)" % EXAMPLE)
         self._ready(uri, "that database")
-        saved = {"uri": uri}
-        old = config.get("mongo") or (config if urlsplit(config.get("uri") or "").scheme in memconfig.MONGO_SCHEMES
-                                      else None)
-        if old:
-            saved["mongo"] = old  # the MongoDB memory used before, kept for moving its memories
-        memconfig.save(saved, self.env)
+        memconfig.save({"uri": uri}, self.env)
         self.log("Saved the connection string in %s, readable by you only." % memconfig.config_path(self.env))
         return True
 
@@ -200,17 +193,6 @@ class Setup:
         if created:
             self.log("Created the tables.")
         return created
-
-    def _clear_pause_mark(self) -> bool:
-        """A pause of the MongoDB container (before 0.14.0) means nothing now."""
-        mark = memconfig.config_path(self.env).with_name("memory.paused")
-        try:
-            mark.unlink()
-        except FileNotFoundError:
-            return False
-        except OSError as exc:
-            raise SetupError("could not remove %s: %s" % (mark, exc.strerror))
-        return True
 
     def _config(self) -> dict:
         try:

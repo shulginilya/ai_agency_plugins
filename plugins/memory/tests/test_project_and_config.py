@@ -113,8 +113,6 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(memconfig.load(self.env), {})
         self.assertIsNone(memconfig.uri(self.env))
         memconfig.save({"uri": self.URI}, self.env)
-        memconfig.save({"uri": self.URI, "mongo": {"uri": "mongodb://u:p@127.0.0.1:27027/x", "port": 27027}}, self.env)
-        self.assertEqual(memconfig.load(self.env)["mongo"]["port"], 27027)
         self.assertEqual(memconfig.uri(self.env), self.URI)
         if os.name == "posix":
             self.assertEqual(stat.S_IMODE(memconfig.config_path(self.env).stat().st_mode), 0o600)
@@ -144,8 +142,7 @@ class ConfigTests(unittest.TestCase):
     def test_a_corrupt_file_is_an_error_that_does_not_quote_it(self):
         path = memconfig.config_path(self.env)
         path.parent.mkdir(parents=True)
-        for text in ('{"uri": "' + self.URI, '["' + self.URI + '"]', json.dumps({"uri": 5}),
-                     json.dumps({"uri": self.URI, "mongo": "x"})):
+        for text in ('{"uri": "' + self.URI, '["' + self.URI + '"]', json.dumps({"uri": 5})):
             with self.subTest(text=text[:20]):
                 path.write_text(text, encoding="utf-8")
                 with self.assertRaises(memconfig.ConfigError) as caught:
@@ -235,16 +232,8 @@ class ConnectionTests(unittest.TestCase):
             with self.subTest(given=given):
                 self.assertEqual(memconfig.connection(given, {}), given)
 
-    def test_a_mongodb_string_says_memory_moved_to_postgres_and_does_not_quote_it(self):
-        for given in ("mongodb://u:pw-123456@127.0.0.1:27027/x", "mongodb+srv://u:pw-123456@c.mongodb.net/"):
-            with self.subTest(given=given), self.assertRaises(memconfig.ConfigError) as caught:
-                memconfig.connection(given)
-            self.assertIn("/memory:setup", str(caught.exception))
-            self.assertIn("Postgres", str(caught.exception))
-            self.assertNotIn("pw-123456", str(caught.exception))
-
     def test_any_other_string_is_refused_without_quoting_it(self):
-        for given in ("http://u:pw-123456@x/", "pw-123456", ""):
+        for given in ("http://u:pw-123456@x/", "mysql://u:pw-123456@x/db", "pw-123456", ""):
             with self.subTest(given=given), self.assertRaises(memconfig.ConfigError) as caught:
                 memconfig.connection(given)
             self.assertNotIn("pw-123456", str(caught.exception))

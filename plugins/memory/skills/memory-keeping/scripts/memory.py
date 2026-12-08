@@ -442,7 +442,7 @@ def open_memory(directory: Path, env: Mapping[str, str] = os.environ) -> Memory:
         if uri:
             uri = memconfig.connection(uri, env)
     except memconfig.ConfigError as exc:
-        raise store_module.Unavailable(str(exc))
+        raise store_module.Unavailable("%s: run /memory:setup" % str(exc).rstrip("."))
     if not uri:
         raise store_module.Unavailable("setup has not run: run /memory:setup")
     memconfig.add_driver_path(env)

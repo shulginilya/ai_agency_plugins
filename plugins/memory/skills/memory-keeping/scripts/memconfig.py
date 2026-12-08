@@ -19,7 +19,6 @@ from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
 ENV_URI = "AI_AGENCY_MEMORY_URI"
 SCHEMES = ("postgresql", "postgres")
-MONGO_SCHEMES = ("mongodb", "mongodb+srv")  # what memory used before 0.14.0; setup keeps such a string as "mongo"
 SERVICE = "a service"  # stands for the host a pg_service.conf entry names, which may be anywhere
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")  # a database on this machine is not sent TLS it may not speak
 
@@ -71,8 +70,7 @@ def load(env: Mapping[str, str] = os.environ) -> Dict[str, Any]:
         data = json.loads(text)
     except ValueError:
         raise ConfigError("the config file %s is not valid JSON" % path)
-    if (not isinstance(data, dict) or not isinstance(data.get("uri", ""), str)
-            or not isinstance(data.get("mongo", {}), dict)):
+    if not isinstance(data, dict) or not isinstance(data.get("uri", ""), str):
         raise ConfigError("the config file %s does not have the expected shape" % path)
     return data
 
@@ -131,9 +129,6 @@ def connection(uri: str, env: Mapping[str, str] = os.environ) -> str:
         scheme = parts.scheme
     except ValueError:
         raise ConfigError("the connection string cannot be read")
-    if scheme in MONGO_SCHEMES:
-        raise ConfigError("memory now keeps its memories in Postgres (Neon), not MongoDB: run /memory:setup and "
-                          "give it your Neon connection string")
     if scheme not in SCHEMES:
         raise ConfigError("that is not a Postgres connection string (postgresql://user:password@host/database)")
     if parts.fragment or "@" in parts.query or "#" in uri:

@@ -27,7 +27,7 @@ SECRETS = {
     "slack": "xoxb-" + "123456789012-abcdefGHIJ",
     "openai": "sk-" + "proj-" + "a1B2c3D4" * 5,
     "anthropic": "sk-" + "ant-api03-" + "a1B2c3D4" * 5,
-    "connection string": "mongodb://admin:" + "hunter2pass@127.0.0.1:27017/db",
+    "connection string": "postgresql://admin:" + "hunter2pass@db.example.com:5432/db",
     "password without user": "redis://:" + "hunter2pass@cache:6379",
     "password=": "password=" + "hunter2pass",
     "env password": "DB_PASSWORD=" + "'hunter2pass'",

@@ -125,14 +125,10 @@ class SkillTests(unittest.TestCase):
         self.assertIn("Only after a yes, run the same command with `--approved <code>`", command)
         self.assertIn("The files are only read, never changed", command)
 
-    def test_memory_lives_in_postgres_with_no_pause_or_docker(self):
-        text = flat(SKILL)
-        self.assertIn("Neon", text)
-        for gone in ("MongoDB", "Docker", "/memory:pause", "/memory:resume"):
-            with self.subTest(gone=gone):
-                self.assertNotIn(gone, text)
-        for name in ("pause", "resume"):
-            self.assertFalse((PLUGIN / "commands" / (name + ".md")).exists())
+    def test_memory_lives_in_neon(self):
+        self.assertIn("Neon", flat(SKILL))
+        self.assertEqual(sorted(p.stem for p in (PLUGIN / "commands").glob("*.md")),
+                         ["clean", "export", "import", "import-notes", "list", "setup", "status"])
 
     def test_the_role_is_passed_when_there_is_one(self):
         self.assertIn("When you have a role, pass it as `agent` on every call", flat(SKILL))
@@ -190,8 +186,6 @@ class CiTests(unittest.TestCase):
                        "AI_AGENCY_MEMORY_TEST_REQUIRED", "plugins/memory/tests/test_postgres.py"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, job)
-        for gone in ("mongo", "docker", "DOCKER"):
-            self.assertNotIn(gone, job)
 
     @unittest.skipUnless(WORKFLOW.is_file(), "not inside the plugins repository")
     def test_the_job_cannot_pass_by_testing_nothing(self):

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Setup (#231): the driver in its own environment, the Neon string asked for at a hidden prompt, tested, saved
-and kept out of every output; a string saved before is only checked; no Docker anywhere."""
+and kept out of every output; a string saved before is only checked."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ PASSWORD = "Hq4" + "-made-up-" + "9zT"  # put together so no file holds a whole 
 NEON = "postgresql://captain:%s@ep-calm-sea-123-pooler.eu-central-1.aws.neon.tech/neondb" % PASSWORD
 SAVED = NEON + "?sslmode=require&channel_binding=require"
 REAL = setup_db.Setup  # PromptTests patch the module's name; the tool is always the real class
-OLD_LOCAL = {"uri": "mongodb://agent_memory:old-pw-1@127.0.0.1:27027/agent_memory?authSource=admin", "port": 27027}
+OTHER = {"uri": "mysql://someone:old-pw-1@127.0.0.1:3306/db", "port": 3306}  # a config holding no Postgres string
 
 
 class Machine:
@@ -143,52 +143,21 @@ class FreshTests(SetupCase):
         self.assertTrue(self.setup(typed=other, connect=True))
         self.assertEqual(memconfig.load(self.env)["uri"], other + "?sslmode=require&channel_binding=require")
 
-    def test_a_leftover_pause_mark_is_removed(self):
-        mark = memconfig.config_path(self.env).with_name("memory.paused")
-        mark.parent.mkdir(parents=True)
-        mark.write_text("paused\n", encoding="utf-8")
-        self.setup()
-        self.assertFalse(mark.exists())
-
-    def test_no_docker_command_is_ever_run(self):
-        memconfig.save(OLD_LOCAL, self.env)
-        self.setup()
-        self.assertFalse([c for c in self.machine.commands if c[0] == "docker"])
 
 
-class OldMongoTests(SetupCase):
-    def test_a_local_mongodb_config_is_kept_aside_and_never_used(self):
-        memconfig.save(OLD_LOCAL, self.env)
+class OtherConfigTests(SetupCase):
+    def test_a_saved_string_that_is_not_a_postgres_one_is_replaced_whole(self):
+        memconfig.save(OTHER, self.env)
         self.assertTrue(self.setup())
         self.assertEqual(self.asked, [True])
-        saved = memconfig.load(self.env)
-        self.assertEqual(saved, {"uri": SAVED, "mongo": OLD_LOCAL})
-
-    def test_a_hosted_mongodb_config_is_kept_aside_whole(self):
-        hosted = {"uri": "mongodb+srv://c:old-pw-2@cluster0.example.mongodb.net/", "hosted": True,
-                  "local": OLD_LOCAL}
-        memconfig.save(hosted, self.env)
-        self.setup()
-        self.assertEqual(memconfig.load(self.env)["mongo"], hosted)
-
-    def test_the_old_config_survives_a_later_connect(self):
-        memconfig.save(OLD_LOCAL, self.env)
-        self.setup()
-        self.setup(typed=NEON.replace("calm-sea", "dry-lake"), connect=True)
-        self.assertEqual(memconfig.load(self.env)["mongo"], OLD_LOCAL)
-
-    def test_the_old_password_is_in_no_output(self):
-        memconfig.save(OLD_LOCAL, self.env)
-        self.setup()
+        self.assertEqual(memconfig.load(self.env), {"uri": SAVED})
         self.assertNotIn("old-pw-1", self.output())
 
 
 class RefusalTests(SetupCase):
-    def test_a_mongodb_string(self):
-        self.fails("Postgres", typed="mongodb+srv://captain:%s@cluster0.example.mongodb.net/" % PASSWORD)
-
     def test_a_string_that_is_not_a_connection_string(self):
-        for typed in ("https://captain:%s@example.com/" % PASSWORD, PASSWORD, ""):
+        for typed in ("https://captain:%s@example.com/" % PASSWORD, "mysql://captain:%s@db/x" % PASSWORD,
+                      PASSWORD, ""):
             with self.subTest(typed=typed[:8]):
                 self.fails("Postgres", typed=typed)
 
@@ -206,10 +175,10 @@ class RefusalTests(SetupCase):
         self.fails("does not answer")
 
     def test_a_failure_keeps_the_previous_config(self):
-        memconfig.save(OLD_LOCAL, self.env)
+        memconfig.save(OTHER, self.env)
         self.machine.state[SAVED] = "auth"
         self.fails("refused")
-        self.assertEqual(memconfig.load(self.env), OLD_LOCAL)
+        self.assertEqual(memconfig.load(self.env), OTHER)
 
     def test_a_saved_string_whose_login_is_now_refused(self):
         self.setup()
@@ -260,8 +229,8 @@ class EnvironmentVariableTests(SetupCase):
         self.assertEqual(memconfig.load(self.env), {})
         self.assertEqual(self.machine.tables, {"postgresql://ci:x@127.0.0.1:5432/postgres"})
 
-    def test_a_mongodb_string_in_the_variable_is_refused(self):
-        env = dict(self.env, AI_AGENCY_MEMORY_URI="mongodb://u:p@127.0.0.1:27027/x")
+    def test_a_string_in_the_variable_that_is_not_a_postgres_one_is_refused(self):
+        env = dict(self.env, AI_AGENCY_MEMORY_URI="mysql://u:p@127.0.0.1:3306/x")
         with self.assertRaises(setup_db.SetupError) as caught:
             self.setup(env=env)
         self.assertIn("Postgres", str(caught.exception))
@@ -359,14 +328,6 @@ class PinTests(unittest.TestCase):
         lines = [line for line in setup_db.REQUIREMENTS.read_text(encoding="utf-8").splitlines()
                  if line.strip() and not line.startswith("#")]
         self.assertEqual(lines, ["psycopg[binary]==" + setup_db.pinned_driver()])
-
-    def test_no_docker_or_mongodb_is_left_in_the_plugin_code(self):
-        for path in list((PLUGIN / "skills").rglob("*.py")) + list((PLUGIN / "mcp").rglob("*.py")) \
-                + list((PLUGIN / "scripts").rglob("*.py")):
-            text = path.read_text(encoding="utf-8")
-            with self.subTest(path=path.name):
-                self.assertNotIn("docker", text.lower())
-                self.assertNotIn("pymongo", text)
 
 
 if __name__ == "__main__":

@@ -63,12 +63,11 @@ class HookProcessTests(unittest.TestCase):
         self.assert_unavailable(done)
         self.assertNotIn("pw-987654", done.stdout + done.stderr)
 
-    def test_a_mongodb_string_left_from_before_asks_for_setup(self):
-        memconfig.save({"uri": "mongodb://u:" + "pw-987654@127.0.0.1:27027/db"}, self.env)
+    def test_a_saved_string_that_is_not_a_postgres_one_asks_for_setup(self):
+        memconfig.save({"uri": "mysql://u:" + "pw-987654@127.0.0.1:3306/db"}, self.env)
         done = self.run_hook("{}")
         self.assert_unavailable(done)
         self.assertIn("run /memory:setup", done.stdout)
-        self.assertIn("Neon", done.stdout)
         self.assertNotIn("pw-987654", done.stdout + done.stderr)
 
 

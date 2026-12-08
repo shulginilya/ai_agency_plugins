@@ -11,7 +11,7 @@ Phase 2 of persistent memory: one machine, one user, saves you ask for or confir
 
 Needs a [Neon](https://neon.tech) project (any plan, the free tier included;
 creating the account and project is yours), git, and a Python that can create
-environments (on Debian or Ubuntu: `sudo apt install python3-venv`). No Docker.
+environments (on Debian or Ubuntu: `sudo apt install python3-venv`).
 
 ```
 /memory:setup              # --connect to give it a new connection string
@@ -45,16 +45,6 @@ file, and nothing is asked or saved.
 
 To use a second machine, install the plugin there and give setup the same
 string.
-
-## Coming from MongoDB (before 0.14.0)
-
-Memory no longer uses MongoDB or Docker, and `/memory:pause` and
-`/memory:resume` are gone. Until setup has run, sessions say memory is
-unavailable and to run `/memory:setup`. Setup keeps your old MongoDB settings
-in the config file under `mongo`, unused, and never touches the container or
-its volume. To bring the old memories over, before updating run
-`/memory:export <new-file>` in each project (and with `--agent <role>` for a
-role's private memories), then after setup run `/memory:import <file>` in each.
 
 ## Starting over
 
