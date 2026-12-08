@@ -14,7 +14,7 @@ import re
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 ENV_URI = "AI_AGENCY_MEMORY_URI"
@@ -95,13 +95,33 @@ def uri(env: Mapping[str, str] = os.environ) -> Optional[str]:
     return env.get(ENV_URI) or load(env).get("uri") or None
 
 
+def _hosts(parts: Any, query: List[Tuple[str, str]]) -> List[str]:
+    """Every host libpq may connect to: each of the netloc's comma-separated hosts, and host/hostaddr settings,
+    which win over the netloc. An empty list means the default, a local socket."""
+    hosts = []
+    for entry in parts.netloc.rsplit("@", 1)[-1].split(","):
+        entry = entry.strip()
+        if entry.startswith("["):
+            hosts.append(entry[1:].split("]", 1)[0])
+        elif entry:
+            hosts.append(entry.split(":", 1)[0])
+    given = [host for key, value in query if key in ("host", "hostaddr") for host in value.split(",") if host]
+    return [unquote(host) for host in (given or hosts)]
+
+
+def _local(host: str) -> bool:
+    return host in LOCAL_HOSTS or host.startswith("/")  # a Unix socket directory
+
+
 def connection(uri: str) -> str:
-    """The Postgres string to connect with: a hosted one without an sslmode gets sslmode=require.
+    """The Postgres string to connect with: one that reaches any host off this machine, and names no TLS
+    settings of its own, gets sslmode=require and channel_binding=require (which ties the login to the server's
+    certificate, so a server in the middle cannot take the password). A string that names its sslmode is kept.
 
     The message of a refusal never quotes the string, which holds the password."""
     try:
         parts = urlsplit(uri)
-        scheme, host = parts.scheme, parts.hostname
+        scheme = parts.scheme
     except ValueError:
         raise ConfigError("the connection string cannot be read")
     if scheme in MONGO_SCHEMES:
@@ -110,19 +130,27 @@ def connection(uri: str) -> str:
     if scheme not in SCHEMES:
         raise ConfigError("that is not a Postgres connection string (postgresql://user:password@host/database)")
     query = parse_qsl(parts.query, keep_blank_values=True)
-    if host in LOCAL_HOSTS or not host or any(key == "sslmode" for key, _ in query):
+    hosts = _hosts(parts, query)
+    if not hosts or all(_local(host) for host in hosts):
         return uri
-    return urlunsplit(parts._replace(query=urlencode(query + [("sslmode", "require")])))
+    named = {key for key, value in query if value}
+    if "sslmode" in named:  # the user chose their TLS settings: they are kept whole
+        return uri
+    added = [(key, "require") for key in ("sslmode", "channel_binding") if key not in named]
+    kept = [(key, value) for key, value in query if value or key not in dict(added)]
+    return urlunsplit(parts._replace(query=urlencode(kept + added)))
 
 
 def redact(text: str, connection: Optional[str] = None) -> str:
     """The text with connection-string passwords removed."""
     if connection:
         try:
-            password = urlsplit(connection).password
+            parts = urlsplit(connection)
+            # the user:password@ form, and a password= setting both as written and decoded
+            passwords = [parts.password] + re.findall(r"(?:^|&)password=([^&]*)", parts.query)
         except ValueError:
-            password = None
-        if password:
-            for form in (password, unquote(password)):
+            passwords = []
+        for password in filter(None, passwords):
+            for form in sorted({password, unquote(password)}, key=len, reverse=True):
                 text = text.replace(form, "***")
     return re.sub(r"(://[^\s/:@]*:)[^\s/]*@", r"\1***@", text)

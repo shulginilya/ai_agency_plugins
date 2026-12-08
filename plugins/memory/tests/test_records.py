@@ -306,6 +306,16 @@ class SchemaTests(unittest.TestCase):
                 with self.assertRaises(records.RecordError):
                     make(**changes)
 
+    def test_a_body_with_a_nul_character_is_refused_where_it_is_given(self):
+        # Postgres text cannot hold NUL: refused as bad input, never reported as the database failing
+        for changes in ({"body": "a\x00b"},):
+            with self.subTest(changes=changes), self.assertRaises(records.RecordError) as caught:
+                make(**changes)
+            self.assertIn("NUL", str(caught.exception))
+        with self.assertRaises(records.RecordError):
+            records.changes(body="a\x00b")
+        self.assertEqual(make(title="a\x00b")["title"], "a b")  # one-line fields already turn it into a space
+
     def test_the_limits_themselves_are_accepted(self):
         make(title="x" * 200, body="y" * 20000, tags=["t" * 50] * 10)
 

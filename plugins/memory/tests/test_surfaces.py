@@ -151,7 +151,7 @@ class ToolTests(Base):
             opened = []
             with mock.patch.object(store_module, "PostgresStore", lambda uri: opened.append(uri) or self.store):
                 service = REAL_OPEN(Path(project), env)
-            self.assertEqual(opened, ["postgresql://u:p@db.example.com/x?sslmode=require"])
+            self.assertEqual(opened, ["postgresql://u:p@db.example.com/x?sslmode=require&channel_binding=require"])
             self.assertEqual(service.root, Path(project))
             memory_id = service.remember(title="Where", body="It is in `src/gone.py`.")["_id"]
             self.assertEqual(service.get(memory_id)["missingFile"], "src/gone.py")

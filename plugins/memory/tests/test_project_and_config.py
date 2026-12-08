@@ -152,6 +152,16 @@ class ConfigTests(unittest.TestCase):
                     memconfig.uri(self.env)
                 self.assertNotIn("pw-123456", str(caught.exception))
 
+    def test_redaction_removes_a_password_given_as_a_setting(self):
+        for uri in ("postgresql://ci@127.0.0.1/postgres?password=hun%zzter",
+                    "postgresql://ci@127.0.0.1/postgres?sslmode=require&password=p%40ss-123456"):
+            with self.subTest(uri=uri):
+                password = uri.split("password=", 1)[1]
+                message = 'invalid token: "%s" or "%s"' % (password, password.replace("%40", "@"))
+                clean = memconfig.redact(message, uri)
+                self.assertNotIn(password, clean)
+                self.assertNotIn("p@ss-123456", clean)
+
     def test_redaction_removes_the_password_from_any_message(self):
         message = "cannot reach %s (password pw-123456)" % self.URI
         clean = memconfig.redact(message, self.URI)
@@ -162,12 +172,26 @@ class ConfigTests(unittest.TestCase):
 class ConnectionTests(unittest.TestCase):
     NEON = "postgresql://captain:" + "pw-123456@ep-calm-sea-123.eu-central-1.aws.neon.tech/neondb"
 
-    def test_a_hosted_string_without_sslmode_gets_sslmode_require(self):
-        for given in (self.NEON, self.NEON + "?channel_binding=require", "postgres://u:p@db.example.com:6543/x"):
+    def test_a_hosted_string_without_sslmode_gets_sslmode_and_channel_binding_require(self):
+        for given in (self.NEON, self.NEON + "?channel_binding=require", "postgres://u:p@db.example.com:6543/x",
+                      self.NEON + "?sslmode="):
+            with self.subTest(given=given):
+                query = parse_qs(urlsplit(memconfig.connection(given)).query, keep_blank_values=True)
+                self.assertEqual(query["sslmode"], ["require"])
+                self.assertEqual(query["channel_binding"], ["require"])
+
+    def test_a_string_that_names_its_channel_binding_keeps_it(self):
+        given = self.NEON + "?sslmode=require&channel_binding=prefer"
+        self.assertEqual(memconfig.connection(given), given)
+
+    def test_a_remote_host_hidden_behind_a_local_one_still_gets_tls(self):
+        for given in ("postgresql://u:p@localhost:5432,ep-x.neon.tech/db",
+                      "postgresql://u:p@/db?host=ep-x.neon.tech",
+                      "postgresql://u:p@localhost/db?host=ep-x.neon.tech",
+                      "postgresql://u:p@localhost/db?hostaddr=203.0.113.7"):
             with self.subTest(given=given):
                 query = parse_qs(urlsplit(memconfig.connection(given)).query)
                 self.assertEqual(query["sslmode"], ["require"])
-        self.assertIn("channel_binding=require", memconfig.connection(self.NEON + "?channel_binding=require"))
 
     def test_a_string_that_names_its_sslmode_keeps_it(self):
         for mode in ("verify-full", "disable"):
@@ -177,7 +201,8 @@ class ConnectionTests(unittest.TestCase):
 
     def test_a_local_database_is_left_as_given(self):
         for given in ("postgresql://ci:throwaway@127.0.0.1:5432/postgres", "postgresql://u@localhost/x",
-                      "postgresql://u@[::1]:5432/x", "postgresql:///x"):
+                      "postgresql://u@[::1]:5432/x", "postgresql:///x", "postgresql://u@localhost,127.0.0.1:5433/x",
+                      "postgresql://u@/x?host=/var/run/postgresql"):
             with self.subTest(given=given):
                 self.assertEqual(memconfig.connection(given), given)
 

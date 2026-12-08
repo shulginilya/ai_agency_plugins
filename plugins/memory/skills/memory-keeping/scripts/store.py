@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import contextlib
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+import datetime as dt
+import threading
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 import memconfig
 
@@ -28,8 +30,13 @@ OPTIONAL_EVENT_FIELDS = ("fromScope",)  # left out of an event that has none, as
 EVENT_ORDER = [("at", -1), ("version", -1), ("action", 1)]
 AUTH_STATES = ("28P01", "28000")  # invalid_password, invalid_authorization_specification
 AUTH_WORDS = ("password authentication failed", "authentication failed", "no pg_hba.conf entry")
-CONNECT_TIMEOUT = 5  # seconds: a Neon database that scaled to zero takes a moment to wake
-STATEMENT_TIMEOUT_MS = 5000
+CONNECT_TIMEOUT = 5  # seconds for one address: a Neon database that scaled to zero takes a moment to wake
+# Seconds for the whole connect, however many addresses the host has (a Neon host has six, each tried in turn):
+# well inside the session-start hook's 20 s, with room for its queries.
+CONNECT_BUDGET = 7
+NOT_FOUND_WORDS = ("does not exist",)  # the server's answer for a database or role it does not have
+# No startup "options": Neon's pooled address (PgBouncer) refuses settings it does not track, and they would
+# replace the options a string names. Times are turned to UTC here instead of by the session's TimeZone.
 WEIGHTS = "{0.1, 0.1, 0.5, 1.0}"  # D, C (body), B (tags), A (title): the 1:5:10 the text index had
 
 # Each is created when missing; the name in the second place is what says whether it is there.
@@ -112,10 +119,14 @@ def _where(visible: Clauses, columns: Dict[str, str]) -> Tuple[str, List[Any]]:
     return "(%s)" % (" OR ".join(parts) or "FALSE"), params
 
 
+def _utc(value: Any) -> Any:
+    return value.astimezone(dt.timezone.utc) if isinstance(value, dt.datetime) else value
+
+
 def _memory(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if row is None:
         return None
-    out = {field: row[column] for field, column in MEMORY_COLUMNS.items()}
+    out = {field: _utc(row[column]) for field, column in MEMORY_COLUMNS.items()}
     for field in OPTIONAL_MEMORY_FIELDS:
         if out[field] is None:
             del out[field]
@@ -123,7 +134,7 @@ def _memory(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
 
 
 def _event(row: Dict[str, Any]) -> Dict[str, Any]:
-    out = {field: row[column] for field, column in EVENT_COLUMNS.items()}
+    out = {field: _utc(row[column]) for field, column in EVENT_COLUMNS.items()}
     for field in OPTIONAL_EVENT_FIELDS:
         if out[field] is None:
             del out[field]
@@ -141,10 +152,38 @@ class PostgresStore:
         self._psycopg = psycopg
         self._jsonb = Jsonb
         self._uri = uri
+        self._connection = self._connect(lambda: psycopg.connect(
+            uri, autocommit=True, row_factory=dict_row, connect_timeout=CONNECT_TIMEOUT))
+
+    def _connect(self, opening: Callable[[], Any]) -> Any:
+        """Open the connection within CONNECT_BUDGET seconds in all. A connection that opens after that is closed
+        by the thread that opened it."""
+        outcome: Dict[str, Any] = {}
+        late = threading.Event()
+
+        def attempt() -> None:
+            try:
+                connection = opening()
+            except BaseException as exc:  # handed to the caller below
+                outcome["error"] = exc
+                return
+            if late.is_set():
+                connection.close()
+            else:
+                outcome["connection"] = connection
+
+        worker = threading.Thread(target=attempt, name="memory-connect", daemon=True)
+        worker.start()
+        worker.join(CONNECT_BUDGET)
+        if worker.is_alive():
+            late.set()
+            if "connection" in outcome:  # opened in the instant between the join and the flag
+                return outcome["connection"]
+            raise Unavailable("the database does not answer")
         with self._errors():
-            self._connection = psycopg.connect(
-                uri, autocommit=True, row_factory=dict_row, connect_timeout=CONNECT_TIMEOUT,
-                options="-c statement_timeout=%d -c TimeZone=UTC" % STATEMENT_TIMEOUT_MS)
+            if "error" in outcome:
+                raise outcome["error"]
+            return outcome["connection"]
 
     @contextlib.contextmanager
     def _errors(self) -> Iterator[None]:
@@ -156,6 +195,8 @@ class PostgresStore:
             text = str(exc).lower()
             if state in AUTH_STATES or any(words in text for words in AUTH_WORDS):
                 raise AuthFailed("the database refused the login")
+            if any(words in text for words in NOT_FOUND_WORDS):
+                raise Unavailable("the database or user named in the connection string does not exist")
             if state and not state.startswith("08"):
                 raise Unavailable("the database returned error %s" % state)
             raise Unavailable("the database does not answer")
@@ -252,7 +293,7 @@ class PostgresStore:
 
     def search(self, visible: Clauses, query: str, limit: int) -> List[Dict[str, Any]]:
         # plain words only, any of them: each becomes its own plain query, and the queries are OR-ed
-        words = [word.lstrip("-") for word in query.replace('"', " ").split()]
+        words = [word.lstrip("-") for word in query.replace('"', " ").replace("\x00", "").split()]
         words = [word for word in words if word]
         if not words:
             return []
@@ -310,6 +351,16 @@ class PostgresStore:
             return []
         sql = "SELECT * FROM (%s) AS found ORDER BY %s LIMIT %%s" % (" UNION ".join(branches), EVENT_SORT)
         return [_event(row) for row in self._rows(sql, params + [limit])]
+
+    def last_events(self, visible: Clauses, memory_ids: List[str], actions: Tuple[str, ...]) -> Dict[str, Any]:
+        """For each of these memories, the newest of its events with one of these actions, in one query."""
+        if not memory_ids:
+            return {}
+        where, params = _where(visible, EVENT_COLUMNS)
+        rows = self._rows("SELECT DISTINCT ON (memory) * FROM memory_events WHERE memory = ANY(%%s) "
+                          "AND action = ANY(%%s) AND %s ORDER BY memory, %s" % (where, EVENT_SORT),
+                          [list(memory_ids), list(actions)] + params)
+        return {row["memory"]: _event(row) for row in rows}
 
     def mark_used(self, visible: Clauses, memory_id: str, when: Any) -> None:
         where, params = _where(visible, MEMORY_COLUMNS)

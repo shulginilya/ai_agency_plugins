@@ -115,7 +115,7 @@ class Memory:
         """What a cleanup would delete, archive, merge or put up for review. Nothing is written."""
         role = records.role(agent)
         docs = self.store.everything(records.visible(self.project, role))
-        shelved = {doc["_id"]: self._shelved(role, doc) for doc in docs}
+        shelved = self._shelved(role, docs)
         missing = {doc["_id"]: gone for doc, gone in ((d, self._missing(d)) for d in docs
                                                       if d["status"] == records.ACTIVE) if gone}
         return records.candidates(docs, shelved, missing=missing)
@@ -159,13 +159,17 @@ class Memory:
                 doc["missingFile"] = gone
         return docs
 
-    def _shelved(self, role: Optional[str], doc: Dict[str, Any]) -> Optional[dt.datetime]:
-        """When an archived memory was archived, if that is the last the log says of its coming and going."""
-        if doc["status"] != records.ARCHIVED:
-            return None
-        events = self.store.events(records.visible_events(self.project, role), doc["_id"], RECALL_MAX)
-        last = next((event for event in events if event["action"] in COMINGS_AND_GOINGS), None)
-        return last["at"] if last and last["action"] == "shelve" else None
+    def _shelved(self, role: Optional[str], docs: List[Dict[str, Any]]) -> Dict[str, Optional[dt.datetime]]:
+        """When each archived memory was archived, if that is the last the log says of its coming and going.
+        One query for them all: the database may be a network round trip away."""
+        archived = [doc["_id"] for doc in docs if doc["status"] == records.ARCHIVED]
+        last = self.store.last_events(records.visible_events(self.project, role), archived,
+                                      COMINGS_AND_GOINGS) if archived else {}
+        out: Dict[str, Optional[dt.datetime]] = {doc["_id"]: None for doc in docs}
+        for memory_id, event in last.items():
+            if event["action"] == "shelve":
+                out[memory_id] = event["at"]
+        return out
 
     def purge(self, memory_id: Any, version: Any, agent: Any = None, approved: Any = False,
               session: Any = None) -> None:
@@ -178,7 +182,7 @@ class Memory:
             raise NotApproved("deleting")
         if doc["version"] != version:
             raise StaleVersion(doc["version"])
-        if not (records.secret_in(doc) or records.deletion_reason(doc, self._shelved(role, doc))):
+        if not (records.secret_in(doc) or records.deletion_reason(doc, self._shelved(role, [doc])[doc["_id"]])):
             raise records.RecordError("that memory is not due for deletion: a cleanup deletes only one archived for "
                                       "%d days or holding a likely secret; forget deletes any other"
                                       % records.PURGE_AFTER.days)

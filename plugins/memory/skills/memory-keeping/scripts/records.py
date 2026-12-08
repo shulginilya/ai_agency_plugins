@@ -124,6 +124,8 @@ def _given(title: Any, body: Any, type: Any, tags: Any) -> List:
 def _body(value: Any) -> str:
     if not isinstance(value, str) or not value.strip():
         raise RecordError("the body must be non-empty text")
+    if "\x00" in value:  # the database cannot store it
+        raise RecordError("the body holds a NUL character (\\x00), which cannot be stored: remove it")
     return value
 
 

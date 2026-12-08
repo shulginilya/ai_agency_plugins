@@ -9,6 +9,7 @@ import getpass
 import io
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,10 +20,11 @@ from unittest import mock
 from helpers import PLUGIN, isolated_env
 import memconfig
 import setup_db
+import store as store_module
 
 PASSWORD = "Hq4" + "-made-up-" + "9zT"  # put together so no file holds a whole password
 NEON = "postgresql://captain:%s@ep-calm-sea-123-pooler.eu-central-1.aws.neon.tech/neondb" % PASSWORD
-SAVED = NEON + "?sslmode=require"
+SAVED = NEON + "?sslmode=require&channel_binding=require"
 REAL = setup_db.Setup  # PromptTests patch the module's name; the tool is always the real class
 OLD_LOCAL = {"uri": "mongodb://agent_memory:old-pw-1@127.0.0.1:27027/agent_memory?authSource=admin", "port": 27027}
 
@@ -34,6 +36,7 @@ class Machine:
         self.driver = None
         self.can_venv = True
         self.state = {}  # uri -> "ok" | "auth" | a message; a uri not named here is "ok"
+        self.tables_error = None  # what making the tables raises, when it fails
         self.tables = set()
         self.commands = []
 
@@ -58,6 +61,8 @@ class Machine:
         return self.state.get(uri, "ok")
 
     def ensure_tables(self, uri):
+        if self.tables_error:
+            raise self.tables_error
         new = uri not in self.tables
         self.tables.add(uri)
         return new
@@ -136,7 +141,7 @@ class FreshTests(SetupCase):
         self.setup()
         other = NEON.replace("calm-sea", "dry-lake")
         self.assertTrue(self.setup(typed=other, connect=True))
-        self.assertEqual(memconfig.load(self.env)["uri"], other + "?sslmode=require")
+        self.assertEqual(memconfig.load(self.env)["uri"], other + "?sslmode=require&channel_binding=require")
 
     def test_a_leftover_pause_mark_is_removed(self):
         mark = memconfig.config_path(self.env).with_name("memory.paused")
@@ -210,6 +215,27 @@ class RefusalTests(SetupCase):
         self.setup()
         self.machine.state[SAVED] = "auth"
         self.fails("refused the login", "--connect")
+
+    def test_tables_that_cannot_be_made(self):
+        self.machine.tables_error = store_module.Unavailable("the database returned error 42501")
+        self.fails("could not create the tables", "42501")
+
+    def test_another_setup_holding_the_lock(self):
+        holder = subprocess.Popen(
+            [sys.executable, "-c", "import sys, time; sys.path[:0] = %r; import setup_db, memconfig, os; "
+             "ctx = setup_db.exclusive(memconfig.lock_path(dict(os.environ))); ctx.__enter__(); print('held', "
+             "flush=True); time.sleep(30)" % [str(Path(setup_db.__file__).parent)]],
+            env=dict(os.environ, **self.env), stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        self.fails("another memory setup is running")
+        self.assertEqual(self.asked, [])
+
+    def test_a_lock_that_cannot_be_opened(self):
+        lock = memconfig.lock_path(self.env)
+        lock.mkdir(parents=True)
+        self.fails("could not open %s" % lock)
 
     def test_python_that_cannot_make_an_environment(self):
         self.machine.can_venv = False

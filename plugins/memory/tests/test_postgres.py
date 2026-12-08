@@ -26,9 +26,11 @@ from urllib.parse import urlsplit, urlunsplit
 
 from helpers import PLUGIN, FakeStore, isolated_env
 from test_audit import Frozen
+import memconfig
 import memimport
 import memory
 import records
+import setup_db
 import store as store_module
 
 SERVER_URI = os.environ.get("AI_AGENCY_MEMORY_TEST_URI")
@@ -53,6 +55,23 @@ class PreconditionTests(unittest.TestCase):
     def test_the_database_tests_are_not_silently_skipped_where_required(self):
         if REQUIRED:
             self.assertIsNone(REASON)
+
+
+@contextlib.contextmanager
+def silent_hosts(count):
+    """Listeners that take a connection and never say a word, as a firewall that drops packets looks."""
+    import socket
+    sockets = []
+    for _ in range(count):
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(16)
+        sockets.append(listener)
+    try:
+        yield ",".join("127.0.0.1:%d" % s.getsockname()[1] for s in sockets)
+    finally:
+        for listener in sockets:
+            listener.close()
 
 
 def _with_database(uri, name):
@@ -441,11 +460,11 @@ class PostgresTests(unittest.TestCase):
         if password:
             self.assertNotIn(password, str(caught.exception))
 
-    def test_the_hook_gives_up_on_a_down_database_well_inside_its_timeout(self):
+    def test_the_hook_gives_up_on_a_silent_database_well_inside_its_timeout(self):
         hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         allowed = hooks["hooks"]["SessionStart"][0]["hooks"][0]["timeout"]
-        with tempfile.TemporaryDirectory() as tmp:
-            env = isolated_env(Path(tmp), AI_AGENCY_MEMORY_URI="postgresql://u:p@127.0.0.1:1/x",
+        with tempfile.TemporaryDirectory() as tmp, silent_hosts(6) as hosts:  # a Neon host has 6 addresses
+            env = isolated_env(Path(tmp), AI_AGENCY_MEMORY_URI="postgresql://u:p@%s/x" % hosts,
                                CLAUDE_PROJECT_DIR=tmp, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
             started = time.monotonic()
             done = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "session_index.py")], env=env, cwd=tmp,
@@ -454,6 +473,83 @@ class PostgresTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("memory is unavailable (the database does not answer)", done.stdout)
         self.assertLess(took, allowed / 2)
+
+    def test_connecting_gives_up_after_one_budget_however_many_addresses_there_are(self):
+        with silent_hosts(4) as hosts:
+            started = time.monotonic()
+            with self.assertRaises(store_module.Unavailable) as caught:
+                store_module.PostgresStore("postgresql://u:p@%s/x?sslmode=disable" % hosts)
+            took = time.monotonic() - started
+        self.assertIn("does not answer", str(caught.exception))
+        self.assertLess(took, store_module.CONNECT_BUDGET + 1.5)
+        self.assertGreaterEqual(took, store_module.CONNECT_BUDGET - 0.5)
+
+    def test_a_wrong_database_name_says_so(self):
+        parts = urlsplit(self.uri)
+        missing = urlunsplit((parts.scheme, parts.netloc, "/no_such_db_" + secrets.token_hex(3), parts.query, ""))
+        state = setup_db.check_database(missing)
+        self.assertIn("does not exist", state)
+        self.assertNotIn("does not answer", state)
+        if parts.password:
+            self.assertNotIn(parts.password, state)
+
+    def test_setup_checks_the_login_and_makes_the_tables_for_real(self):
+        self.sql("DROP TABLE memories, memory_events")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = isolated_env(Path(tmp), AI_AGENCY_MEMORY_URI=self.uri)
+            pinned = setup_db.pinned_driver()
+            python = memconfig.python_in(memconfig.venv_dir(env))
+            python.parent.mkdir(parents=True)
+            python.write_text("", encoding="utf-8")
+            lines = []
+            tool = setup_db.Setup(env, run=lambda cmd, **_: (0, pinned), log=lines.append)
+            self.assertTrue(tool.run(ask=lambda: self.fail("nothing is asked")))
+            self.assertIn("Created the tables.", lines)
+            lines.clear()
+            self.assertFalse(tool.run(ask=lambda: self.fail("nothing is asked")))
+            self.assertIn("Nothing changed. Memory is ready.", lines)
+        parts = urlsplit(self.uri)
+        host = parts.netloc.rsplit("@", 1)[-1]
+        wrong = urlunsplit((parts.scheme, "nobody:wrong-pw-2@" + host, parts.path, parts.query, ""))
+        self.assertEqual(setup_db.check_database(wrong), "auth")
+
+    def test_the_options_in_the_string_are_kept(self):
+        self.sql("CREATE SCHEMA kept")
+        parts = urlsplit(self.uri)
+        query = (parts.query + "&" if parts.query else "") + "options=-c%20search_path%3Dkept"
+        with contextlib.closing(store_module.PostgresStore(urlunsplit(
+                (parts.scheme, parts.netloc, parts.path, query, "")))) as store:
+            self.assertTrue(store.ensure_indexes())
+        self.assertIsNotNone(self.raw.execute("SELECT to_regclass('kept.memories')").fetchone()[0])
+
+    def test_times_come_back_in_utc_whatever_the_server_zone(self):
+        self.sql("ALTER DATABASE %s SET timezone TO 'Asia/Tokyo'" % self.name)
+        saved = self.mine.remember(title="Zone", body="x")
+        with contextlib.closing(store_module.PostgresStore(self.uri)) as store:
+            read = store.get(EVERY, saved["_id"])
+            event = store.events([{}], saved["_id"], 1)[0]
+        self.assertEqual(read["confirmedAt"].utcoffset(), dt.timedelta(0))
+        self.assertEqual(read["confirmedAt"], saved["confirmedAt"])
+        self.assertEqual(event["at"].utcoffset(), dt.timedelta(0))
+        self.assertEqual(str(read["confirmedAt"].tzinfo), "UTC")
+
+    def test_a_nul_character_in_a_search_is_just_ignored(self):
+        doc = self.mine.remember(title="Kestrel", body="x")
+        self.assertEqual([d["_id"] for d in self.mine.recall("kes\x00trel kestrel")], [doc["_id"]])
+
+    def test_the_last_comings_and_goings_of_many_memories_are_read_at_once(self):
+        ids = [self.mine.remember(title="Kestrel %d" % n, body="x")["_id"] for n in range(3)]
+        self.mine.archive(ids[0], 1)
+        self.mine.archive(ids[1], 1)
+        self.mine.restore(ids[1], 2)
+        self.mine.update(ids[1], 3, body="y")
+        visible = records.visible_events("github.com/o/mine", None)
+        last = self.store.last_events(visible, ids + ["0" * 16], ("remember", "import", "shelve", "restore", "forget"))
+        self.assertEqual({k: v["action"] for k, v in last.items()},
+                         {ids[0]: "shelve", ids[1]: "restore", ids[2]: "remember"})
+        self.assertEqual(self.store.last_events(visible, [], ("shelve",)), {})
+        self.assertEqual(self.store.last_events(records.visible_events("github.com/o/other", None), ids,
+                                                ("shelve",)), {})
 
     def test_a_database_that_is_down(self):
         with self.assertRaises(store_module.Unavailable) as caught:

@@ -42,6 +42,17 @@ class FakeStore:
             found.sort(key=lambda e, k=key: e[k], reverse=direction < 0)
         return [dict(e) for e in found[:limit]]
 
+    def last_events(self, visible, memory_ids, actions):
+        self.last_event_reads = getattr(self, "last_event_reads", 0) + 1
+        found = [e for e in self.log_book
+                 if self.matches(e, visible) and e["memory"] in memory_ids and e["action"] in actions]
+        for key, direction in reversed(store_module.EVENT_ORDER):
+            found.sort(key=lambda e, k=key: e[k], reverse=direction < 0)
+        out = {}
+        for event in found:
+            out.setdefault(event["memory"], dict(event))
+        return out
+
     def close(self):
         self.closed += 1
 

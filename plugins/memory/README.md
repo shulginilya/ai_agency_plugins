@@ -30,12 +30,16 @@ argument and is never printed, and nothing is saved if the test fails. From
 then on `/memory:setup` only checks the login and the tables; run it again after
 updating the plugin. `--connect` replaces the saved string, the same way.
 
-A hosted string without an `sslmode` is used with `sslmode=require`; one on
-`localhost` is used as given. The pooled address (`-pooler` in the host) suits
-memory's short connections. A Neon database that scaled to zero takes a moment
-to wake: memory waits up to 5 seconds for it. `AI_AGENCY_MEMORY_URI`, when set
-to a Postgres string, is used instead of the file, and nothing is asked or
-saved.
+A string that reaches a host off this machine and names no `sslmode` is used
+with `sslmode=require&channel_binding=require`: the connection is encrypted and
+the login is tied to the server's certificate, so a server in the middle cannot
+take the password. A string that names its `sslmode` is used as given, and so is
+one whose every host is local. The pooled address (`-pooler` in the host) suits
+memory's short connections; memory sends no startup options, which the pooler
+would refuse. A Neon database that scaled to zero takes a moment to wake: memory
+waits up to 7 seconds in all for it, however many addresses the host has.
+`AI_AGENCY_MEMORY_URI`, when set to a Postgres string, is used instead of the
+file, and nothing is asked or saved.
 
 To use a second machine, install the plugin there and give setup the same
 string.
