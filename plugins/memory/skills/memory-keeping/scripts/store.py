@@ -1,30 +1,95 @@
-"""The MongoDB side: the only module that imports the driver."""
+"""The Postgres side (Neon, or any Postgres): the only module that imports the driver."""
 
 from __future__ import annotations
 
 import contextlib
-from typing import Any, Dict, Iterator, List, Optional, Set
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 import memconfig
 
 Clauses = List[Dict[str, str]]
 
-DATABASE = "agent_memory"
-COLLECTION = "memories"
-EVENTS = "memory_events"  # the audit log: added to and read, never changed or deleted here
-AUTH_CODES = (13, 18)  # Unauthorized, AuthenticationFailed
-# The log, newest first. Times stop at the millisecond, so a memory's version breaks a tie; a forget keeps the
-# version of the change before it, and "forget" sorts ahead of every other action: a new action must too, which
-# is why a confirmation is logged as "reconfirm" and an archiving as "shelve".
-EVENT_ORDER = [("at", -1), ("version", -1), ("action", 1)]
-# each ends in EVENT_ORDER, so history merges already ordered branches instead of sorting the log
-EVENT_INDEXES = {
-    "events_by_project": [("project", 1), ("scope", 1)] + EVENT_ORDER,
-    "events_by_role": [("project", 1), ("scope", 1), ("owner", 1)] + EVENT_ORDER,
-    "events_by_scope": [("scope", 1)] + EVENT_ORDER,
-    "events_by_memory": [("memory", 1)] + EVENT_ORDER,
+# A memory's fields, as records builds them, and the column each is kept in.
+MEMORY_COLUMNS = {
+    "_id": "id", "scope": "scope", "project": "project", "owner": "owner", "type": "type", "title": "title",
+    "body": "body", "tags": "tags", "source": "source", "status": "status", "pinned": "pinned",
+    "version": "version", "createdAt": "created_at", "confirmedAt": "confirmed_at", "usedAt": "used_at",
+    "reviewAfter": "review_after", "supersededBy": "superseded_by", "purgeAt": "purge_at", "origin": "origin",
 }
-OLD_EVENT_INDEXES = ("project_events", "scope_events", "memory_events")  # 0.2.0's, which ended in the time
+OPTIONAL_MEMORY_FIELDS = ("origin",)  # a crew memory's project of origin; other memories have no such field
+EVENT_COLUMNS = {
+    "_id": "id", "action": "action", "memory": "memory", "project": "project", "scope": "scope", "owner": "owner",
+    "actor": "actor", "session": "session", "version": "version", "at": "at", "fromScope": "from_scope",
+}
+OPTIONAL_EVENT_FIELDS = ("fromScope",)  # left out of an event that has none, as records.event leaves it out
+# The log, newest first. A memory's version breaks a tie of time; a forget keeps the version of the change before
+# it, and "forget" sorts ahead of every other action: a new action must too, which is why a confirmation is logged
+# as "reconfirm" and an archiving as "shelve".
+EVENT_ORDER = [("at", -1), ("version", -1), ("action", 1)]
+AUTH_STATES = ("28P01", "28000")  # invalid_password, invalid_authorization_specification
+AUTH_WORDS = ("password authentication failed", "authentication failed", "no pg_hba.conf entry")
+CONNECT_TIMEOUT = 5  # seconds: a Neon database that scaled to zero takes a moment to wake
+STATEMENT_TIMEOUT_MS = 5000
+WEIGHTS = "{0.1, 0.1, 0.5, 1.0}"  # D, C (body), B (tags), A (title): the 1:5:10 the text index had
+
+# Each is created when missing; the name in the second place is what says whether it is there.
+SCHEMA: List[Tuple[str, str]] = [
+    ("memory_search_text", """
+        CREATE OR REPLACE FUNCTION memory_search_text(title text, tags text[], body text) RETURNS tsvector
+        LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+            SELECT setweight(to_tsvector('english'::regconfig, coalesce(title, '')), 'A')
+                || setweight(to_tsvector('english'::regconfig, coalesce(array_to_string(tags, ' '), '')), 'B')
+                || setweight(to_tsvector('english'::regconfig, coalesce(body, '')), 'C')
+        $$"""),
+    ("memories", """
+        CREATE TABLE IF NOT EXISTS memories (
+            id text PRIMARY KEY,
+            scope text NOT NULL,
+            project text NOT NULL,
+            owner text NOT NULL,
+            type text NOT NULL,
+            title text NOT NULL,
+            body text NOT NULL,
+            tags text[] NOT NULL DEFAULT '{}',
+            source jsonb NOT NULL DEFAULT '{}',
+            status text NOT NULL,
+            pinned boolean NOT NULL DEFAULT false,
+            version integer NOT NULL,
+            created_at timestamptz,
+            confirmed_at timestamptz,
+            used_at timestamptz,
+            review_after timestamptz,
+            superseded_by text,
+            purge_at timestamptz,
+            origin text,
+            search tsvector GENERATED ALWAYS AS (memory_search_text(title, tags, body)) STORED
+        )"""),
+    ("memories_search", "CREATE INDEX IF NOT EXISTS memories_search ON memories USING gin (search)"),
+    ("memories_recent", "CREATE INDEX IF NOT EXISTS memories_recent "
+                        "ON memories (project, pinned DESC, confirmed_at DESC)"),
+    ("memory_events", """
+        CREATE TABLE IF NOT EXISTS memory_events (
+            id text PRIMARY KEY,
+            action text NOT NULL,
+            memory text NOT NULL,
+            project text NOT NULL,
+            scope text NOT NULL,
+            owner text NOT NULL,
+            actor text NOT NULL,
+            session text,
+            version integer NOT NULL,
+            at timestamptz NOT NULL,
+            from_scope text
+        )"""),
+    ("events_by_project", "CREATE INDEX IF NOT EXISTS events_by_project "
+                          "ON memory_events (project, scope, at DESC, version DESC, action COLLATE \"C\")"),
+    ("events_by_scope", "CREATE INDEX IF NOT EXISTS events_by_scope "
+                        "ON memory_events (scope, at DESC, version DESC, action COLLATE \"C\")"),
+    ("events_by_memory", "CREATE INDEX IF NOT EXISTS events_by_memory "
+                         "ON memory_events (memory, at DESC, version DESC, action COLLATE \"C\")"),
+]
+EVENT_SORT = 'at DESC, version DESC, action COLLATE "C"'  # byte order, as EVENT_ORDER sorts in Python
+RECENT_SORT = "pinned DESC, confirmed_at DESC NULLS LAST, id"
 
 
 class Unavailable(Exception):
@@ -35,145 +100,217 @@ class AuthFailed(Unavailable):
     pass
 
 
-class MongoStore:
-    def __init__(self, uri: str, database: Optional[str] = None):
+def _where(visible: Clauses, columns: Dict[str, str]) -> Tuple[str, List[Any]]:
+    """The clauses as SQL: a row counts when it matches one of them, field for field. [{}] matches every row."""
+    parts, params = [], []
+    for clause in visible:
+        terms = []
+        for key, value in sorted(clause.items()):
+            terms.append("%s = %%s" % columns[key])  # a KeyError for a field no clause may name
+            params.append(value)
+        parts.append("(%s)" % (" AND ".join(terms) or "TRUE"))
+    return "(%s)" % (" OR ".join(parts) or "FALSE"), params
+
+
+def _memory(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if row is None:
+        return None
+    out = {field: row[column] for field, column in MEMORY_COLUMNS.items()}
+    for field in OPTIONAL_MEMORY_FIELDS:
+        if out[field] is None:
+            del out[field]
+    return out
+
+
+def _event(row: Dict[str, Any]) -> Dict[str, Any]:
+    out = {field: row[column] for field, column in EVENT_COLUMNS.items()}
+    for field in OPTIONAL_EVENT_FIELDS:
+        if out[field] is None:
+            del out[field]
+    return out
+
+
+class PostgresStore:
+    def __init__(self, uri: str):
         try:
-            import pymongo
+            import psycopg
+            from psycopg.rows import dict_row
+            from psycopg.types.json import Jsonb
         except ImportError:
-            raise Unavailable("the MongoDB driver is not installed: run /memory:setup")
-        self._pymongo = pymongo
+            raise Unavailable("the Postgres driver is not installed: run /memory:setup")
+        self._psycopg = psycopg
+        self._jsonb = Jsonb
         self._uri = uri
         with self._errors():
-            self._client = pymongo.MongoClient(uri, serverSelectionTimeoutMS=2000, connectTimeoutMS=2000,
-                                               socketTimeoutMS=5000, tz_aware=True)
-            db = self._client[database] if database else self._client.get_default_database(default=DATABASE)
-            self.database = db
-            self._memories = db[COLLECTION]
-            self._events = db[EVENTS]
+            self._connection = psycopg.connect(
+                uri, autocommit=True, row_factory=dict_row, connect_timeout=CONNECT_TIMEOUT,
+                options="-c statement_timeout=%d -c TimeZone=UTC" % STATEMENT_TIMEOUT_MS)
 
     @contextlib.contextmanager
     def _errors(self) -> Iterator[None]:
-        errors = self._pymongo.errors
+        psycopg = self._psycopg
         try:
             yield
-        except errors.ServerSelectionTimeoutError:
-            raise Unavailable("the database does not answer")
-        except errors.OperationFailure as exc:
-            if exc.code in AUTH_CODES:
+        except psycopg.OperationalError as exc:
+            state = getattr(exc, "sqlstate", None)
+            text = str(exc).lower()
+            if state in AUTH_STATES or any(words in text for words in AUTH_WORDS):
                 raise AuthFailed("the database refused the login")
-            raise Unavailable("the database returned error %s" % exc.code)
-        except errors.ConnectionFailure:
+            if state and not state.startswith("08"):
+                raise Unavailable("the database returned error %s" % state)
             raise Unavailable("the database does not answer")
-        except (errors.PyMongoError, ValueError) as exc:
-            raise Unavailable("the database cannot be used: %s"
-                              % memconfig.redact(str(exc), self._uri)[:200])
+        except psycopg.Error as exc:
+            state = getattr(exc, "sqlstate", None)
+            if state:
+                raise Unavailable("the database returned error %s" % state)
+            raise Unavailable("the database cannot be used: %s" % memconfig.redact(str(exc), self._uri)[:200])
+        except ValueError as exc:
+            raise Unavailable("the database cannot be used: %s" % memconfig.redact(str(exc), self._uri)[:200])
+
+    def _rows(self, sql: str, params: List[Any]) -> List[Dict[str, Any]]:
+        with self._errors():
+            return self._connection.execute(sql, params).fetchall()
 
     def close(self) -> None:
-        self._client.close()
+        self._connection.close()
+
+    def ping(self) -> None:
+        """Raise unless the database answers and takes this login; the tables need not exist yet."""
+        self._rows("SELECT 1 AS ok", [])
 
     def check(self) -> None:
         """Raise unless the database answers and this login may read the memories."""
-        with self._errors():
-            self._memories.find_one({}, {"_id": 1})
+        self._rows("SELECT id FROM memories LIMIT 1", [])
+
+    def _present(self) -> Set[str]:
+        names = [name for name, _ in SCHEMA]
+        found = self._rows("SELECT c.relname AS name FROM pg_class c "
+                           "WHERE c.relnamespace = current_schema()::regnamespace AND c.relname = ANY(%s) "
+                           "UNION SELECT p.proname FROM pg_proc p "
+                           "WHERE p.pronamespace = current_schema()::regnamespace AND p.proname = ANY(%s)",
+                           [names, names])
+        return {row["name"] for row in found}
 
     def ensure_indexes(self) -> bool:
-        """Create the indexes; True when one was missing."""
-        def present() -> set:
-            return {(c.name, index) for c in (self._memories, self._events) for index in c.index_information()}
+        """Create the tables, the search function and the indexes that are missing; True when one was."""
+        before = self._present()
+        for name, statement in SCHEMA:
+            if name not in before:
+                self._run(statement)
+        return self._present() != before
 
+    def _run(self, sql: str, params: Optional[List[Any]] = None) -> int:
         with self._errors():
-            before = present()
-            # project comes first in both, so a query is always inside one project
-            self._memories.create_index(
-                [("project", 1), ("title", "text"), ("body", "text"), ("tags", "text")],
-                name="project_text", weights={"title": 10, "tags": 5, "body": 1})
-            self._memories.create_index([("project", 1), ("pinned", -1), ("confirmedAt", -1)], name="project_recent")
-            for name, keys in EVENT_INDEXES.items():
-                self._events.create_index(keys, name=name)
-            for name in set(self._events.index_information()) & set(OLD_EVENT_INDEXES):
-                self._events.drop_index(name)
-            return present() != before
+            return self._connection.execute(sql, params or []).rowcount
+
+    def _values(self, doc: Dict[str, Any]) -> Tuple[List[str], List[Any]]:
+        columns, values = [], []
+        for field, column in MEMORY_COLUMNS.items():
+            value = doc.get(field)
+            columns.append(column)
+            values.append(self._jsonb(value) if field == "source" else value)
+        return columns, values
+
+    def _insert_sql(self, doc: Dict[str, Any], skip_taken: bool) -> Tuple[str, List[Any]]:
+        unknown = set(doc) - set(MEMORY_COLUMNS)
+        if unknown:
+            raise ValueError("a memory has no field %s" % ", ".join(sorted(unknown)))
+        columns, values = self._values(doc)
+        sql = "INSERT INTO memories (%s) VALUES (%s)" % (", ".join(columns), ", ".join(["%s"] * len(columns)))
+        if skip_taken:
+            sql += " ON CONFLICT (id) DO NOTHING RETURNING id"
+        return sql, values
 
     def insert(self, doc: Dict[str, Any]) -> None:
-        with self._errors():
-            self._memories.insert_one(dict(doc))
+        self._run(*self._insert_sql(doc, skip_taken=False))
 
     def existing(self, ids: List[str]) -> Set[str]:
         """Which of these ids are taken, by any project or role. Only the ids are read."""
-        with self._errors():
-            return {doc["_id"] for doc in self._memories.find({"_id": {"$in": ids}}, {"_id": 1})}
+        if not ids:
+            return set()
+        return {row["id"] for row in self._rows("SELECT id FROM memories WHERE id = ANY(%s)", [list(ids)])}
 
     def add(self, doc: Dict[str, Any]) -> bool:
         """Insert unless the id is taken: False then, and nothing changes."""
-        with self._errors():
-            try:
-                self._memories.insert_one(dict(doc))
-            except self._pymongo.errors.DuplicateKeyError:
-                return False
-        return True
+        return bool(self._rows(*self._insert_sql(doc, skip_taken=True)))
 
-    # "visible" is records.visible(): a document counts when it matches one of its clauses
+    # "visible" is records.visible(): a memory counts when it matches one of its clauses
     def get(self, visible: Clauses, memory_id: str) -> Optional[Dict[str, Any]]:
-        with self._errors():
-            return self._memories.find_one({"_id": memory_id, "$or": visible})
+        where, params = _where(visible, MEMORY_COLUMNS)
+        found = self._rows("SELECT * FROM memories WHERE id = %%s AND %s" % where, [memory_id] + params)
+        return _memory(found[0]) if found else None
 
     def recent(self, visible: Clauses, limit: int) -> List[Dict[str, Any]]:
-        with self._errors():
-            return list(self._memories.find({"$or": visible})
-                        .sort([("pinned", -1), ("confirmedAt", -1)]).limit(limit))
+        where, params = _where(visible, MEMORY_COLUMNS)
+        return [_memory(row) for row in self._rows(
+            "SELECT * FROM memories WHERE %s ORDER BY %s LIMIT %%s" % (where, RECENT_SORT), params + [limit])]
 
     def everything(self, visible: Clauses) -> List[Dict[str, Any]]:
-        with self._errors():
-            return list(self._memories.find({"$or": visible}).sort([("pinned", -1), ("confirmedAt", -1)]))
+        where, params = _where(visible, MEMORY_COLUMNS)
+        return [_memory(row) for row in self._rows(
+            "SELECT * FROM memories WHERE %s ORDER BY %s" % (where, RECENT_SORT), params)]
 
     def search(self, visible: Clauses, query: str, limit: int) -> List[Dict[str, Any]]:
-        # plain words only: quotes and a leading minus are search operators to $text
+        # plain words only, any of them: each becomes its own plain query, and the queries are OR-ed
         words = [word.lstrip("-") for word in query.replace('"', " ").split()]
         words = [word for word in words if word]
         if not words:
             return []
-        score = {"$meta": "textScore"}
-        found: List[Dict[str, Any]] = []
-        with self._errors():
-            # the text index starts with the project, so each project is searched with its own query
-            for project in sorted({clause["project"] for clause in visible}):
-                mine = [clause for clause in visible if clause["project"] == project]
-                found += self._memories.find({"project": project, "$or": mine, "$text": {"$search": " ".join(words)}},
-                                             {"score": score}).sort([("score", score)]).limit(limit)
-        found.sort(key=lambda doc: doc["score"], reverse=True)
-        return [{key: value for key, value in doc.items() if key != "score"} for doc in found[:limit]]
+        either = " || ".join(["plainto_tsquery('english', %s)"] * len(words))
+        where, params = _where(visible, MEMORY_COLUMNS)
+        sql = ("SELECT *, ts_rank('%s', search, q) AS score FROM memories, (SELECT %s AS q) AS asked "
+               "WHERE search @@ q AND %s ORDER BY score DESC, %s LIMIT %%s" % (WEIGHTS, either, where, RECENT_SORT))
+        return [_memory(row) for row in self._rows(sql, words + params + [limit])]
 
     def count(self, visible: Clauses) -> int:
-        with self._errors():
-            return self._memories.count_documents({"$or": visible})
+        where, params = _where(visible, MEMORY_COLUMNS)
+        return self._rows("SELECT count(*) AS n FROM memories WHERE %s" % where, params)[0]["n"]
 
     def change(self, visible: Clauses, memory_id: str, version: int,
                changes: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """The changed document at its next version, or None when it is gone or no longer at this one."""
-        with self._errors():
-            return self._memories.find_one_and_update(
-                {"_id": memory_id, "version": version, "$or": visible}, {"$set": changes, "$inc": {"version": 1}},
-                return_document=self._pymongo.ReturnDocument.AFTER)
+        """The changed memory at its next version, or None when it is gone or no longer at this one."""
+        sets, values = [], []
+        for field, value in changes.items():
+            if field in ("_id", "version") or field not in MEMORY_COLUMNS:
+                raise ValueError("a change cannot set %s" % field)
+            sets.append("%s = %%s" % MEMORY_COLUMNS[field])
+            values.append(self._jsonb(value) if field == "source" else value)
+        sets.append("version = version + 1")
+        where, params = _where(visible, MEMORY_COLUMNS)
+        found = self._rows("UPDATE memories SET %s WHERE id = %%s AND version = %%s AND %s RETURNING *"
+                           % (", ".join(sets), where), values + [memory_id, version] + params)
+        return _memory(found[0]) if found else None
 
     def delete(self, visible: Clauses, memory_id: str, version: int) -> Optional[Dict[str, Any]]:
-        """The deleted document, or None when it is gone or no longer at that version."""
-        with self._errors():
-            return self._memories.find_one_and_delete({"_id": memory_id, "version": version, "$or": visible})
+        """The deleted memory, or None when it is gone or no longer at that version."""
+        where, params = _where(visible, MEMORY_COLUMNS)
+        found = self._rows("DELETE FROM memories WHERE id = %%s AND version = %%s AND %s RETURNING *" % where,
+                           [memory_id, version] + params)
+        return _memory(found[0]) if found else None
 
     def log(self, event: Dict[str, Any]) -> None:
-        with self._errors():
-            self._events.insert_one(dict(event))
-
-    def _event_cursor(self, visible: Clauses, memory_id: Optional[str], limit: int) -> Any:
-        query: Dict[str, Any] = {"$or": visible}
-        if memory_id is not None:
-            query["memory"] = memory_id
-        return self._events.find(query).sort(EVENT_ORDER).limit(limit)
+        unknown = set(event) - set(EVENT_COLUMNS)
+        if unknown:
+            raise ValueError("an event has no field %s" % ", ".join(sorted(unknown)))
+        columns = [EVENT_COLUMNS[field] for field in EVENT_COLUMNS]
+        self._run("INSERT INTO memory_events (%s) VALUES (%s)" % (", ".join(columns), ", ".join(["%s"] * len(columns))),
+                  [event.get(field) for field in EVENT_COLUMNS])
 
     def events(self, visible: Clauses, memory_id: Optional[str], limit: int) -> List[Dict[str, Any]]:
-        with self._errors():
-            return list(self._event_cursor(visible, memory_id, limit))
+        # one sorted, limited branch per clause, each read from its index, then the newest of them all (UNION: a row two clauses match comes once)
+        branches, params = [], []
+        for clause in visible:
+            where, values = _where([clause], EVENT_COLUMNS)
+            if memory_id is not None:
+                where += " AND memory = %s"
+                values.append(memory_id)
+            branches.append("(SELECT * FROM memory_events WHERE %s ORDER BY %s LIMIT %%s)" % (where, EVENT_SORT))
+            params += values + [limit]
+        if not branches:
+            return []
+        sql = "SELECT * FROM (%s) AS found ORDER BY %s LIMIT %%s" % (" UNION ".join(branches), EVENT_SORT)
+        return [_event(row) for row in self._rows(sql, params + [limit])]
 
     def mark_used(self, visible: Clauses, memory_id: str, when: Any) -> None:
-        with self._errors():
-            self._memories.update_one({"_id": memory_id, "$or": visible}, {"$set": {"usedAt": when}})
+        where, params = _where(visible, MEMORY_COLUMNS)
+        self._run("UPDATE memories SET used_at = %%s WHERE id = %%s AND %s" % where, [when, memory_id] + params)

@@ -1,2 +1,2 @@
 # The memory plugin's only dependency, installed by /memory:setup into its own environment.
-pymongo==4.18.3
+psycopg[binary]==3.2.13

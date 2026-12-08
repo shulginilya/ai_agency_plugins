@@ -15,9 +15,12 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 ENV_URI = "AI_AGENCY_MEMORY_URI"
+SCHEMES = ("postgresql", "postgres")
+MONGO_SCHEMES = ("mongodb", "mongodb+srv")  # what memory used before 0.14.0; setup keeps such a string as "mongo"
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")  # a database on this machine is not sent TLS it may not speak
 
 
 class ConfigError(Exception):
@@ -37,19 +40,9 @@ def venv_dir(env: Mapping[str, str] = os.environ) -> Path:
     return _base(env, "XDG_DATA_HOME", ".local", "share") / "ai-agency" / "memory" / "venv"
 
 
-def paused_path(env: Mapping[str, str] = os.environ) -> Path:
-    """The mark /memory:pause leaves beside the config file."""
-    return config_path(env).with_name("memory.paused")
-
-
 def lock_path(env: Mapping[str, str] = os.environ) -> Path:
-    """The file pause, resume and setup lock while they work."""
+    """The file setup locks while it works, so two setups never write the config at once."""
     return config_path(env).with_name("memory.lock")
-
-
-def paused(env: Mapping[str, str] = os.environ) -> bool:
-    """Paused by command. A database given in the environment is not setup's to pause."""
-    return not env.get(ENV_URI) and paused_path(env).exists()
 
 
 def python_in(venv: Path) -> Path:
@@ -78,7 +71,7 @@ def load(env: Mapping[str, str] = os.environ) -> Dict[str, Any]:
     except ValueError:
         raise ConfigError("the config file %s is not valid JSON" % path)
     if (not isinstance(data, dict) or not isinstance(data.get("uri", ""), str)
-            or not isinstance(data.get("port", 0), int)):
+            or not isinstance(data.get("mongo", {}), dict)):
         raise ConfigError("the config file %s does not have the expected shape" % path)
     return data
 
@@ -100,6 +93,26 @@ def save(data: Dict[str, Any], env: Mapping[str, str] = os.environ) -> None:
 
 def uri(env: Mapping[str, str] = os.environ) -> Optional[str]:
     return env.get(ENV_URI) or load(env).get("uri") or None
+
+
+def connection(uri: str) -> str:
+    """The Postgres string to connect with: a hosted one without an sslmode gets sslmode=require.
+
+    The message of a refusal never quotes the string, which holds the password."""
+    try:
+        parts = urlsplit(uri)
+        scheme, host = parts.scheme, parts.hostname
+    except ValueError:
+        raise ConfigError("the connection string cannot be read")
+    if scheme in MONGO_SCHEMES:
+        raise ConfigError("memory now keeps its memories in Postgres (Neon), not MongoDB: run /memory:setup and "
+                          "give it your Neon connection string")
+    if scheme not in SCHEMES:
+        raise ConfigError("that is not a Postgres connection string (postgresql://user:password@host/database)")
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    if host in LOCAL_HOSTS or not host or any(key == "sslmode" for key, _ in query):
+        return uri
+    return urlunsplit(parts._replace(query=urlencode(query + [("sslmode", "require")])))
 
 
 def redact(text: str, connection: Optional[str] = None) -> str:

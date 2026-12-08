@@ -9,78 +9,63 @@ Phase 2 of persistent memory: one machine, one user, saves you ask for or confir
 
 ## Setup
 
-Needs Docker, git, and a Python that can create environments (on Debian or
-Ubuntu: `sudo apt install python3-venv`).
+Needs a [Neon](https://neon.tech) project (any plan, the free tier included;
+creating the account and project is yours), git, and a Python that can create
+environments (on Debian or Ubuntu: `sudo apt install python3-venv`). No Docker.
 
 ```
-/memory:setup              # --port N to use another port than 27027
+/memory:setup              # --connect to give it a new connection string
 /memory:status
 ```
 
-Setup installs the pinned MongoDB driver into
-`~/.local/share/ai-agency/memory/venv`, starts the container
-`ai-agency-memory` (`mongo:8.0.38`) on `127.0.0.1` with authentication on, keeps
-the data in the volume `ai-agency-memory-data`, and writes the connection string
-to `~/.config/ai-agency/memory.json`, readable by you only. It is safe to run
-again and never deletes the volume. Run it again after updating the plugin: it
-adds what the new version needs and keeps every memory. `AI_AGENCY_MEMORY_URI`,
-when set, is used instead of the file, and Docker is then left alone.
-
-`/memory:pause` and `/memory:resume` only touch a container setup created, not
-a database given in `AI_AGENCY_MEMORY_URI`. While paused, sessions say so.
-Setup also ends a pause. Resume and setup unfreeze a container frozen with
-`docker pause`. They turn the container's automatic restart back on if it is
-off, as after a pause that failed partway. They also reconnect a container left
-without a network, which Docker 29.0 to 29.9 does after a start that finds the
-port taken. If stopping the database takes too long, pause says so and memory
-stays marked as paused. Only one of setup, pause and resume works on the
-database at a time: another says so and stops.
-
-## A hosted database (Atlas)
-
-To share memory between machines, use a hosted MongoDB Atlas database (any plan,
-the free tier included; creating the account and cluster is yours). Run this in
-a terminal yourself, or as `! python <plugin>/skills/memory-keeping/scripts/setup_db.py --atlas`
-in the session:
-
-```
-python setup_db.py --atlas
-```
-
-It asks for the `mongodb+srv://user:password@host/` string at a hidden prompt,
-tests the login, creates the indexes and saves the string in
+Setup installs the pinned Postgres driver (`psycopg`) into
+`~/.local/share/ai-agency/memory/venv`. The first time, it asks for the
+connection string the Neon console shows under **Connect**
+(`postgresql://user:password@ep-....neon.tech/neondb?sslmode=require`) at a
+hidden prompt in your own terminal, so the session tells you to run it as
+`! python <plugin>/skills/memory-keeping/scripts/setup_db.py`. It tests the
+login, creates the tables and saves the string to
 `~/.config/ai-agency/memory.json`, readable by you only. The string is never an
-argument and is never printed, and nothing is saved if the test fails. From then
-on `/memory:setup` only checks the login and the indexes, and `/memory:pause` and
-`/memory:resume` say there is nothing to pause: Docker, and any local container
-or volume, is left alone. `AI_AGENCY_MEMORY_URI`, when set, still wins, so
-`--atlas` refuses while it is set.
+argument and is never printed, and nothing is saved if the test fails. From
+then on `/memory:setup` only checks the login and the tables; run it again after
+updating the plugin. `--connect` replaces the saved string, the same way.
 
-To move your local memories: before switching, run `/memory:export <new-file>` in
-each project (and with `--agent <role>` for a role's private memories); after
-switching, run `/memory:import <file>` in each. To use a second machine, install
-the plugin there and run the same `--atlas` step with the same string. The old
-local credentials are kept under `local` in the config file.
+A hosted string without an `sslmode` is used with `sslmode=require`; one on
+`localhost` is used as given. The pooled address (`-pooler` in the host) suits
+memory's short connections. A Neon database that scaled to zero takes a moment
+to wake: memory waits up to 5 seconds for it. `AI_AGENCY_MEMORY_URI`, when set
+to a Postgres string, is used instead of the file, and nothing is asked or
+saved.
+
+To use a second machine, install the plugin there and give setup the same
+string.
+
+## Coming from MongoDB (before 0.14.0)
+
+Memory no longer uses MongoDB or Docker, and `/memory:pause` and
+`/memory:resume` are gone. Until setup has run, sessions say memory is
+unavailable and to run `/memory:setup`. Setup keeps your old MongoDB settings
+in the config file under `mongo`, unused, and never touches the container or
+its volume. To bring the old memories over, before updating run
+`/memory:export <new-file>` in each project (and with `--agent <role>` for a
+role's private memories), then after setup run `/memory:import <file>` in each.
 
 ## Starting over
 
-There is no reset command. To delete every memory and start empty, run these
-steps yourself:
+There is no reset command. To delete every memory and start empty:
 
-1. Back up what you want to keep. If memory is paused, run `/memory:resume`
-   first. In each project run `/memory:export <new-file>`, and for a role's
-   private memories run it again with `--agent <role>` and another new file.
-2. Remove the container: `docker rm -f ai-agency-memory`
-3. Delete the data:
-   `docker volume rm ai-agency-memory-data ai-agency-memory-config`
-4. Run `/memory:setup`, then restart the session.
-5. To bring memories back, run `/memory:import <file>` in each project, once for
+1. Back up what you want to keep. In each project run `/memory:export <new-file>`,
+   and for a role's private memories run it again with `--agent <role>` and
+   another new file.
+2. In the Neon console, delete the database (or the branch) and create a new
+   one, or drop the tables `memories` and `memory_events`.
+3. Run `/memory:setup --connect` with the new string if it changed, else
+   `/memory:setup`, then restart the session.
+4. To bring memories back, run `/memory:import <file>` in each project, once for
    every file you wrote there.
 
-**Step 3 cannot be undone** and deletes the memories and history of every
+**Step 2 cannot be undone** and deletes the memories and history of every
 project. An import restores the memories you exported, never their history.
-Setup keeps the config file, so the port and password stay the same.
-These steps do not apply to a database set in `AI_AGENCY_MEMORY_URI`.
 
 ## What it does
 
@@ -93,9 +78,7 @@ These steps do not apply to a database set in `AI_AGENCY_MEMORY_URI`.
 | MCP | `archive`, `restore` | Put a memory away, behind the one that replaces it when there is one, or bring it back as it was, checked against its version |
 | MCP | `history` | Who saved, changed, confirmed (`reconfirm`), archived (`shelve`), restored, shared, forgot or imported memories, without their text |
 | Hook | `SessionStart` | Lists project memories, then crew ones, newest first, in at most 8,000 characters; when both do not fit, each gets half (Claude Code only) |
-| Command | `/memory:setup` | Create, upgrade or repair the database |
-| Command | `/memory:pause` | Stop the database setup made; every memory is kept, and it stays stopped until resumed |
-| Command | `/memory:resume` | Start it again and wait until it answers |
+| Command | `/memory:setup` | Take the Neon connection string, create or upgrade the tables, check the login |
 | Command | `/memory:clean` | Lists old, repeated and out-of-date memories and likely secrets, and archives, merges or deletes only what you approve |
 | Command | `/memory:status` | Does it answer, and how many project and crew memories there are |
 | Command | `/memory:list` | Lists this project's memories as a table (id, type, scope, owner, date, title); `--archived` or `--all`; changes nothing |
@@ -216,7 +199,7 @@ imported again: update that memory instead. Editing a section under a heading th
   permissions, as on Linux and macOS disks. Some do not, and on Windows, or on
   a Windows drive in WSL such as `/mnt/c`, the folder decides who can read it,
   however the drive is mounted. The command warns then.
-- Nothing backs the volume up by itself: `/memory:export` writes a copy that
+- Nothing backs the database up but Neon's own history: `/memory:export` writes a copy that
   `/memory:import` can load. It holds neither other projects' memories nor the
   log. Notes in markdown files come in through `/memory:import-notes`; other formats cannot be imported.
 - Archived memories are kept until you delete them, with `forget` or a cleanup
@@ -225,8 +208,7 @@ imported again: update that memory instead. Editing a section under a heading th
 ## Tests
 
 `python -m tools.apkit test` runs the tests that need no database. The database
-tests run when `AI_AGENCY_MEMORY_TEST_URI` points at a **throwaway** MongoDB and
-`pymongo` is installed; each run uses a new database and drops it. The setup tests
-run against your Docker when `AI_AGENCY_MEMORY_TEST_DOCKER` is set, in a container
-of their own that they remove. `AI_AGENCY_MEMORY_TEST_REQUIRED` makes either
-kind fail instead of skip.
+tests (`tests/test_postgres.py`) run when `AI_AGENCY_MEMORY_TEST_URI` points at a
+**throwaway** Postgres server with a login that may create databases, and
+`psycopg` is installed; each test makes a database of its own and drops it.
+`AI_AGENCY_MEMORY_TEST_REQUIRED` makes them fail instead of skip.

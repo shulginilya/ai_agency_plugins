@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from urllib.parse import parse_qs, urlsplit
 import os
 import stat
 import subprocess
@@ -94,7 +95,7 @@ class DirectoryTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
-    URI = "mongodb://agent_memory:" + "pw-123456@127.0.0.1:27027/agent_memory?authSource=admin"
+    URI = "postgresql://captain:" + "pw-123456@ep-calm-sea-123-pooler.eu-central-1.aws.neon.tech/neondb?sslmode=require"
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -112,8 +113,8 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(memconfig.load(self.env), {})
         self.assertIsNone(memconfig.uri(self.env))
         memconfig.save({"uri": self.URI}, self.env)
-        memconfig.save({"uri": self.URI, "port": 27027}, self.env)
-        self.assertEqual(memconfig.load(self.env), {"uri": self.URI, "port": 27027})
+        memconfig.save({"uri": self.URI, "mongo": {"uri": "mongodb://u:p@127.0.0.1:27027/x", "port": 27027}}, self.env)
+        self.assertEqual(memconfig.load(self.env)["mongo"]["port"], 27027)
         self.assertEqual(memconfig.uri(self.env), self.URI)
         if os.name == "posix":
             self.assertEqual(stat.S_IMODE(memconfig.config_path(self.env).stat().st_mode), 0o600)
@@ -121,8 +122,8 @@ class ConfigTests(unittest.TestCase):
 
     def test_the_environment_variable_wins(self):
         memconfig.save({"uri": self.URI}, self.env)
-        env = dict(self.env, AI_AGENCY_MEMORY_URI="mongodb://other/db")
-        self.assertEqual(memconfig.uri(env), "mongodb://other/db")
+        env = dict(self.env, AI_AGENCY_MEMORY_URI="postgresql://other/db")
+        self.assertEqual(memconfig.uri(env), "postgresql://other/db")
 
     def test_the_driver_setup_installed_becomes_importable_in_both_layouts(self):
         for layout in (("lib", "python3.99", "site-packages"), ("Lib", "site-packages")):
@@ -143,7 +144,8 @@ class ConfigTests(unittest.TestCase):
     def test_a_corrupt_file_is_an_error_that_does_not_quote_it(self):
         path = memconfig.config_path(self.env)
         path.parent.mkdir(parents=True)
-        for text in ('{"uri": "' + self.URI, '["' + self.URI + '"]', json.dumps({"uri": 5})):
+        for text in ('{"uri": "' + self.URI, '["' + self.URI + '"]', json.dumps({"uri": 5}),
+                     json.dumps({"uri": self.URI, "mongo": "x"})):
             with self.subTest(text=text[:20]):
                 path.write_text(text, encoding="utf-8")
                 with self.assertRaises(memconfig.ConfigError) as caught:
@@ -155,6 +157,47 @@ class ConfigTests(unittest.TestCase):
         clean = memconfig.redact(message, self.URI)
         self.assertNotIn("pw-123456", clean)
         self.assertNotIn("pw-123456", memconfig.redact("failed: " + self.URI))
+
+
+class ConnectionTests(unittest.TestCase):
+    NEON = "postgresql://captain:" + "pw-123456@ep-calm-sea-123.eu-central-1.aws.neon.tech/neondb"
+
+    def test_a_hosted_string_without_sslmode_gets_sslmode_require(self):
+        for given in (self.NEON, self.NEON + "?channel_binding=require", "postgres://u:p@db.example.com:6543/x"):
+            with self.subTest(given=given):
+                query = parse_qs(urlsplit(memconfig.connection(given)).query)
+                self.assertEqual(query["sslmode"], ["require"])
+        self.assertIn("channel_binding=require", memconfig.connection(self.NEON + "?channel_binding=require"))
+
+    def test_a_string_that_names_its_sslmode_keeps_it(self):
+        for mode in ("verify-full", "disable"):
+            with self.subTest(mode=mode):
+                given = "%s?sslmode=%s" % (self.NEON, mode)
+                self.assertEqual(memconfig.connection(given), given)
+
+    def test_a_local_database_is_left_as_given(self):
+        for given in ("postgresql://ci:throwaway@127.0.0.1:5432/postgres", "postgresql://u@localhost/x",
+                      "postgresql://u@[::1]:5432/x", "postgresql:///x"):
+            with self.subTest(given=given):
+                self.assertEqual(memconfig.connection(given), given)
+
+    def test_a_mongodb_string_says_memory_moved_to_postgres_and_does_not_quote_it(self):
+        for given in ("mongodb://u:pw-123456@127.0.0.1:27027/x", "mongodb+srv://u:pw-123456@c.mongodb.net/"):
+            with self.subTest(given=given), self.assertRaises(memconfig.ConfigError) as caught:
+                memconfig.connection(given)
+            self.assertIn("/memory:setup", str(caught.exception))
+            self.assertIn("Postgres", str(caught.exception))
+            self.assertNotIn("pw-123456", str(caught.exception))
+
+    def test_any_other_string_is_refused_without_quoting_it(self):
+        for given in ("http://u:pw-123456@x/", "pw-123456", ""):
+            with self.subTest(given=given), self.assertRaises(memconfig.ConfigError) as caught:
+                memconfig.connection(given)
+            self.assertNotIn("pw-123456", str(caught.exception))
+
+    def test_the_pause_mark_is_gone(self):
+        self.assertFalse(hasattr(memconfig, "paused"))
+        self.assertFalse(hasattr(memconfig, "paused_path"))
 
 
 if __name__ == "__main__":

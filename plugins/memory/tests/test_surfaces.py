@@ -7,6 +7,7 @@ import contextlib
 import datetime as dt
 import io
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -146,9 +147,11 @@ class ToolTests(Base):
 
     def test_the_real_entry_point_gives_the_service_the_project_folder(self):
         with tempfile.TemporaryDirectory() as project:
-            env = {"AI_AGENCY_MEMORY_URI": "mongodb://u:p@127.0.0.1/x"}
-            with mock.patch.object(store_module, "MongoStore", lambda uri: self.store):
+            env = {"AI_AGENCY_MEMORY_URI": "postgresql://u:p@db.example.com/x"}
+            opened = []
+            with mock.patch.object(store_module, "PostgresStore", lambda uri: opened.append(uri) or self.store):
                 service = REAL_OPEN(Path(project), env)
+            self.assertEqual(opened, ["postgresql://u:p@db.example.com/x?sslmode=require"])
             self.assertEqual(service.root, Path(project))
             memory_id = service.remember(title="Where", body="It is in `src/gone.py`.")["_id"]
             self.assertEqual(service.get(memory_id)["missingFile"], "src/gone.py")
@@ -370,10 +373,12 @@ class CommandTests(Base):
     def test_nothing_changes_or_removes_an_event(self):
         scripts = PLUGIN / "skills" / "memory-keeping" / "scripts"
         text = (scripts / "store.py").read_text(encoding="utf-8")
-        used = {line.split("self._events.", 1)[1].split("(", 1)[0] for line in text.splitlines()
-                if "self._events." in line}
-        # indexes may be made and dropped; no event is ever updated, replaced or deleted
-        self.assertEqual(used, {"insert_one", "find", "create_index", "drop_index", "index_information"})
+        flat = re.sub(r"\s+", " ", text)
+        # the table and its indexes may be made; no event is ever updated, replaced or deleted
+        used = set(re.findall(r"(\w+ \w+|\w+) (?:IF NOT EXISTS )?memory_events\b", flat))
+        self.assertEqual(used, {"CREATE TABLE", "INSERT INTO", "FROM", "ON"})  # ON: the indexes on the table
+        for verb in ("UPDATE", "DELETE", "TRUNCATE", "DROP", "ALTER", "ON CONFLICT"):
+            self.assertNotRegex(flat, r"\b%s\b[^\"]*memory_events" % verb)
 
 
 if __name__ == "__main__":

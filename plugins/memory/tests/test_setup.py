@@ -1,120 +1,48 @@
 #!/usr/bin/env python3
-"""Setup against a pretend Docker: fresh, repeated, and every way it must stop without deleting data (AC1-4)."""
+"""Setup (#231): the driver in its own environment, the Neon string asked for at a hidden prompt, tested, saved
+and kept out of every output; a string saved before is only checked; no Docker anywhere."""
 
 from __future__ import annotations
 
+import contextlib
+import getpass
+import io
+import os
+import stat
 import sys
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
-from urllib.parse import urlsplit
+from unittest import mock
 
-from helpers import isolated_env
+from helpers import PLUGIN, isolated_env
 import memconfig
 import setup_db
 
-NAME = setup_db.CONTAINER
-VOLUME = setup_db.VOLUME
+PASSWORD = "Hq4" + "-made-up-" + "9zT"  # put together so no file holds a whole password
+NEON = "postgresql://captain:%s@ep-calm-sea-123-pooler.eu-central-1.aws.neon.tech/neondb" % PASSWORD
+SAVED = NEON + "?sslmode=require"
+REAL = setup_db.Setup  # PromptTests patch the module's name; the tool is always the real class
+OLD_LOCAL = {"uri": "mongodb://agent_memory:old-pw-1@127.0.0.1:27027/agent_memory?authSource=admin", "port": 27027}
 
 
 class Machine:
-    """Docker, Python and the database as setup sees them."""
+    """Python and the database as setup sees them."""
 
     def __init__(self):
-        self.docker = "ok"  # "ok" | "missing" | "stopped"
-        self.containers = {}  # name -> {"running", "port", "label"}
-        self.volumes = set()
-        self.users = {}  # volume -> password: the database's users live in the volume
-        self.temporary = set()  # volumes where the temporary setup user is still there
-        self.taken = set()  # ports someone else listens on
-        self.drops_networks = False  # Docker 29.0 to 29.9: a start that fails on the port loses the network
         self.driver = None
         self.can_venv = True
-        self.indexed = set()
+        self.state = {}  # uri -> "ok" | "auth" | a message; a uri not named here is "ok"
+        self.tables = set()
         self.commands = []
-        self.inputs = []
 
     def run(self, cmd, input=None, timeout=None):
         self.commands.append(list(cmd))
-        if input:
-            self.inputs.append(input)
-        if cmd[0] != "docker":
-            return self.python(cmd)
-        if self.docker == "missing":
-            raise FileNotFoundError("docker")
-        if self.docker == "stopped":
-            return 1, "Cannot connect to the Docker daemon"
-        verb = cmd[1]
-        if verb == "version":
-            return 0, "27.3.1"
-        if verb == "volume":
-            return (0, "[{}]") if cmd[-1] in self.volumes else (1, "no such volume")
-        if verb == "container":
-            c = self.containers.get(cmd[-1])
-            if c is None:
-                return 1, "Error: No such container: %s" % cmd[-1]
-            flags = ["true" if c.get(key) else "false" for key in ("running", "frozen")]
-            rest = [c.get("restart", "unless-stopped"), str(c.get("networks", 1)), str(c["port"]), c["label"]]
-            return 0, "|".join(flags + rest)
-        if verb == "run":
-            name = cmd[cmd.index("--name") + 1]
-            port = int(cmd[cmd.index("-p") + 1].split(":")[1])
-            self.volumes.add(cmd[cmd.index("-v") + 1].split(":")[0])
-            self.containers[name] = {"running": port not in self.taken, "port": port, "label": "1",
-                                     "restart": cmd[cmd.index("--restart") + 1]}
-            if port in self.taken:
-                return 125, "Bind for 127.0.0.1:%d failed: port is already allocated" % port
-            return 0, "abc123"
-        if verb == "update":
-            self.containers[cmd[-1]]["restart"] = cmd[cmd.index("--restart") + 1]
-            return 0, cmd[-1]
-        if verb == "stop":
-            self.containers[cmd[-1]]["running"] = False
-            self.containers[cmd[-1]].pop("frozen", None)
-            return 0, cmd[-1]
-        if verb == "unpause":
-            self.containers[cmd[-1]].pop("frozen", None)
-            return 0, cmd[-1]
-        if verb == "start":
-            c = self.containers[cmd[-1]]
-            if c.get("frozen"):
-                return 1, "Error response from daemon: cannot start a paused container, try unpause instead"
-            if c["port"] in self.taken:
-                if self.drops_networks:
-                    c["networks"] = 0
-                return 1, "listen tcp4 127.0.0.1: bind: address already in use"
-            c["running"] = True
-            return 0, cmd[-1]
-        if verb == "network":
-            if cmd[2:4] != ["connect", "bridge"]:
-                raise AssertionError("unexpected docker command %r" % cmd)
-            self.containers[cmd[-1]].pop("networks", None)
-            return 0, ""
-        if verb == "rm":
-            del self.containers[cmd[-1]]
-            return 0, cmd[-1]
-        if verb == "exec":
-            if any(c.get("frozen") and name in cmd for name, c in self.containers.items()):
-                return 1, "Error response from daemon: the container is paused, unpause it before exec"
-            if "-i" in cmd and cmd[-1] == setup_db.REMOVE_SETUP_USER:
-                if VOLUME in self.temporary and self.users.get(VOLUME) == input.strip():
-                    self.temporary.discard(VOLUME)
-                    return 0, setup_db.REMOVED
-                return 0, ""
-            if "-i" in cmd:
-                if VOLUME in self.users:
-                    return 1, "MongoServerError: command createUser requires authentication"
-                self.users[VOLUME] = input.strip()
-                return 0, ""
-            return 0, "1"
-        raise AssertionError("unexpected docker command %r" % cmd)
-
-    def python(self, cmd):
         if cmd[1:3] == ["-m", "venv"]:
             if not self.can_venv:
                 return 1, "The virtual environment was not created successfully because ensurepip is not available."
-            target = Path(cmd[-1])
-            python = memconfig.python_in(target)
+            python = memconfig.python_in(Path(cmd[-1]))
             python.parent.mkdir(parents=True, exist_ok=True)
             python.write_text("", encoding="utf-8")
             self.driver = None
@@ -127,18 +55,11 @@ class Machine:
         raise AssertionError("unexpected command %r" % cmd)
 
     def check(self, uri):
-        parts = urlsplit(uri)
-        running = any(c["running"] and not c.get("frozen") and c.get("networks", 1) and c["port"] == parts.port
-                      for c in self.containers.values())
-        if parts.hostname == "elsewhere":
-            return "ok"
-        if not running:
-            return "down"
-        return "ok" if self.users.get(VOLUME) == parts.password else "auth"
+        return self.state.get(uri, "ok")
 
-    def ensure_indexes(self, uri):
-        new = uri not in self.indexed and not self.indexed
-        self.indexed.add(uri)
+    def ensure_tables(self, uri):
+        new = uri not in self.tables
+        self.tables.add(uri)
         return new
 
 
@@ -150,187 +71,246 @@ class SetupCase(unittest.TestCase):
         self.machine = Machine()
         self.lines = []
 
-    def setup(self, port=None, env=None):
+    def tool(self, env=None):
         self.lines = []
-        tool = setup_db.Setup(env or self.env, run=self.machine.run, check=self.machine.check,
-                              ensure_indexes=self.machine.ensure_indexes,
-                              port_free=lambda p: p not in self.machine.taken,
-                              sleep=lambda s: None, log=self.lines.append)
-        return tool.run(port=port)
+        return REAL(env or self.env, run=self.machine.run, check=self.machine.check,
+                              ensure_tables=self.machine.ensure_tables, log=self.lines.append)
+
+    def setup(self, typed=NEON, connect=False, env=None):
+        self.asked = []
+
+        def ask():
+            self.asked.append(True)
+            return typed
+
+        return self.tool(env).run(ask=ask, connect=connect)
 
     def fails(self, *phrases, **kwargs):
+        before = memconfig.load(self.env)
         with self.assertRaises(setup_db.SetupError) as caught:
             self.setup(**kwargs)
         for phrase in phrases:
             self.assertIn(phrase, str(caught.exception))
-        self.assert_no_data_removed()
+        self.assertNotIn(PASSWORD, str(caught.exception))
+        self.assertEqual(memconfig.load(self.env), before)  # nothing saved on a failure
         return str(caught.exception)
 
-    def assert_no_data_removed(self):
-        for cmd in self.machine.commands:
-            self.assertNotIn(cmd[1:3], (["volume", "rm"], ["volume", "prune"]), cmd)
-            self.assertNotIn("prune", cmd)
-            if cmd[1:2] == ["rm"]:
-                self.assertFalse({"-v", "--volumes", "-fv", "-vf"} & set(cmd), cmd)
-
-    def password(self):
-        return urlsplit(memconfig.load(self.env)["uri"]).password
-
-    def docker_runs(self):
-        return [c for c in self.machine.commands if c[:2] == ["docker", "run"]]
+    def output(self):
+        return "\n".join(self.lines)
 
 
-class FreshAndRepeatTests(SetupCase):
-    def test_a_fresh_setup_builds_everything(self):
+class FreshTests(SetupCase):
+    def test_a_fresh_setup_asks_tests_makes_the_tables_and_saves_the_string(self):
         self.assertTrue(self.setup())
-        run = self.docker_runs()[0]
-        self.assertIn("127.0.0.1:27027:27017", run)
-        self.assertIn(VOLUME + ":/data/db", run)
-        self.assertEqual(run[-2:], [setup_db.IMAGE, "--auth"])
-        self.assertIn("unless-stopped", run)
-        self.assertGreaterEqual(len(self.password()), 24)
-        self.assertEqual(self.machine.users[VOLUME], self.password())
+        self.assertEqual(self.asked, [True])
+        self.assertEqual(memconfig.load(self.env), {"uri": SAVED})
+        self.assertEqual(self.machine.tables, {SAVED})
         self.assertEqual(self.machine.driver, setup_db.pinned_driver())
+        self.assertIn("Restart the session", self.output())
 
-    def test_the_password_is_in_no_output_and_no_argument(self):
+    def test_the_config_file_is_readable_by_its_owner_only(self):
         self.setup()
-        password = self.password()
-        self.assertNotIn(password, "\n".join(self.lines))
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(memconfig.config_path(self.env).stat().st_mode), 0o600)
+
+    def test_the_password_is_in_no_output_and_no_command(self):
+        self.setup()
+        self.assertNotIn(PASSWORD, self.output())
         for cmd in self.machine.commands:
-            self.assertNotIn(password, " ".join(cmd))
-        self.assertIn(password, "".join(self.machine.inputs))
+            self.assertNotIn(PASSWORD, " ".join(cmd))
 
-    def test_running_again_changes_nothing_and_says_so(self):
+    def test_running_again_only_checks_and_says_nothing_changed(self):
         self.setup()
-        before = (memconfig.load(self.env), len(self.docker_runs()), dict(self.machine.users))
-        self.assertFalse(self.setup())
-        self.assertIn("Nothing changed", "\n".join(self.lines))
-        self.assertEqual((memconfig.load(self.env), len(self.docker_runs()), dict(self.machine.users)), before)
+        self.assertFalse(self.setup(typed="unused"))
+        self.assertEqual(self.asked, [])
+        self.assertIn("Nothing changed", self.output())
+        self.assertEqual(memconfig.load(self.env), {"uri": SAVED})
 
-    def test_a_stopped_container_is_started(self):
+    def test_running_again_makes_missing_tables(self):
         self.setup()
-        self.machine.containers[NAME]["running"] = False
+        self.machine.tables.clear()
         self.assertTrue(self.setup())
-        self.assertTrue(self.machine.containers[NAME]["running"])
-        self.assertEqual(len(self.docker_runs()), 1)
+        self.assertIn("Created the tables", self.output())
 
-    def test_a_removed_container_is_recreated_on_the_same_data(self):
+    def test_connect_replaces_the_saved_string(self):
         self.setup()
-        password = self.password()
-        del self.machine.containers[NAME]
-        self.assertTrue(self.setup())
-        self.assertEqual(self.password(), password)
-        self.assertEqual(len(self.docker_runs()), 2)
+        other = NEON.replace("calm-sea", "dry-lake")
+        self.assertTrue(self.setup(typed=other, connect=True))
+        self.assertEqual(memconfig.load(self.env)["uri"], other + "?sslmode=require")
 
-    def test_the_port_can_be_chosen_and_changed_keeping_the_data(self):
-        self.setup(port=28001)
-        password = self.password()
-        self.assertEqual(self.machine.containers[NAME]["port"], 28001)
-        self.assertTrue(self.setup(port=28002))
-        self.assertEqual(self.machine.containers[NAME]["port"], 28002)
-        self.assertEqual(urlsplit(memconfig.load(self.env)["uri"]).port, 28002)
-        self.assertEqual(self.password(), password)
-        self.assertFalse(self.setup())  # the chosen port is remembered
-        self.assert_no_data_removed()
-
-    def test_a_half_finished_run_is_resumed(self):
+    def test_a_leftover_pause_mark_is_removed(self):
+        mark = memconfig.config_path(self.env).with_name("memory.paused")
+        mark.parent.mkdir(parents=True)
+        mark.write_text("paused\n", encoding="utf-8")
         self.setup()
-        del self.machine.users[VOLUME]  # stopped before the user was created
-        self.assertTrue(self.setup())
-        self.assertEqual(self.machine.users[VOLUME], self.password())
+        self.assertFalse(mark.exists())
 
-    def test_a_temporary_user_left_by_an_interrupted_run_is_removed(self):
+    def test_no_docker_command_is_ever_run(self):
+        memconfig.save(OLD_LOCAL, self.env)
         self.setup()
-        self.machine.temporary.add(VOLUME)  # stopped after the memory user was made, before the removal
-        self.assertTrue(self.setup())
-        self.assertEqual(self.machine.temporary, set())
-        self.assertIn("Removed the temporary setup user", "\n".join(self.lines))
-        self.assertFalse(self.setup())
-
-    def test_with_the_environment_variable_docker_is_left_alone(self):
-        env = dict(self.env, AI_AGENCY_MEMORY_URI="mongodb://u:" + "pw-1@elsewhere:27017/db")
-        self.machine.docker = "missing"
-        self.setup(env=env)
         self.assertFalse([c for c in self.machine.commands if c[0] == "docker"])
-        self.assertFalse(memconfig.config_path(env).exists())
-        self.assertNotIn("pw-1", "\n".join(self.lines))
 
 
-class StopTests(SetupCase):
-    def test_docker_missing(self):
-        self.machine.docker = "missing"
-        self.fails("Docker is not installed")
+class OldMongoTests(SetupCase):
+    def test_a_local_mongodb_config_is_kept_aside_and_never_used(self):
+        memconfig.save(OLD_LOCAL, self.env)
+        self.assertTrue(self.setup())
+        self.assertEqual(self.asked, [True])
+        saved = memconfig.load(self.env)
+        self.assertEqual(saved, {"uri": SAVED, "mongo": OLD_LOCAL})
 
-    def test_docker_not_running(self):
-        self.machine.docker = "stopped"
-        self.fails("Docker does not answer")
-
-    def test_a_taken_port(self):
-        self.machine.taken.add(27027)
-        self.fails("port 27027 is taken", "--port")
-        self.assertTrue(self.setup(port=28005))
-
-    def test_a_port_taken_between_the_check_and_the_run(self):
-        self.machine.taken.add(27027)
-        tool = setup_db.Setup(self.env, run=self.machine.run, check=self.machine.check,
-                              ensure_indexes=self.machine.ensure_indexes, port_free=lambda p: True,
-                              sleep=lambda s: None, log=self.lines.append)
-        with self.assertRaises(setup_db.SetupError) as caught:
-            tool.run()
-        self.assertIn("port 27027 is taken", str(caught.exception))
-        self.assertNotIn(NAME, self.machine.containers)  # the half-made container is cleared away
-        self.assertIn(VOLUME, self.machine.volumes)
-        self.assert_no_data_removed()
-
-    def test_a_taken_port_when_starting_again(self):
+    def test_a_hosted_mongodb_config_is_kept_aside_whole(self):
+        hosted = {"uri": "mongodb+srv://c:old-pw-2@cluster0.example.mongodb.net/", "hosted": True,
+                  "local": OLD_LOCAL}
+        memconfig.save(hosted, self.env)
         self.setup()
-        self.machine.containers[NAME]["running"] = False
-        self.machine.taken.add(27027)
-        self.fails("port 27027 is taken")
+        self.assertEqual(memconfig.load(self.env)["mongo"], hosted)
 
-    def test_changing_to_a_taken_port_keeps_the_working_container(self):
+    def test_the_old_config_survives_a_later_connect(self):
+        memconfig.save(OLD_LOCAL, self.env)
         self.setup()
-        self.machine.taken.add(28009)
-        self.fails("port 28009 is taken", port=28009)
-        self.assertEqual(self.machine.containers[NAME]["port"], 27027)
-        self.assertEqual(memconfig.load(self.env)["port"], 27027)
+        self.setup(typed=NEON.replace("calm-sea", "dry-lake"), connect=True)
+        self.assertEqual(memconfig.load(self.env)["mongo"], OLD_LOCAL)
 
-    def test_a_port_out_of_range(self):
-        for port in (0, 65536, -1):
-            self.fails("port", port=port)
-
-    def test_a_volume_whose_password_is_lost(self):
+    def test_the_old_password_is_in_no_output(self):
+        memconfig.save(OLD_LOCAL, self.env)
         self.setup()
-        memconfig.config_path(self.env).unlink()
-        del self.machine.containers[NAME]
-        self.fails(VOLUME, "password", "Nothing was deleted")
-        self.assertIn(VOLUME, self.machine.volumes)
-        self.assertFalse(memconfig.config_path(self.env).exists())
+        self.assertNotIn("old-pw-1", self.output())
 
-    def test_a_password_that_does_not_match_the_volume(self):
+
+class RefusalTests(SetupCase):
+    def test_a_mongodb_string(self):
+        self.fails("Postgres", typed="mongodb+srv://captain:%s@cluster0.example.mongodb.net/" % PASSWORD)
+
+    def test_a_string_that_is_not_a_connection_string(self):
+        for typed in ("https://captain:%s@example.com/" % PASSWORD, PASSWORD, ""):
+            with self.subTest(typed=typed[:8]):
+                self.fails("Postgres", typed=typed)
+
+    def test_a_string_without_a_host_or_a_password(self):
+        for typed in ("postgresql:///neondb", "postgresql://captain@ep-x.neon.tech/neondb"):
+            with self.subTest(typed=typed):
+                self.fails("user and password", typed=typed)
+
+    def test_a_refused_login(self):
+        self.machine.state[SAVED] = "auth"
+        self.fails("refused the login")
+
+    def test_a_database_that_does_not_answer(self):
+        self.machine.state[SAVED] = "the database does not answer"
+        self.fails("does not answer")
+
+    def test_a_failure_keeps_the_previous_config(self):
+        memconfig.save(OLD_LOCAL, self.env)
+        self.machine.state[SAVED] = "auth"
+        self.fails("refused")
+        self.assertEqual(memconfig.load(self.env), OLD_LOCAL)
+
+    def test_a_saved_string_whose_login_is_now_refused(self):
         self.setup()
-        config = memconfig.load(self.env)
-        config["uri"] = config["uri"].replace(self.password(), "x" * 32)
-        memconfig.save(config, self.env)
-        message = self.fails("does not match", "Nothing was deleted", "requires authentication")
-        self.assertNotIn("x" * 32, message)
+        self.machine.state[SAVED] = "auth"
+        self.fails("refused the login", "--connect")
 
-    def test_a_container_setup_did_not_create(self):
-        self.machine.containers[NAME] = {"running": True, "port": 27027, "label": ""}
-        self.fails("did not create")
-        self.assertIn(NAME, self.machine.containers)
+    def test_python_that_cannot_make_an_environment(self):
+        self.machine.can_venv = False
+        self.fails("python3-venv")
+        self.assertEqual(self.asked, [])
 
     def test_a_corrupt_config(self):
         path = memconfig.config_path(self.env)
         path.parent.mkdir(parents=True)
         path.write_text("{", encoding="utf-8")
-        self.fails(str(path))
+        with self.assertRaises(setup_db.SetupError) as caught:
+            self.setup()
+        self.assertIn("Nothing was deleted", str(caught.exception))
         self.assertEqual(path.read_text(encoding="utf-8"), "{")
 
-    def test_python_that_cannot_make_an_environment(self):
-        self.machine.can_venv = False
-        self.fails("python3-venv")
-        self.assertFalse(self.docker_runs())
+
+class EnvironmentVariableTests(SetupCase):
+    def test_the_database_in_the_variable_is_checked_and_nothing_is_asked_or_saved(self):
+        env = dict(self.env, AI_AGENCY_MEMORY_URI="postgresql://ci:x@127.0.0.1:5432/postgres")
+        self.assertTrue(self.setup(env=env))
+        self.assertEqual(self.asked, [])
+        self.assertEqual(memconfig.load(self.env), {})
+        self.assertEqual(self.machine.tables, {"postgresql://ci:x@127.0.0.1:5432/postgres"})
+
+    def test_a_mongodb_string_in_the_variable_is_refused(self):
+        env = dict(self.env, AI_AGENCY_MEMORY_URI="mongodb://u:p@127.0.0.1:27027/x")
+        with self.assertRaises(setup_db.SetupError) as caught:
+            self.setup(env=env)
+        self.assertIn("Postgres", str(caught.exception))
+
+    def test_connect_is_refused_while_the_variable_would_win(self):
+        env = dict(self.env, AI_AGENCY_MEMORY_URI="postgresql://ci:x@127.0.0.1:5432/postgres")
+        with self.assertRaises(setup_db.SetupError) as caught:
+            self.setup(env=env, connect=True)
+        self.assertIn("unset it first", str(caught.exception))
+
+
+class PromptTests(SetupCase):
+    def main(self, argv=(), tty=True, typed=NEON, getpass_side_effect=None):
+        out, err = io.StringIO(), io.StringIO()
+        stdin = mock.Mock()
+        stdin.isatty.return_value = tty
+        ask = mock.patch("getpass.getpass", return_value=typed, side_effect=getpass_side_effect)
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(sys, "stdin", stdin), \
+                ask as asked, mock.patch.object(setup_db, "Setup", side_effect=lambda env: self.tool(env=env)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = setup_db.main(list(argv))
+        return code, out.getvalue() + err.getvalue() + self.output(), asked
+
+    def test_the_string_is_typed_at_a_hidden_prompt_and_saved(self):
+        code, output, ask = self.main()
+        self.assertEqual(code, 0, output)
+        ask.assert_called_once()
+        self.assertNotIn(PASSWORD, output)
+        self.assertEqual(memconfig.load(self.env), {"uri": SAVED})
+
+    def test_without_a_terminal_nothing_is_asked_and_the_user_is_told_how(self):
+        code, output, ask = self.main(tty=False)
+        self.assertEqual(code, 1)
+        ask.assert_not_called()
+        self.assertIn("! python", output)
+        self.assertIn(str(Path(setup_db.__file__).resolve()), output)
+        self.assertFalse(memconfig.config_path(self.env).exists())
+
+    def test_without_a_terminal_a_saved_string_is_still_checked(self):
+        memconfig.save({"uri": SAVED}, self.env)
+        code, output, ask = self.main(tty=False)
+        self.assertEqual(code, 0, output)
+        ask.assert_not_called()
+
+    def test_a_terminal_that_cannot_hide_the_input_stops_before_anything_is_typed_in(self):
+        def echoing(prompt):
+            warnings.warn("Can not control echo on the terminal.", getpass.GetPassWarning)
+            return NEON
+
+        code, output, _ = self.main(getpass_side_effect=echoing)
+        self.assertEqual(code, 1)
+        self.assertNotIn(PASSWORD, output)
+        self.assertFalse(memconfig.config_path(self.env).exists())
+
+    def test_a_bad_string_is_reported_without_it(self):
+        code, output, _ = self.main(typed="https://captain:%s@example.com/" % PASSWORD)
+        self.assertEqual(code, 1)
+        self.assertNotIn(PASSWORD, output)
+
+    def test_pause_and_resume_are_gone(self):
+        for flag in ("--pause", "--resume", "--atlas", "--port"):
+            with self.subTest(flag=flag), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    setup_db.main([flag])
+
+
+class RealCheckTests(unittest.TestCase):
+    def test_a_database_that_does_not_answer_is_reported_as_such(self):
+        try:
+            import psycopg  # noqa: F401
+        except ImportError:
+            self.skipTest("psycopg is not installed")
+        state = setup_db.check_database("postgresql://u:%s@127.0.0.1:1/x" % PASSWORD)
+        self.assertIn("does not answer", state)
+        self.assertNotIn(PASSWORD, state)
 
 
 class RunCommandTests(unittest.TestCase):
@@ -345,16 +325,22 @@ class RunCommandTests(unittest.TestCase):
         code, out = self.run_python(3)
         self.assertEqual(code, 3)
         self.assertIn("WARNING: bad config", out)
-        self.assertIn("true|1|1", out)
 
 
 class PinTests(unittest.TestCase):
-    def test_the_driver_and_the_image_are_pinned(self):
+    def test_the_driver_is_pinned_and_nothing_else_is_installed(self):
         self.assertRegex(setup_db.pinned_driver(), r"^\d+\.\d+\.\d+$")
-        self.assertRegex(setup_db.IMAGE, r"^mongo:\d+\.\d+\.\d+$")
         lines = [line for line in setup_db.REQUIREMENTS.read_text(encoding="utf-8").splitlines()
                  if line.strip() and not line.startswith("#")]
-        self.assertEqual(lines, ["pymongo==" + setup_db.pinned_driver()])
+        self.assertEqual(lines, ["psycopg[binary]==" + setup_db.pinned_driver()])
+
+    def test_no_docker_or_mongodb_is_left_in_the_plugin_code(self):
+        for path in list((PLUGIN / "skills").rglob("*.py")) + list((PLUGIN / "mcp").rglob("*.py")) \
+                + list((PLUGIN / "scripts").rglob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(path=path.name):
+                self.assertNotIn("docker", text.lower())
+                self.assertNotIn("pymongo", text)
 
 
 if __name__ == "__main__":

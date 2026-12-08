@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""The same promises against a real, throwaway MongoDB (AC6, AC7, AC8, AC10).
+"""The same promises against a real, throwaway Postgres (#231).
 
-Runs when AI_AGENCY_MEMORY_TEST_URI names the server (no database in the path)
-and pymongo is importable; otherwise every test is reported as skipped. With
+Runs when AI_AGENCY_MEMORY_TEST_URI names a Postgres server and a login that may
+create databases, and psycopg is importable; otherwise every test is reported as
+skipped. Each test gets a database of its own, dropped afterwards. With
 AI_AGENCY_MEMORY_TEST_REQUIRED set, as in the CI database job, a skip is a failure.
 """
 
@@ -32,15 +33,16 @@ import store as store_module
 
 SERVER_URI = os.environ.get("AI_AGENCY_MEMORY_TEST_URI")
 REQUIRED = bool(os.environ.get("AI_AGENCY_MEMORY_TEST_REQUIRED"))
+EVERY = [{}]  # one empty clause: every memory, whoever may see it
 
 
 def why_not():
     if not SERVER_URI:
         return "AI_AGENCY_MEMORY_TEST_URI is not set"
     try:
-        import pymongo  # noqa: F401
+        import psycopg  # noqa: F401
     except ImportError:
-        return "pymongo is not installed"
+        return "psycopg is not installed"
     return None
 
 
@@ -53,32 +55,47 @@ class PreconditionTests(unittest.TestCase):
             self.assertIsNone(REASON)
 
 
-def _stages(plan):
-    """Every stage name in an explained plan."""
-    if isinstance(plan, dict):
-        own = [plan["stage"]] if isinstance(plan.get("stage"), str) else []
-        return own + [name for value in plan.values() for name in _stages(value)]
-    if isinstance(plan, list):
-        return [name for item in plan for name in _stages(item)]
-    return []
+def _with_database(uri, name):
+    parts = urlsplit(uri)
+    return urlunsplit((parts.scheme, parts.netloc, "/" + name, parts.query, ""))
 
 
 @unittest.skipIf(REASON is not None, "database tests skipped: %s" % REASON)
-class MongoTests(unittest.TestCase):
+class PostgresTests(unittest.TestCase):
     def setUp(self):
-        self.database = "agent_memory_test_" + secrets.token_hex(4)
-        parts = urlsplit(SERVER_URI)
-        self.uri = urlunsplit((parts.scheme, parts.netloc, "/" + self.database, parts.query, ""))
-        self.store = store_module.MongoStore(self.uri)
+        import psycopg
+        self.name = "agent_memory_test_" + secrets.token_hex(4)
+        self.admin = psycopg.connect(SERVER_URI, autocommit=True)
+        self.addCleanup(self.admin.close)
+        self.admin.execute("CREATE DATABASE %s" % self.name)
+        self.addCleanup(lambda: self.admin.execute("DROP DATABASE IF EXISTS %s WITH (FORCE)" % self.name))
+        self.uri = _with_database(SERVER_URI, self.name)
+        self.store = store_module.PostgresStore(self.uri)
         self.addCleanup(self.store.close)
-        self.addCleanup(lambda: self.store.database.client.drop_database(self.database))
         self.assertTrue(self.store.ensure_indexes())
+        self.raw = psycopg.connect(self.uri, autocommit=True)
+        self.addCleanup(self.raw.close)
         self.mine = memory.Memory(self.store, "github.com/o/mine")
         self.other = memory.Memory(self.store, "github.com/o/other")
 
-    def test_indexes_are_created_once(self):
+    def sql(self, statement, *params):
+        self.raw.execute(statement, params)
+
+    def row(self, memory_id):
+        return self.store.get(EVERY, memory_id)
+
+    def rows(self):
+        return sorted(self.store.everything(EVERY), key=lambda d: d["_id"])
+
+    def test_the_tables_and_indexes_are_created_once(self):
         self.assertFalse(self.store.ensure_indexes())
         self.store.check()
+
+    def test_a_partly_made_schema_is_completed(self):
+        self.sql("DROP INDEX memories_search")
+        self.sql("DROP TABLE memory_events")
+        self.assertTrue(self.store.ensure_indexes())
+        self.assertFalse(self.store.ensure_indexes())
 
     def test_save_search_read_delete(self):
         a = self.mine.remember(title="Deploy window", body="Fridays are frozen.", tags=["release"])
@@ -87,10 +104,12 @@ class MongoTests(unittest.TestCase):
         self.assertEqual([d["_id"] for d in self.mine.recall("release")], [a["_id"]])
         self.assertEqual([d["_id"] for d in self.mine.recall("frozen")], [a["_id"]])
         self.assertEqual(self.mine.recall("zebra"), [])
-        for odd in ('"', "-deploy", "--", '-"x"', "$ne", "{}"):
+        for odd in ('"', "-deploy", "--", '-"x"', "$ne", "{}", "a & b", "x | y", "!z", "(", "':*", "\\", "the"):
             with self.subTest(query=odd):
                 self.mine.recall(odd)  # operators and braces are plain words, never an error
         self.assertEqual({d["_id"] for d in self.mine.recall("-deploy")}, {a["_id"], b["_id"]})
+        self.assertEqual({d["_id"] for d in self.mine.recall("zebra deploy")}, {a["_id"], b["_id"]})  # any word
+        self.assertEqual({d["_id"] for d in self.mine.recall("deploys")}, {a["_id"], b["_id"]})  # stemmed
         self.assertNotIn("score", self.mine.recall("deploy")[0])
         got = self.mine.get(a["_id"])
         self.assertEqual(got["body"], "Fridays are frozen.")
@@ -103,14 +122,26 @@ class MongoTests(unittest.TestCase):
         with self.assertRaises(memory.NotFound):
             self.mine.get(a["_id"])
 
+    def test_search_ranks_title_then_tags_then_body(self):
+        body = self.mine.remember(title="One", body="kestrel")
+        tags = self.mine.remember(title="Two", body="x", tags=["kestrel"])
+        title = self.mine.remember(title="Kestrel", body="x")
+        self.assertEqual([d["_id"] for d in self.mine.recall("kestrel")], [title["_id"], tags["_id"], body["_id"]])
+
+    def test_a_memory_reads_back_as_it_was_saved(self):
+        saved = self.mine.remember(title="Ünïcode 漢字", body="line one\nline two", tags=["a", "b"],
+                                   agent="developer", session="s1")
+        self.assertEqual(self.row(saved["_id"]), dict(saved))
+        self.assertEqual(self.row(saved["_id"])["confirmedAt"].utcoffset(), dt.timedelta(0))
+
     def test_the_newest_and_the_pinned_come_first(self):
         first = self.mine.remember(title="first", body="x")
         second = self.mine.remember(title="second", body="x")
-        # two saves can land in the same millisecond, MongoDB's precision, so the older one is dated back
-        self.store.database["memories"].update_one(
-            {"_id": first["_id"]}, {"$set": {"confirmedAt": second["confirmedAt"] - dt.timedelta(minutes=1)}})
+        # two saves can land in the same millisecond, the precision kept, so the older one is dated back
+        self.sql("UPDATE memories SET confirmed_at = %s WHERE id = %s",
+                 second["confirmedAt"] - dt.timedelta(minutes=1), first["_id"])
         self.assertEqual([d["_id"] for d in self.mine.recall("")], [second["_id"], first["_id"]])
-        self.store.database["memories"].update_one({"_id": first["_id"]}, {"$set": {"pinned": True}})
+        self.sql("UPDATE memories SET pinned = true WHERE id = %s", first["_id"])
         self.assertEqual(self.mine.recall("")[0]["_id"], first["_id"])
 
     def test_an_export_imports_back_exactly_and_never_over_an_existing_id(self):
@@ -118,21 +149,21 @@ class MongoTests(unittest.TestCase):
         wide = self.other.remember(title="Crew", body="x")
         self.other.share(wide["_id"], 1, "crew", approved=True)
         self.mine.get(own["_id"], agent="developer")  # sets usedAt
-        collection = self.store.database["memories"]
-        before = sorted(collection.find(), key=lambda d: d["_id"])
+        before = self.rows()
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "m.json"
             target.write_text(records.export_json("github.com/o/mine", self.mine.export("developer")),
                               encoding="utf-8")
             docs, _ = memimport.read(target)
-        collection.delete_many({})
+        self.sql("DELETE FROM memories")
         done = self.mine.import_memories(docs, approved_crew=True)
         self.assertEqual(len(done["add"]), 2)
-        self.assertEqual(sorted(collection.find(), key=lambda d: d["_id"]), before)
+        self.assertEqual(self.rows(), before)
         self.assertIsNone(self.mine.warning)
         self.assertEqual(self.store.existing([own["_id"], "0" * 16]), {own["_id"]})
+        self.assertEqual(self.store.existing([]), set())
         self.assertFalse(self.store.add(dict(own, title="changed")))
-        self.assertEqual(sorted(collection.find(), key=lambda d: d["_id"]), before)
+        self.assertEqual(self.rows(), before)
         self.assertEqual(self.mine.history(own["_id"], agent="developer")[0]["action"], "import")
 
     def test_projects_do_not_see_each_other(self):
@@ -160,7 +191,6 @@ class MongoTests(unittest.TestCase):
                                      everything - {own["_id"]})
                 self.assertEqual([d["_id"] for d in self.other.recall(query, agent="developer")], [wide["_id"]])
                 self.assertEqual(len(self.mine.recall(query, agent="developer", limit=2)), 2)
-        self.assertEqual(self.mine.recall("deploy", agent="developer", limit=1)[0]["_id"] in everything, True)
         self.assertNotIn("score", self.mine.recall("deploy")[0])
         self.assertEqual((self.mine.count(), self.other.count()), (2, 1))
         for action in (self.mine.get, self.mine.forget):
@@ -185,6 +215,9 @@ class MongoTests(unittest.TestCase):
                          ["forget", "share", "update", "remember"])
         self.assertEqual([e["action"] for e in self.mine.history(doc["_id"])], ["forget", "share"])
         self.assertEqual([e["action"] for e in self.other.history()], ["forget", "share"])
+        shared_event = self.mine.history(doc["_id"])[1]
+        self.assertEqual(shared_event["fromScope"], "agent")
+        self.assertNotIn("fromScope", self.mine.history(doc["_id"])[0])
         records.result_json(events=[records.event_view(e) for e in self.mine.history()])
         self.assertEqual([e["memory"] for e in self.mine.history(unrelated["_id"])], [unrelated["_id"]])
         self.assertEqual(len(self.mine.history(limit=1)), 1)
@@ -195,7 +228,7 @@ class MongoTests(unittest.TestCase):
         outcomes = []
 
         def write(number):
-            with contextlib.closing(store_module.MongoStore(self.uri)) as store:
+            with contextlib.closing(store_module.PostgresStore(self.uri)) as store:
                 service = memory.Memory(store, "github.com/o/mine")
                 start.wait(timeout=30)
                 try:
@@ -230,9 +263,7 @@ class MongoTests(unittest.TestCase):
         self.assertEqual([d["_id"] for d in self.mine.recall("kestrel")], [strong["_id"], weak["_id"]])
         self.assertEqual([d["_id"] for d in self.mine.recall("kestrel", limit=1)], [strong["_id"]])
 
-    def test_search_cuts_a_projects_surplus_matches_by_score(self):
-        # Unsorted matches come back in an order that differs between MongoDB processes. Three strong ones among
-        # thirty weak ones make it very unlikely that such an order keeps exactly the strong three.
+    def test_search_cuts_the_surplus_matches_by_score(self):
         strong = set()
         for n in range(33):
             if n in (15, 16, 17):
@@ -248,7 +279,7 @@ class MongoTests(unittest.TestCase):
         def raced(visible, memory_id):
             found = read(visible, memory_id)
             self.store.get = read
-            self.store.database["memories"].update_one({"_id": memory_id}, {"$inc": {"version": 3}})
+            self.sql("UPDATE memories SET version = version + 3 WHERE id = %s", memory_id)
             return found
 
         self.store.get = raced
@@ -261,19 +292,18 @@ class MongoTests(unittest.TestCase):
     def test_a_stale_memory_stays_marked_through_reads_until_it_is_confirmed(self):
         doc = self.mine.remember(title="Sprint goal", body="Ship it.", type="status")
         kept = self.mine.remember(title="Port", body="Use 8080.")
-        collection = self.store.database["memories"]
         ago = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=91)
-        collection.update_one({"_id": doc["_id"]}, {"$set": {"confirmedAt": ago}})
-        collection.update_one({"_id": kept["_id"]},
-                              {"$set": {"confirmedAt": ago, "usedAt": ago + dt.timedelta(days=2)}})
+        self.sql("UPDATE memories SET confirmed_at = %s WHERE id = %s", ago, doc["_id"])
+        self.sql("UPDATE memories SET confirmed_at = %s, used_at = %s WHERE id = %s",
+                 ago, ago + dt.timedelta(days=2), kept["_id"])
         for _ in range(2):
             self.assertTrue(records.read_view(self.mine.get(doc["_id"]))["unverified"])
-        self.assertIsNone(collection.find_one({"_id": doc["_id"]})["usedAt"])
+        self.assertIsNone(self.row(doc["_id"])["usedAt"])
         self.assertIn("(status, unverified) Sprint goal", self.mine.index())
         self.assertTrue(records.summary(self.mine.recall("sprint")[0])["unverified"])
         # a fact read 89 days ago is still in use, and this read renews that
         self.assertNotIn("unverified", records.read_view(self.mine.get(kept["_id"])))
-        self.assertGreater(collection.find_one({"_id": kept["_id"]})["usedAt"], ago + dt.timedelta(days=90))
+        self.assertGreater(self.row(kept["_id"])["usedAt"], ago + dt.timedelta(days=90))
         with self.assertRaises(memory.StaleVersion):
             self.mine.confirm(doc["_id"], 2)
         self.assertNotIn("unverified", records.summary(self.mine.confirm(doc["_id"], 1)))
@@ -283,11 +313,10 @@ class MongoTests(unittest.TestCase):
     def test_an_archived_memory_is_hidden_until_it_is_restored(self):
         doc = self.mine.remember(title="Kestrel goal", body="kestrel", type="status", tags=["kestrel"])
         live = self.mine.remember(title="Kestrel port", body="kestrel")
-        collection = self.store.database["memories"]
         ago = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=61)
-        collection.update_one({"_id": doc["_id"]}, {"$set": {"confirmedAt": ago}})
+        self.sql("UPDATE memories SET confirmed_at = %s WHERE id = %s", ago, doc["_id"])
         self.assertEqual([c["id"] for c in self.mine.clean()], [doc["_id"]])
-        before = collection.find_one({"_id": doc["_id"]})
+        before = self.row(doc["_id"])
         self.mine.archive(doc["_id"], 1)
         for query in ("kestrel", ""):
             with self.subTest(query=query):
@@ -301,12 +330,12 @@ class MongoTests(unittest.TestCase):
             target = Path(tmp) / "m.json"
             target.write_text(records.export_json("github.com/o/mine", self.mine.export()), encoding="utf-8")
             docs, _ = memimport.read(target)
-        away = collection.find_one({"_id": doc["_id"]})
-        collection.delete_many({})
+        away = self.row(doc["_id"])
+        self.sql("DELETE FROM memories")
         self.mine.import_memories(docs)
-        self.assertEqual(collection.find_one({"_id": doc["_id"]}), away)
+        self.assertEqual(self.row(doc["_id"]), away)
         self.mine.restore(doc["_id"], 2)
-        self.assertEqual(collection.find_one({"_id": doc["_id"]}), dict(before, version=3))
+        self.assertEqual(self.row(doc["_id"]), dict(before, version=3))
         self.assertEqual(self.mine.count(), 2)
 
     def test_a_cleanup_points_out_repeated_and_out_of_date_memories(self):
@@ -316,9 +345,8 @@ class MongoTests(unittest.TestCase):
             older = service.remember(title="Seed rule", body=body + " extra")["_id"]
             newer = service.remember(title="Seed rule", body=body)["_id"]
             moved = service.remember(title="Where", body="It lives in `src/gone.py`.")["_id"]
-            collection = self.store.database["memories"]
-            collection.update_one({"_id": older}, {"$set": {"confirmedAt": dt.datetime.now(dt.timezone.utc)
-                                                            - dt.timedelta(days=1)}})
+            self.sql("UPDATE memories SET confirmed_at = %s WHERE id = %s",
+                     dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1), older)
             found = {c["id"]: c for c in service.clean()}
             self.assertEqual({k: v["suggestion"] for k, v in found.items()}, {older: "merge", moved: "review"})
             self.assertEqual((found[older]["by"], found[moved]["reason"]),
@@ -327,27 +355,24 @@ class MongoTests(unittest.TestCase):
             self.assertIn("`src/gone.py` is gone", service.index())
             done = service.archive(older, 1, by=newer)
             self.assertEqual(done["supersededBy"], newer)
-            self.assertEqual(collection.find_one({"_id": older})["supersededBy"], newer)
+            self.assertEqual(self.row(older)["supersededBy"], newer)
             self.assertEqual([c["id"] for c in service.clean()], [moved])
             service.restore(older, 2)
-            self.assertIsNone(collection.find_one({"_id": older})["supersededBy"])
+            self.assertIsNone(self.row(older)["supersededBy"])
 
     def test_a_cleanup_deletes_what_is_due_or_leaked_and_nothing_else(self):
-        collection = self.store.database["memories"]
         due, young, legacy, live = (self.mine.remember(title="Kestrel %d" % n, body="x")["_id"] for n in range(4))
         for memory_id in (due, young, legacy):
             self.mine.archive(memory_id, 1)
         now = dt.datetime.now(dt.timezone.utc)
-        collection.update_one({"_id": due}, {"$set": {"purgeAt": now - dt.timedelta(seconds=5)}})
-        self.store.database["memory_events"].update_many(
-            {"memory": due}, {"$set": {"at": now - dt.timedelta(days=90, seconds=5)}})  # its whole history
-        collection.update_one({"_id": legacy}, {"$set": {"purgeAt": None}})  # as 0.7.0 archived it
+        self.sql("UPDATE memories SET purge_at = %s WHERE id = %s", now - dt.timedelta(seconds=5), due)
+        self.sql("UPDATE memory_events SET at = %s WHERE memory = %s", now - dt.timedelta(days=90, seconds=5), due)
+        self.sql("UPDATE memories SET purge_at = NULL WHERE id = %s", legacy)  # as 0.7.0 archived it
         self.assertEqual([c["id"] for c in self.mine.clean()], [due])
-        self.store.database["memory_events"].update_many(
-            {"memory": legacy}, {"$set": {"at": now - dt.timedelta(days=95)}})
+        self.sql("UPDATE memory_events SET at = %s WHERE memory = %s", now - dt.timedelta(days=95), legacy)
         self.assertEqual([c["id"] for c in self.mine.clean()], [legacy, due])
         value = "hunter2" + "pass"  # made up
-        collection.update_one({"_id": live}, {"$set": {"body": "password=" + value}})
+        self.sql("UPDATE memories SET body = %s WHERE id = %s", "password=" + value, live)
         listed = self.mine.clean()
         self.assertEqual([c["id"] for c in listed], [live, legacy, due])
         self.assertNotIn(value, records.result_json(candidates=listed))
@@ -357,12 +382,12 @@ class MongoTests(unittest.TestCase):
             self.mine.purge(due, 1)
         for memory_id, version in ((live, 1), (legacy, 2), (due, 2)):
             self.mine.purge(memory_id, version)
-        self.assertEqual([d["_id"] for d in collection.find()], [young])
+        self.assertEqual([d["_id"] for d in self.rows()], [young])
         self.assertEqual(self.mine.history(live)[0]["action"], "forget")
-        self.assertNotIn(value, repr(list(self.store.database["memory_events"].find())))
+        logged = self.raw.execute("SELECT * FROM memory_events").fetchall()
+        self.assertNotIn(value, repr(logged))
 
     def test_events_of_the_same_instant_are_still_newest_first(self):
-        self.store.database["memory_events"].drop_indexes()  # they end in the same order, and would hide the sort
         with mock.patch.object(records, "dt", Frozen):
             doc = self.mine.remember(title="Seed", body="1")
             self.mine.update(doc["_id"], 1, body="2")
@@ -376,78 +401,52 @@ class MongoTests(unittest.TestCase):
         self.assertEqual([e["action"] for e in self.mine.history(doc["_id"])], newest_first)
         self.assertEqual([e["action"] for e in self.mine.history(limit=2)], newest_first[:2])
 
-    def test_history_reads_its_indexes_in_order_without_sorting_the_log(self):
+    def test_history_is_newest_first_across_every_visible_scope(self):
         start = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
         events = []
-        for n in range(6000):
+        for n in range(3000):
             scope = ("project", "agent", "crew")[n % 3]
             events.append({"_id": "%016x" % n, "action": "update", "memory": "m%d" % (n % 50), "scope": scope,
                            "project": "github.com/o/%s" % ("mine" if n % 2 else "other"),
                            "owner": ("developer", "qa")[n % 5 % 2], "actor": "user", "session": None,
                            "version": n % 7 + 1, "at": start + dt.timedelta(milliseconds=n // 4)})
-        self.store.database["memory_events"].insert_many(events)
+        for event in events:
+            self.store.log(event)
         for role in (None, "developer"):
-            with self.subTest(role=role):
-                visible = records.visible_events("github.com/o/mine", role)
-                plan = self.store._event_cursor(visible, None, 50).explain()["queryPlanner"]["winningPlan"]
-                stages = _stages(plan)
-                self.assertIn("IXSCAN", stages)
-                self.assertNotIn("SORT", stages, stages)
-                seen = [e for e in events if FakeStore.matches(e, visible)]
-                for key, direction in reversed(store_module.EVENT_ORDER):
-                    seen.sort(key=lambda e, k=key: e[k], reverse=direction < 0)
-                found = self.store.events(visible, None, 50)
-                keys = [key for key, _ in store_module.EVENT_ORDER]
-                self.assertEqual([[e[k] for k in keys] for e in found], [[e[k] for k in keys] for e in seen[:50]])
+            for memory_id in (None, "m7"):
+                with self.subTest(role=role, memory=memory_id):
+                    visible = records.visible_events("github.com/o/mine", role)
+                    seen = [e for e in events if FakeStore.matches(e, visible)
+                            and (memory_id is None or e["memory"] == memory_id)]
+                    for key, direction in reversed(store_module.EVENT_ORDER):
+                        seen.sort(key=lambda e, k=key: e[k], reverse=direction < 0)
+                    found = self.store.events(visible, memory_id, 50)
+                    self.assertEqual(found, seen[:50])
 
-    def test_a_0_2_0_database_gets_the_new_log_indexes_and_loses_the_old(self):
-        log = self.store.database["memory_events"]
-        self.store.database.client.drop_database(self.database)
-        self.store.ensure_indexes()
-        for name in list(log.index_information()):
-            if name != "_id_":
-                log.drop_index(name)
-        log.create_index([("project", 1), ("at", -1)], name="project_events")
-        log.create_index([("scope", 1), ("at", -1)], name="scope_events")
-        log.create_index([("memory", 1), ("at", -1)], name="memory_events")
-        self.assertTrue(self.store.ensure_indexes())
-        self.assertEqual(set(log.index_information()),
-                         {"_id_", "events_by_project", "events_by_role", "events_by_scope", "events_by_memory"})
-        self.assertFalse(self.store.ensure_indexes())
-
-    def test_a_phase_one_database_is_upgraded_without_losing_a_memory(self):
-        # as 0.1.x left it: the two memory indexes, no log, and documents with project scope at version 1
-        self.store.database.client.drop_database(self.database)
-        old = records.build("github.com/o/mine", "Old fact", "Saved before roles.", owner="developer",
-                            source={"agent": "developer"})
-        self.store.database["memories"].create_index(
-            [("project", 1), ("title", "text"), ("body", "text"), ("tags", "text")],
-            name="project_text", weights={"title": 10, "tags": 5, "body": 1})
-        self.store.database["memories"].create_index(
-            [("project", 1), ("pinned", -1), ("confirmedAt", -1)], name="project_recent")
-        self.store.database["memories"].insert_one(dict(old))
-        self.assertTrue(self.store.ensure_indexes())
-        self.assertFalse(self.store.ensure_indexes())
-        self.assertEqual([d["_id"] for d in self.mine.recall("old")], [old["_id"]])
-        found = self.mine.get(old["_id"])
-        self.assertEqual((found["scope"], found["version"]), ("project", 1))
-        self.assertEqual(self.mine.update(old["_id"], 1, body="Updated.")["version"], 2)
-
-    def test_a_wrong_password_is_a_login_failure_not_a_crash(self):
+    def test_a_wrong_password_is_a_login_failure_and_never_shows_it(self):
         parts = urlsplit(self.uri)
         host = parts.netloc.rsplit("@", 1)[-1]
-        bad = urlunsplit((parts.scheme, "nobody:wrong-pw-1@" + host, parts.path, "authSource=admin", ""))
+        bad = urlunsplit((parts.scheme, "nobody:wrong-pw-1@" + host, parts.path, parts.query, ""))
         with self.assertRaises(store_module.AuthFailed) as caught:
-            with contextlib.closing(store_module.MongoStore(bad)) as store:
+            with contextlib.closing(store_module.PostgresStore(bad)) as store:
                 store.check()
         self.assertNotIn("wrong-pw-1", str(caught.exception))
+
+    def test_a_database_error_never_shows_the_password(self):
+        password = urlsplit(self.uri).password
+        self.sql("DROP TABLE memories")
+        with self.assertRaises(store_module.Unavailable) as caught:
+            self.store.check()
+        self.assertIn("error 42P01", str(caught.exception))
+        if password:
+            self.assertNotIn(password, str(caught.exception))
 
     def test_the_hook_gives_up_on_a_down_database_well_inside_its_timeout(self):
         hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         allowed = hooks["hooks"]["SessionStart"][0]["hooks"][0]["timeout"]
         with tempfile.TemporaryDirectory() as tmp:
-            env = isolated_env(Path(tmp), AI_AGENCY_MEMORY_URI="mongodb://u:p@127.0.0.1:1/x",
-                               CLAUDE_PROJECT_DIR=tmp)
+            env = isolated_env(Path(tmp), AI_AGENCY_MEMORY_URI="postgresql://u:p@127.0.0.1:1/x",
+                               CLAUDE_PROJECT_DIR=tmp, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
             started = time.monotonic()
             done = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "session_index.py")], env=env, cwd=tmp,
                                   input="{}", capture_output=True, text=True, encoding="utf-8", timeout=120)
@@ -458,7 +457,7 @@ class MongoTests(unittest.TestCase):
 
     def test_a_database_that_is_down(self):
         with self.assertRaises(store_module.Unavailable) as caught:
-            with contextlib.closing(store_module.MongoStore("mongodb://127.0.0.1:1/x")) as store:
+            with contextlib.closing(store_module.PostgresStore("postgresql://u:p@127.0.0.1:1/x")) as store:
                 store.check()
         self.assertIn("does not answer", str(caught.exception))
 

@@ -1,11 +1,12 @@
 ---
 name: memory-keeping
-description: Keeps facts about a project across sessions in a local MongoDB - proposes facts worth keeping and saves one only when the user asks or confirms it, for one role, the project or the whole crew, lists and searches what is saved, reads, changes, confirms, shares and deletes it, marks old facts unverified, cleans up by archiving or deleting what the user approves and restores what was archived, shows who changed what, and sets the database up. Use when the user asks to remember, save, update, confirm, share, archive, restore or forget something or to clean up old memories, asks what was remembered or decided in an earlier session or who changed it, wants to search saved memories, or needs to set up or check persistent memory, and at the start of a session that has no memory list yet.
+description: Keeps facts about a project across sessions in a hosted Neon (Postgres) database - proposes facts worth keeping and saves one only when the user asks or confirms it, for one role, the project or the whole crew, lists and searches what is saved, reads, changes, confirms, shares and deletes it, marks old facts unverified, cleans up by archiving or deleting what the user approves and restores what was archived, shows who changed what, and sets the database up. Use when the user asks to remember, save, update, confirm, share, archive, restore or forget something or to clean up old memories, asks what was remembered or decided in an earlier session or who changed it, wants to search saved memories, or needs to set up or check persistent memory, and at the start of a session that has no memory list yet.
 ---
 
 # Memory keeping
 
-One memory is one fact, kept in a local MongoDB so a later session has it. The
+One memory is one fact, kept in a hosted Neon (Postgres) database so a later
+session has it. The
 project is the repository's `origin` remote, or its root directory when there is
 none.
 
@@ -189,12 +190,6 @@ what it would add and what it left out, and why: show that list, and pass
 `--approved` with the code it printed last only after they say yes. A section that
 looks like a secret is left out and never shown. Running it again adds nothing.
 There is no tool for it: use the script or `/memory:import-notes`.
-
-## Pausing
-
-Pause or resume memory only when the user asks: `/memory:pause` stops the
-database setup made and keeps every memory, `/memory:resume` starts it. When
-memory says it is paused, say so once and carry on without it.
 
 ## What never to save
 

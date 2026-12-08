@@ -57,10 +57,18 @@ class HookProcessTests(unittest.TestCase):
         self.assert_unavailable(self.run_hook("{}"))
 
     def test_a_database_that_is_down_or_a_missing_driver(self):
-        # port 1 answers nothing; without pymongo the driver message comes first. Both are "unavailable".
-        memconfig.save({"uri": "mongodb://u:" + "pw-987654@127.0.0.1:1/db"}, self.env)
+        # port 1 answers nothing; without psycopg the driver message comes first. Both are "unavailable".
+        memconfig.save({"uri": "postgresql://u:" + "pw-987654@127.0.0.1:1/db"}, self.env)
         done = self.run_hook("{}")
         self.assert_unavailable(done)
+        self.assertNotIn("pw-987654", done.stdout + done.stderr)
+
+    def test_a_mongodb_string_left_from_before_asks_for_setup(self):
+        memconfig.save({"uri": "mongodb://u:" + "pw-987654@127.0.0.1:27027/db"}, self.env)
+        done = self.run_hook("{}")
+        self.assert_unavailable(done)
+        self.assertIn("run /memory:setup", done.stdout)
+        self.assertIn("Neon", done.stdout)
         self.assertNotIn("pw-987654", done.stdout + done.stderr)
 
 
