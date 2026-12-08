@@ -493,6 +493,15 @@ class PostgresTests(unittest.TestCase):
         if parts.password:
             self.assertNotIn(parts.password, state)
 
+    def test_a_server_without_channel_binding_says_to_name_an_sslmode(self):
+        # this server speaks no TLS, as a server whose logins cannot be bound to a certificate looks to libpq
+        parts = urlsplit(self.uri)
+        query = (parts.query + "&" if parts.query else "") + "channel_binding=require"
+        state = setup_db.check_database(urlunsplit((parts.scheme, parts.netloc, parts.path, query, "")))
+        self.assertIn("channel binding", state)
+        self.assertIn("sslmode", state)
+        self.assertNotIn("does not answer", state)
+
     def test_setup_checks_the_login_and_makes_the_tables_for_real(self):
         self.sql("DROP TABLE memories, memory_events")
         with tempfile.TemporaryDirectory() as tmp:

@@ -15,11 +15,12 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
-from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
 ENV_URI = "AI_AGENCY_MEMORY_URI"
 SCHEMES = ("postgresql", "postgres")
 MONGO_SCHEMES = ("mongodb", "mongodb+srv")  # what memory used before 0.14.0; setup keeps such a string as "mongo"
+SERVICE = "a service"  # stands for the host a pg_service.conf entry names, which may be anywhere
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")  # a database on this machine is not sent TLS it may not speak
 
 
@@ -95,9 +96,10 @@ def uri(env: Mapping[str, str] = os.environ) -> Optional[str]:
     return env.get(ENV_URI) or load(env).get("uri") or None
 
 
-def _hosts(parts: Any, query: List[Tuple[str, str]]) -> List[str]:
+def _hosts(parts: Any, query: List[Tuple[str, str]], env: Mapping[str, str]) -> List[str]:
     """Every host libpq may connect to: each of the netloc's comma-separated hosts, and host/hostaddr settings,
-    which win over the netloc. An empty list means the default, a local socket."""
+    which win over the netloc; with none, PGHOST and PGHOSTADDR. A service file can name any host, so a service
+    counts as one off this machine. An empty list means the default, a local socket."""
     hosts = []
     for entry in parts.netloc.rsplit("@", 1)[-1].split(","):
         entry = entry.strip()
@@ -106,14 +108,19 @@ def _hosts(parts: Any, query: List[Tuple[str, str]]) -> List[str]:
         elif entry:
             hosts.append(entry.split(":", 1)[0])
     given = [host for key, value in query if key in ("host", "hostaddr") for host in value.split(",") if host]
-    return [unquote(host) for host in (given or hosts)]
+    hosts = [unquote(host) for host in (given or hosts)]
+    if not hosts:
+        hosts = [host for name in ("PGHOST", "PGHOSTADDR") for host in env.get(name, "").split(",") if host]
+    if any(key == "service" and value for key, value in query) or env.get("PGSERVICE"):
+        hosts.append(SERVICE)
+    return hosts
 
 
 def _local(host: str) -> bool:
     return host in LOCAL_HOSTS or host.startswith("/")  # a Unix socket directory
 
 
-def connection(uri: str) -> str:
+def connection(uri: str, env: Mapping[str, str] = os.environ) -> str:
     """The Postgres string to connect with: one that reaches any host off this machine, and names no TLS
     settings of its own, gets sslmode=require and channel_binding=require (which ties the login to the server's
     certificate, so a server in the middle cannot take the password). A string that names its sslmode is kept.
@@ -129,16 +136,21 @@ def connection(uri: str) -> str:
                           "give it your Neon connection string")
     if scheme not in SCHEMES:
         raise ConfigError("that is not a Postgres connection string (postgresql://user:password@host/database)")
+    if parts.fragment or "@" in parts.query or "#" in uri:
+        # Python ends the user part at a ? or #, libpq at the last @: the two would read different strings
+        raise ConfigError("a ?, # or @ in the user name or password must be percent-encoded (%3F, %23, %40): "
+                          "copy the string from the Neon console as it is")
     query = parse_qsl(parts.query, keep_blank_values=True)
-    hosts = _hosts(parts, query)
+    hosts = _hosts(parts, query, env)
     if not hosts or all(_local(host) for host in hosts):
         return uri
     named = {key for key, value in query if value}
     if "sslmode" in named:  # the user chose their TLS settings: they are kept whole
         return uri
-    added = [(key, "require") for key in ("sslmode", "channel_binding") if key not in named]
-    kept = [(key, value) for key, value in query if value or key not in dict(added)]
-    return urlunsplit(parts._replace(query=urlencode(kept + added)))
+    added = [key for key in ("sslmode", "channel_binding") if key not in named]
+    # the settings as written, never decoded and encoded again: libpq reads a + as a plus, not a space
+    kept = [item for item in parts.query.split("&") if item and item.split("=", 1)[0] not in added]
+    return urlunsplit(parts._replace(query="&".join(kept + ["%s=require" % key for key in added])))
 
 
 def redact(text: str, connection: Optional[str] = None) -> str:

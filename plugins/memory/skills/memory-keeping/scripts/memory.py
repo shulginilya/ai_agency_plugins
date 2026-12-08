@@ -440,7 +440,7 @@ def open_memory(directory: Path, env: Mapping[str, str] = os.environ) -> Memory:
     try:
         uri = memconfig.uri(env)
         if uri:
-            uri = memconfig.connection(uri)
+            uri = memconfig.connection(uri, env)
     except memconfig.ConfigError as exc:
         raise store_module.Unavailable(str(exc))
     if not uri:

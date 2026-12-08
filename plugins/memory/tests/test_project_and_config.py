@@ -180,6 +180,35 @@ class ConnectionTests(unittest.TestCase):
                 self.assertEqual(query["sslmode"], ["require"])
                 self.assertEqual(query["channel_binding"], ["require"])
 
+    def test_the_rest_of_the_string_is_kept_byte_for_byte(self):
+        given = self.NEON + "?options=-c%20statement_timeout%3D5s&password=a%20b&application_name=x+y"
+        self.assertEqual(memconfig.connection(given),
+                         given + "&sslmode=require&channel_binding=require")
+        blank = self.NEON + "?sslmode=&options=-c%20a%3Db"
+        self.assertEqual(memconfig.connection(blank),
+                         self.NEON + "?options=-c%20a%3Db&sslmode=require&channel_binding=require")
+
+    def test_a_raw_hash_question_mark_or_at_in_the_password_is_refused_without_quoting_it(self):
+        for given in ("postgresql://u:p#x-123456@ep.neon.tech/db", "postgresql://u:Secr3t?Word-123456@127.0.0.1/db",
+                      "postgresql://u:a@b-123456@ep.neon.tech/db?x=1#y"):
+            with self.subTest(given=given), self.assertRaises(memconfig.ConfigError) as caught:
+                memconfig.connection(given)
+            self.assertIn("percent-encoded", str(caught.exception))
+            self.assertNotIn("123456", str(caught.exception))
+        self.assertTrue(memconfig.connection("postgresql://u:p%23x%3F%40y@ep.neon.tech/db").startswith(
+            "postgresql://u:p%23x%3F%40y@ep.neon.tech/db?sslmode=require"))
+
+    def test_a_hostless_string_sent_elsewhere_by_the_environment_or_a_service_gets_tls(self):
+        hostless = "postgresql://u:p@/neondb"
+        for env, given in (({"PGHOST": "ep-x.neon.tech"}, hostless), ({"PGHOSTADDR": "203.0.113.7"}, hostless),
+                           ({"PGSERVICE": "neon"}, hostless), ({}, hostless + "?service=neon")):
+            with self.subTest(env=env, given=given):
+                query = parse_qs(urlsplit(memconfig.connection(given, env)).query)
+                self.assertEqual(query["sslmode"], ["require"])
+        for env in ({}, {"PGHOST": "/var/run/postgresql"}, {"PGHOST": "localhost"}):
+            with self.subTest(env=env):
+                self.assertEqual(memconfig.connection(hostless, env), hostless)
+
     def test_a_string_that_names_its_channel_binding_keeps_it(self):
         given = self.NEON + "?sslmode=require&channel_binding=prefer"
         self.assertEqual(memconfig.connection(given), given)
@@ -204,7 +233,7 @@ class ConnectionTests(unittest.TestCase):
                       "postgresql://u@[::1]:5432/x", "postgresql:///x", "postgresql://u@localhost,127.0.0.1:5433/x",
                       "postgresql://u@/x?host=/var/run/postgresql"):
             with self.subTest(given=given):
-                self.assertEqual(memconfig.connection(given), given)
+                self.assertEqual(memconfig.connection(given, {}), given)
 
     def test_a_mongodb_string_says_memory_moved_to_postgres_and_does_not_quote_it(self):
         for given in ("mongodb://u:pw-123456@127.0.0.1:27027/x", "mongodb+srv://u:pw-123456@c.mongodb.net/"):

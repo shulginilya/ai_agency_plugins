@@ -195,6 +195,9 @@ class PostgresStore:
             text = str(exc).lower()
             if state in AUTH_STATES or any(words in text for words in AUTH_WORDS):
                 raise AuthFailed("the database refused the login")
+            if "channel binding" in text:
+                raise Unavailable("the server cannot bind the login to a TLS certificate (channel binding): name an "
+                                  "sslmode in the connection string, e.g. sslmode=require, to connect without it")
             if any(words in text for words in NOT_FOUND_WORDS):
                 raise Unavailable("the database or user named in the connection string does not exist")
             if state and not state.startswith("08"):

@@ -128,9 +128,9 @@ def one_at_a_time(method: Callable) -> Callable:
     return locked
 
 
-def _connection(uri: str) -> str:
+def _connection(uri: str, env: Mapping[str, str]) -> str:
     try:
-        return memconfig.connection(uri)
+        return memconfig.connection(uri, env)
     except memconfig.ConfigError as exc:
         raise SetupError(str(exc))
 
@@ -156,11 +156,11 @@ class Setup:
         changed = self._clear_pause_mark() or changed
         if given:
             self.log("Using the database in %s." % memconfig.ENV_URI)
-            changed = self._ready(_connection(given), "the database in %s" % memconfig.ENV_URI) or changed
+            changed = self._ready(_connection(given, self.env), "the database in %s" % memconfig.ENV_URI) or changed
         else:
             saved = config.get("uri") or ""
             if saved and urlsplit(saved).scheme in memconfig.SCHEMES and not connect:
-                changed = self._ready(_connection(saved), "the saved database", saved=True) or changed
+                changed = self._ready(_connection(saved, self.env), "the saved database", saved=True) or changed
             else:
                 changed = self._connect(ask(), config) or changed
         self.log("Memory is ready. Restart the session so the memory tools load it." if changed
@@ -170,7 +170,7 @@ class Setup:
     def _connect(self, typed: str, config: dict) -> bool:
         """Test a new string, make the tables, save it. Nothing is saved on a failure."""
         typed = typed.strip()
-        uri = _connection(typed)
+        uri = _connection(typed, self.env)
         parts = urlsplit(uri)
         if not (parts.hostname and parts.username and parts.password):
             raise SetupError("that string has no host, user and password: copy the whole connection string from "

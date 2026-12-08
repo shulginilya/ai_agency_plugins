@@ -34,7 +34,9 @@ A string that reaches a host off this machine and names no `sslmode` is used
 with `sslmode=require&channel_binding=require`: the connection is encrypted and
 the login is tied to the server's certificate, so a server in the middle cannot
 take the password. A string that names its `sslmode` is used as given, and so is
-one whose every host is local. The pooled address (`-pooler` in the host) suits
+one whose every host is local (a string with no host counts as remote when
+`PGHOST`, `PGHOSTADDR`, `PGSERVICE` or `service=` sends it elsewhere). A `?`,
+`#` or `@` in the password must be percent-encoded, as Neon's strings are. The pooled address (`-pooler` in the host) suits
 memory's short connections; memory sends no startup options, which the pooler
 would refuse. A Neon database that scaled to zero takes a moment to wake: memory
 waits up to 7 seconds in all for it, however many addresses the host has.
