@@ -27,7 +27,7 @@ SECRETS = {
     "slack": "xoxb-" + "123456789012-abcdefGHIJ",
     "openai": "sk-" + "proj-" + "a1B2c3D4" * 5,
     "anthropic": "sk-" + "ant-api03-" + "a1B2c3D4" * 5,
-    "connection string": "mongodb://admin:" + "hunter2pass@127.0.0.1:27017/db",
+    "connection string": "postgresql://admin:" + "hunter2pass@db.example.com:5432/db",
     "password without user": "redis://:" + "hunter2pass@cache:6379",
     "password=": "password=" + "hunter2pass",
     "env password": "DB_PASSWORD=" + "'hunter2pass'",
@@ -305,6 +305,16 @@ class SchemaTests(unittest.TestCase):
             with self.subTest(changes=str(changes)[:60]):
                 with self.assertRaises(records.RecordError):
                     make(**changes)
+
+    def test_a_body_with_a_nul_character_is_refused_where_it_is_given(self):
+        # Postgres text cannot hold NUL: refused as bad input, never reported as the database failing
+        for changes in ({"body": "a\x00b"},):
+            with self.subTest(changes=changes), self.assertRaises(records.RecordError) as caught:
+                make(**changes)
+            self.assertIn("NUL", str(caught.exception))
+        with self.assertRaises(records.RecordError):
+            records.changes(body="a\x00b")
+        self.assertEqual(make(title="a\x00b")["title"], "a b")  # one-line fields already turn it into a space
 
     def test_the_limits_themselves_are_accepted(self):
         make(title="x" * 200, body="y" * 20000, tags=["t" * 50] * 10)

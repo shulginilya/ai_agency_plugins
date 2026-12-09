@@ -75,6 +75,14 @@ class Base(unittest.TestCase):
 
 
 class CleanTests(Base):
+    def test_a_cleanup_reads_the_log_once_however_many_memories_are_archived(self):
+        for n in range(5):
+            self.mine.archive(self.saved(title="Kestrel %d" % n), 1)
+        events = []
+        self.store.events = lambda *a: events.append(a) or []  # the per-memory read it no longer does
+        self.mine.clean()
+        self.assertEqual((self.store.last_event_reads, events), (1, []))
+
     def test_the_dry_run_lists_each_candidate_and_changes_nothing(self):
         old_fact = self.saved("fact", 100, title="Old fact")
         older_status = self.saved("status", 90, title="Older status")

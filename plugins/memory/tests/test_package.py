@@ -12,7 +12,6 @@ from pathlib import Path
 
 from helpers import PLUGIN
 import records
-import setup_db
 
 REPO = PLUGIN.parent.parent
 SKILL = PLUGIN / "skills" / "memory-keeping" / "SKILL.md"
@@ -67,7 +66,7 @@ class SkillTests(unittest.TestCase):
         self.assertIn("Facts are proposed and saved only when you ask or confirm", manifest["description"])
         self.assertIn("proposes one it thinks is worth keeping and saves it only when you confirm", readme)
         self.assertNotIn("explicit saves", readme)
-        self.assertEqual(manifest["version"], "0.13.0")
+        self.assertEqual(manifest["version"], "0.14.0")
 
     def test_changing_and_sharing_need_an_explicit_request(self):
         self.assertIn("Call `update`, `confirm`, `share`, `archive`, `restore` and `forget` only on an explicit "
@@ -126,8 +125,10 @@ class SkillTests(unittest.TestCase):
         self.assertIn("Only after a yes, run the same command with `--approved <code>`", command)
         self.assertIn("The files are only read, never changed", command)
 
-    def test_pausing_is_the_users_call(self):
-        self.assertIn("Pause or resume memory only when the user asks", flat(SKILL))
+    def test_memory_lives_in_neon(self):
+        self.assertIn("Neon", flat(SKILL))
+        self.assertEqual(sorted(p.stem for p in (PLUGIN / "commands").glob("*.md")),
+                         ["clean", "export", "import", "import-notes", "list", "pause", "resume", "setup", "status"])
 
     def test_the_role_is_passed_when_there_is_one(self):
         self.assertIn("When you have a role, pass it as `agent` on every call", flat(SKILL))
@@ -164,8 +165,7 @@ class SkillTests(unittest.TestCase):
 
     def test_the_commands_run_scripts_that_exist(self):
         for command, script in (("setup", "setup_db.py"), ("status", "memory.py"), ("export", "memory.py"),
-                                ("import", "memory.py"), ("import-notes", "memory.py"), ("list", "memory.py"), ("clean", "memory.py"),
-                                ("pause", "setup_db.py"), ("resume", "setup_db.py")):
+                                ("import", "memory.py"), ("import-notes", "memory.py"), ("list", "memory.py"), ("clean", "memory.py")):
             with self.subTest(command=command):
                 self.assertIn("{{PLUGIN_ROOT}}/skills/memory-keeping/scripts/%s" % script,
                               flat(PLUGIN / "commands" / (command + ".md")))
@@ -180,11 +180,10 @@ class CiTests(unittest.TestCase):
         return text[start:end]
 
     @unittest.skipUnless(WORKFLOW.is_file(), "not inside the plugins repository")
-    def test_a_linux_job_runs_the_database_tests_against_the_pinned_image_and_requires_them(self):
+    def test_a_linux_job_runs_the_database_tests_against_postgres_and_requires_them(self):
         job = self.job()
-        for phrase in ("ubuntu", "image: " + setup_db.IMAGE, "requirements.txt", "AI_AGENCY_MEMORY_TEST_URI",
-                       "AI_AGENCY_MEMORY_TEST_REQUIRED", "plugins/memory/tests/test_mongo.py",
-                       "plugins/memory/tests/test_setup_docker.py", "AI_AGENCY_MEMORY_TEST_DOCKER"):
+        for phrase in ("ubuntu", "image: postgres:17", "requirements.txt", "AI_AGENCY_MEMORY_TEST_URI",
+                       "AI_AGENCY_MEMORY_TEST_REQUIRED", "plugins/memory/tests/test_postgres.py"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, job)
 
@@ -195,23 +194,20 @@ class CiTests(unittest.TestCase):
         self.assertNotIn("||", job)
         # no job or step condition: a skipped step leaves the job green
         self.assertNotRegex(job, r"""(?m)^[^#\n]*(?<![\w-])["']?if["']?[ \t]*:""")
-        self.assertEqual(job.count('AI_AGENCY_MEMORY_TEST_REQUIRED: "1"'), 2)  # both test steps
-        self.assertIn('AI_AGENCY_MEMORY_TEST_DOCKER: "1"', job)
+        self.assertEqual(job.count('AI_AGENCY_MEMORY_TEST_REQUIRED: "1"'), 1)
 
     @unittest.skipUnless(WORKFLOW.is_file(), "not inside the plugins repository")
     def test_the_driver_is_installed_for_the_database_tests_only(self):
-        # the setup tests must run on a Python without pymongo, so they prove the private environment is used
+        # the other tests run on a Python without psycopg, so they prove the private environment is used
         job = self.job()
         installs = [line.strip() for line in job.splitlines() if "pip install" in line]
         self.assertEqual(len(installs), 1)
         self.assertIn('--target "$RUNNER_TEMP/driver"', installs[0])
-        database, setup = job.split("test_mongo.py", 1)[1].split("test_setup_docker.py", 1)
-        self.assertIn("PYTHONPATH: ${{ runner.temp }}/driver", database)
-        self.assertNotIn("PYTHONPATH", setup)
+        self.assertIn("PYTHONPATH: ${{ runner.temp }}/driver", job.split("test_postgres.py", 1)[1])
 
-    def test_the_docker_test_fails_rather_than_skips_where_required(self):
-        env = dict(os.environ, AI_AGENCY_MEMORY_TEST_REQUIRED="1", AI_AGENCY_MEMORY_TEST_DOCKER="")
-        done = subprocess.run([sys.executable, str(PLUGIN / "tests" / "test_setup_docker.py")], env=env,
+    def test_the_database_test_fails_rather_than_skips_where_required(self):
+        env = dict(os.environ, AI_AGENCY_MEMORY_TEST_REQUIRED="1", AI_AGENCY_MEMORY_TEST_URI="")
+        done = subprocess.run([sys.executable, str(PLUGIN / "tests" / "test_postgres.py")], env=env,
                               capture_output=True, text=True, timeout=120)
         self.assertNotEqual(done.returncode, 0, done.stderr)
 

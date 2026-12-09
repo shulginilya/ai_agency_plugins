@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from urllib.parse import parse_qs, urlsplit
 import os
 import stat
 import subprocess
@@ -94,7 +95,7 @@ class DirectoryTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
-    URI = "mongodb://agent_memory:" + "pw-123456@127.0.0.1:27027/agent_memory?authSource=admin"
+    URI = "postgresql://captain:" + "pw-123456@ep-calm-sea-123-pooler.eu-central-1.aws.neon.tech/neondb?sslmode=require"
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -112,8 +113,6 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(memconfig.load(self.env), {})
         self.assertIsNone(memconfig.uri(self.env))
         memconfig.save({"uri": self.URI}, self.env)
-        memconfig.save({"uri": self.URI, "port": 27027}, self.env)
-        self.assertEqual(memconfig.load(self.env), {"uri": self.URI, "port": 27027})
         self.assertEqual(memconfig.uri(self.env), self.URI)
         if os.name == "posix":
             self.assertEqual(stat.S_IMODE(memconfig.config_path(self.env).stat().st_mode), 0o600)
@@ -121,8 +120,8 @@ class ConfigTests(unittest.TestCase):
 
     def test_the_environment_variable_wins(self):
         memconfig.save({"uri": self.URI}, self.env)
-        env = dict(self.env, AI_AGENCY_MEMORY_URI="mongodb://other/db")
-        self.assertEqual(memconfig.uri(env), "mongodb://other/db")
+        env = dict(self.env, AI_AGENCY_MEMORY_URI="postgresql://other/db")
+        self.assertEqual(memconfig.uri(env), "postgresql://other/db")
 
     def test_the_driver_setup_installed_becomes_importable_in_both_layouts(self):
         for layout in (("lib", "python3.99", "site-packages"), ("Lib", "site-packages")):
@@ -150,11 +149,105 @@ class ConfigTests(unittest.TestCase):
                     memconfig.uri(self.env)
                 self.assertNotIn("pw-123456", str(caught.exception))
 
+    def test_redaction_removes_a_password_given_as_a_setting(self):
+        for uri in ("postgresql://ci@127.0.0.1/postgres?password=hun%zzter",
+                    "postgresql://ci@127.0.0.1/postgres?sslmode=require&password=p%40ss-123456"):
+            with self.subTest(uri=uri):
+                password = uri.split("password=", 1)[1]
+                message = 'invalid token: "%s" or "%s"' % (password, password.replace("%40", "@"))
+                clean = memconfig.redact(message, uri)
+                self.assertNotIn(password, clean)
+                self.assertNotIn("p@ss-123456", clean)
+
     def test_redaction_removes_the_password_from_any_message(self):
         message = "cannot reach %s (password pw-123456)" % self.URI
         clean = memconfig.redact(message, self.URI)
         self.assertNotIn("pw-123456", clean)
         self.assertNotIn("pw-123456", memconfig.redact("failed: " + self.URI))
+
+
+class ConnectionTests(unittest.TestCase):
+    NEON = "postgresql://captain:" + "pw-123456@ep-calm-sea-123.eu-central-1.aws.neon.tech/neondb"
+
+    def test_a_hosted_string_without_sslmode_gets_sslmode_and_channel_binding_require(self):
+        for given in (self.NEON, self.NEON + "?channel_binding=require", "postgres://u:p@db.example.com:6543/x",
+                      self.NEON + "?sslmode="):
+            with self.subTest(given=given):
+                query = parse_qs(urlsplit(memconfig.connection(given)).query, keep_blank_values=True)
+                self.assertEqual(query["sslmode"], ["require"])
+                self.assertEqual(query["channel_binding"], ["require"])
+
+    def test_the_rest_of_the_string_is_kept_byte_for_byte(self):
+        given = self.NEON + "?options=-c%20statement_timeout%3D5s&password=a%20b&application_name=x+y"
+        self.assertEqual(memconfig.connection(given),
+                         given + "&sslmode=require&channel_binding=require")
+        blank = self.NEON + "?sslmode=&options=-c%20a%3Db"
+        self.assertEqual(memconfig.connection(blank),
+                         self.NEON + "?options=-c%20a%3Db&sslmode=require&channel_binding=require")
+
+    def test_a_raw_hash_question_mark_or_at_in_the_password_is_refused_without_quoting_it(self):
+        for given in ("postgresql://u:p#x-123456@ep.neon.tech/db", "postgresql://u:Secr3t?Word-123456@127.0.0.1/db",
+                      "postgresql://u:a@b-123456@ep.neon.tech/db?x=1#y"):
+            with self.subTest(given=given), self.assertRaises(memconfig.ConfigError) as caught:
+                memconfig.connection(given)
+            self.assertIn("percent-encoded", str(caught.exception))
+            self.assertNotIn("123456", str(caught.exception))
+        self.assertTrue(memconfig.connection("postgresql://u:p%23x%3F%40y@ep.neon.tech/db").startswith(
+            "postgresql://u:p%23x%3F%40y@ep.neon.tech/db?sslmode=require"))
+
+    def test_a_hostless_string_sent_elsewhere_by_the_environment_or_a_service_gets_tls(self):
+        hostless = "postgresql://u:p@/neondb"
+        for env, given in (({"PGHOST": "ep-x.neon.tech"}, hostless), ({"PGHOSTADDR": "203.0.113.7"}, hostless),
+                           ({"PGSERVICE": "neon"}, hostless), ({}, hostless + "?service=neon")):
+            with self.subTest(env=env, given=given):
+                query = parse_qs(urlsplit(memconfig.connection(given, env)).query)
+                self.assertEqual(query["sslmode"], ["require"])
+        for env in ({}, {"PGHOST": "/var/run/postgresql"}, {"PGHOST": "localhost"}):
+            with self.subTest(env=env):
+                self.assertEqual(memconfig.connection(hostless, env), hostless)
+
+    def test_a_string_that_names_its_channel_binding_keeps_it(self):
+        given = self.NEON + "?sslmode=require&channel_binding=prefer"
+        self.assertEqual(memconfig.connection(given), given)
+
+    def test_a_remote_host_hidden_behind_a_local_one_still_gets_tls(self):
+        for given in ("postgresql://u:p@localhost:5432,ep-x.neon.tech/db",
+                      "postgresql://u:p@/db?host=ep-x.neon.tech",
+                      "postgresql://u:p@localhost/db?host=ep-x.neon.tech",
+                      "postgresql://u:p@localhost/db?hostaddr=203.0.113.7"):
+            with self.subTest(given=given):
+                query = parse_qs(urlsplit(memconfig.connection(given)).query)
+                self.assertEqual(query["sslmode"], ["require"])
+
+    def test_a_string_that_names_its_sslmode_keeps_it(self):
+        for mode in ("verify-full", "disable"):
+            with self.subTest(mode=mode):
+                given = "%s?sslmode=%s" % (self.NEON, mode)
+                self.assertEqual(memconfig.connection(given), given)
+
+    def test_a_local_database_is_left_as_given(self):
+        for given in ("postgresql://ci:throwaway@127.0.0.1:5432/postgres", "postgresql://u@localhost/x",
+                      "postgresql://u@[::1]:5432/x", "postgresql:///x", "postgresql://u@localhost,127.0.0.1:5433/x",
+                      "postgresql://u@/x?host=/var/run/postgresql"):
+            with self.subTest(given=given):
+                self.assertEqual(memconfig.connection(given, {}), given)
+
+    def test_any_other_string_is_refused_without_quoting_it(self):
+        for given in ("http://u:pw-123456@x/", "mysql://u:pw-123456@x/db", "pw-123456", ""):
+            with self.subTest(given=given), self.assertRaises(memconfig.ConfigError) as caught:
+                memconfig.connection(given)
+            self.assertNotIn("pw-123456", str(caught.exception))
+
+    def test_the_pause_mark_sits_beside_the_config_and_is_all_that_pauses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = isolated_env(Path(tmp))
+            self.assertFalse(memconfig.paused(env))
+            mark = memconfig.paused_path(env)
+            self.assertEqual(mark.parent, memconfig.config_path(env).parent)
+            mark.parent.mkdir(parents=True, exist_ok=True)
+            mark.write_text("paused\n", encoding="utf-8")
+            self.assertTrue(memconfig.paused(env))
+            self.assertEqual(memconfig.load(env), {})  # the config is not what pauses
 
 
 if __name__ == "__main__":

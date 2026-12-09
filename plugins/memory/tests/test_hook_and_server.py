@@ -57,10 +57,27 @@ class HookProcessTests(unittest.TestCase):
         self.assert_unavailable(self.run_hook("{}"))
 
     def test_a_database_that_is_down_or_a_missing_driver(self):
-        # port 1 answers nothing; without pymongo the driver message comes first. Both are "unavailable".
-        memconfig.save({"uri": "mongodb://u:" + "pw-987654@127.0.0.1:1/db"}, self.env)
+        # port 1 answers nothing; without psycopg the driver message comes first. Both are "unavailable".
+        memconfig.save({"uri": "postgresql://u:" + "pw-987654@127.0.0.1:1/db"}, self.env)
         done = self.run_hook("{}")
         self.assert_unavailable(done)
+        self.assertNotIn("pw-987654", done.stdout + done.stderr)
+
+    def test_a_paused_memory_says_so_and_never_connects(self):
+        memconfig.save({"uri": "postgresql://u:" + "pw-987654@127.0.0.1:1/db"}, self.env)
+        memconfig.paused_path(self.env).write_text("paused\n", encoding="utf-8")
+        done = self.run_hook("{}")
+        self.assert_unavailable(done)
+        self.assertIn("memory is paused: run /memory:resume", done.stdout)
+        self.assertNotIn("pw-987654", done.stdout + done.stderr)
+        memconfig.paused_path(self.env).unlink()
+        self.assertNotIn("paused", self.run_hook("{}").stdout)
+
+    def test_a_saved_string_that_is_not_a_postgres_one_asks_for_setup(self):
+        memconfig.save({"uri": "mysql://u:" + "pw-987654@127.0.0.1:3306/db"}, self.env)
+        done = self.run_hook("{}")
+        self.assert_unavailable(done)
+        self.assertIn("run /memory:setup", done.stdout)
         self.assertNotIn("pw-987654", done.stdout + done.stderr)
 
 
