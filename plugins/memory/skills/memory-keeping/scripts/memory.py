@@ -437,6 +437,8 @@ class Memory:
 
 
 def open_memory(directory: Path, env: Mapping[str, str] = os.environ) -> Memory:
+    if memconfig.paused(env):
+        raise store_module.Unavailable("memory is paused: run /memory:resume")
     try:
         uri = memconfig.uri(env)
         if uri:

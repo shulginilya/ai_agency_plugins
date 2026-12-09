@@ -238,9 +238,16 @@ class ConnectionTests(unittest.TestCase):
                 memconfig.connection(given)
             self.assertNotIn("pw-123456", str(caught.exception))
 
-    def test_the_pause_mark_is_gone(self):
-        self.assertFalse(hasattr(memconfig, "paused"))
-        self.assertFalse(hasattr(memconfig, "paused_path"))
+    def test_the_pause_mark_sits_beside_the_config_and_is_all_that_pauses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = isolated_env(Path(tmp))
+            self.assertFalse(memconfig.paused(env))
+            mark = memconfig.paused_path(env)
+            self.assertEqual(mark.parent, memconfig.config_path(env).parent)
+            mark.parent.mkdir(parents=True, exist_ok=True)
+            mark.write_text("paused\n", encoding="utf-8")
+            self.assertTrue(memconfig.paused(env))
+            self.assertEqual(memconfig.load(env), {})  # the config is not what pauses
 
 
 if __name__ == "__main__":

@@ -40,6 +40,16 @@ def venv_dir(env: Mapping[str, str] = os.environ) -> Path:
     return _base(env, "XDG_DATA_HOME", ".local", "share") / "ai-agency" / "memory" / "venv"
 
 
+def paused_path(env: Mapping[str, str] = os.environ) -> Path:
+    """The mark /memory:pause leaves beside the config file."""
+    return config_path(env).with_name("memory.paused")
+
+
+def paused(env: Mapping[str, str] = os.environ) -> bool:
+    """Paused by command, on this machine: no memory is read or written, and the database is left as it is."""
+    return paused_path(env).exists()
+
+
 def lock_path(env: Mapping[str, str] = os.environ) -> Path:
     """The file setup locks while it works, so two setups never write the config at once."""
     return config_path(env).with_name("memory.lock")

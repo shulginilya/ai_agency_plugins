@@ -191,6 +191,12 @@ what it would add and what it left out, and why: show that list, and pass
 looks like a secret is left out and never shown. Running it again adds nothing.
 There is no tool for it: use the script or `/memory:import-notes`.
 
+## Pausing
+
+Pause or resume memory only when the user asks: `/memory:pause` stops memory on
+this machine and keeps every memory in the database, `/memory:resume` turns it
+on again. When memory says it is paused, say so once and carry on without it.
+
 ## What never to save
 
 - Secrets of any kind: keys, tokens, passwords, connection strings. `remember`

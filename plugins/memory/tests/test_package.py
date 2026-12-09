@@ -128,7 +128,7 @@ class SkillTests(unittest.TestCase):
     def test_memory_lives_in_neon(self):
         self.assertIn("Neon", flat(SKILL))
         self.assertEqual(sorted(p.stem for p in (PLUGIN / "commands").glob("*.md")),
-                         ["clean", "export", "import", "import-notes", "list", "setup", "status"])
+                         ["clean", "export", "import", "import-notes", "list", "pause", "resume", "setup", "status"])
 
     def test_the_role_is_passed_when_there_is_one(self):
         self.assertIn("When you have a role, pass it as `agent` on every call", flat(SKILL))

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Set up memory: the Postgres driver in its own environment, the Neon connection string, the tables.
 
-    setup_db.py [--connect]
+    setup_db.py [--connect | --pause | --resume]
 
 With no string saved yet, it asks for one at a hidden prompt, tests the login,
 makes the tables and saves the string where only you can read it. With one
 saved, it only checks that the login works and that the tables are there.
 --connect asks for a new string even when one is saved. With
 AI_AGENCY_MEMORY_URI set, that database is used and nothing is asked or saved.
+--pause stops memory on this machine, and --resume starts it again: they only
+set or clear a mark, and never touch the database or the saved string.
 
 Safe to run again. It never prints the connection string or its password, and
 it never deletes anything.
@@ -163,7 +165,36 @@ class Setup:
                 changed = self._connect(ask()) or changed
         self.log("Memory is ready. Restart the session so the memory tools load it." if changed
                  else "Nothing changed. Memory is ready.")
+        if memconfig.paused(self.env):
+            self.log("Memory is paused on this machine: run /memory:resume to turn it on.")
         return changed
+
+    def pause(self) -> bool:
+        """Mark memory paused on this machine. True when it was not paused before."""
+        mark = memconfig.paused_path(self.env)
+        if mark.exists():
+            self.log("Memory is already paused. Nothing changed.")
+            return False
+        try:
+            mark.parent.mkdir(parents=True, exist_ok=True)
+            mark.write_text("paused\n", encoding="utf-8")
+        except OSError as exc:
+            raise SetupError("could not write %s: %s" % (mark, exc.strerror))
+        self.log("Memory is paused on this machine. Every memory is kept in the database; "
+                 "/memory:resume turns it on again.")
+        return True
+
+    def resume(self) -> bool:
+        """Clear the pause mark. True when memory was paused."""
+        try:
+            memconfig.paused_path(self.env).unlink()
+        except FileNotFoundError:
+            self.log("Memory is not paused. Nothing changed.")
+            return False
+        except OSError as exc:
+            raise SetupError("could not remove %s: %s" % (memconfig.paused_path(self.env), exc.strerror))
+        self.log("Memory is on again. Restart the session so the memory tools load it.")
+        return True
 
     def _connect(self, typed: str) -> bool:
         """Test a new string, make the tables, save it. Nothing is saved on a failure."""
@@ -246,9 +277,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--connect", action="store_true",
                         help="ask for a new connection string even when one is saved")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--pause", action="store_true", help="stop memory on this machine; keeps every memory")
+    action.add_argument("--resume", action="store_true", help="turn memory on again after a pause")
     args = parser.parse_args(argv)
     try:
-        Setup(os.environ).run(ask=_ask, connect=args.connect)
+        tool = Setup(os.environ)
+        if args.pause:
+            tool.pause()
+        elif args.resume:
+            tool.resume()
+        else:
+            tool.run(ask=_ask, connect=args.connect)
     except SetupError as exc:
         print("memory setup stopped: %s." % str(exc).rstrip("."), file=sys.stderr)
         return 1

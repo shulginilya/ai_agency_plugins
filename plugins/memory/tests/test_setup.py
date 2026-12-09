@@ -154,6 +154,64 @@ class OtherConfigTests(SetupCase):
         self.assertNotIn("old-pw-1", self.output())
 
 
+class PauseTests(SetupCase):
+    def test_pause_marks_memory_paused_and_resume_clears_it(self):
+        self.setup()
+        self.assertTrue(self.tool().pause())
+        self.assertTrue(memconfig.paused(self.env))
+        self.assertIn("paused", " ".join(self.lines))
+        self.assertIn("kept", " ".join(self.lines))
+        self.assertTrue(self.tool().resume())
+        self.assertFalse(memconfig.paused(self.env))
+
+    def test_pausing_twice_or_resuming_when_not_paused_changes_nothing(self):
+        self.assertFalse(self.tool().resume())
+        self.assertIn("not paused", " ".join(self.lines))
+        self.assertTrue(self.tool().pause())
+        self.assertFalse(self.tool().pause())
+        self.assertIn("already paused", " ".join(self.lines))
+
+    def test_pause_touches_neither_the_config_nor_the_database(self):
+        self.setup()
+        saved = memconfig.load(self.env)
+        self.machine.tables.clear()
+        self.tool().pause()
+        self.tool().resume()
+        self.assertEqual(memconfig.load(self.env), saved)
+        self.assertEqual(self.machine.tables, set())
+
+    def test_pause_needs_no_saved_string(self):
+        self.assertTrue(self.tool().pause())
+        self.assertTrue(memconfig.paused(self.env))
+
+    def test_pause_holds_even_when_the_database_is_given_in_the_environment(self):
+        self.tool().pause()
+        env = dict(self.env, AI_AGENCY_MEMORY_URI="postgresql://ci:x@127.0.0.1:5432/postgres")
+        self.assertTrue(memconfig.paused(env))
+
+    def test_setup_leaves_a_pause_in_place_and_says_so(self):
+        self.tool().pause()
+        self.setup()
+        self.assertTrue(memconfig.paused(self.env))
+        self.assertIn("/memory:resume", " ".join(self.lines))
+
+    def test_a_mark_that_cannot_be_written_is_reported(self):
+        with mock.patch.object(Path, "write_text", side_effect=PermissionError(13, "Permission denied")):
+            with self.assertRaises(setup_db.SetupError) as caught:
+                self.tool().pause()
+        self.assertIn("Permission denied", str(caught.exception))
+
+    def test_the_command_line_takes_pause_or_resume_and_never_both(self):
+        for flag in ("--pause", "--resume"):
+            with self.subTest(flag=flag), mock.patch.dict(os.environ, self.env), \
+                    mock.patch.object(setup_db, "Setup") as fake:
+                fake.return_value.pause.return_value = fake.return_value.resume.return_value = True
+                self.assertEqual(setup_db.main([flag]), 0)
+        with mock.patch.dict(os.environ, self.env), contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit):
+            setup_db.main(["--pause", "--resume"])
+
+
 class RefusalTests(SetupCase):
     def test_a_string_that_is_not_a_connection_string(self):
         for typed in ("https://captain:%s@example.com/" % PASSWORD, "mysql://captain:%s@db/x" % PASSWORD,
@@ -290,8 +348,8 @@ class PromptTests(SetupCase):
         self.assertEqual(code, 1)
         self.assertNotIn(PASSWORD, output)
 
-    def test_pause_and_resume_are_gone(self):
-        for flag in ("--pause", "--resume", "--atlas", "--port"):
+    def test_the_old_docker_and_atlas_flags_are_gone(self):
+        for flag in ("--atlas", "--port"):
             with self.subTest(flag=flag), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):
                     setup_db.main([flag])

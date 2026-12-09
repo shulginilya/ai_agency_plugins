@@ -75,6 +75,8 @@ project. An import restores the memories you exported, never their history.
 | MCP | `history` | Who saved, changed, confirmed (`reconfirm`), archived (`shelve`), restored, shared, forgot or imported memories, without their text |
 | Hook | `SessionStart` | Lists project memories, then crew ones, newest first, in at most 8,000 characters; when both do not fit, each gets half (Claude Code only) |
 | Command | `/memory:setup` | Take the Neon connection string, create or upgrade the tables, check the login |
+| Command | `/memory:pause` | Stops memory on this machine: nothing is read or written until it is resumed, and every memory stays in the database |
+| Command | `/memory:resume` | Turns memory on again after a pause |
 | Command | `/memory:clean` | Lists old, repeated and out-of-date memories and likely secrets, and archives, merges or deletes only what you approve |
 | Command | `/memory:status` | Does it answer, and how many project and crew memories there are |
 | Command | `/memory:list` | Lists this project's memories as a table (id, type, scope, owner, date, title); `--archived` or `--all`; changes nothing |
