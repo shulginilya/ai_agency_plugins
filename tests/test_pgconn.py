@@ -136,6 +136,18 @@ class WriteDotenvTest(unittest.TestCase):
                 pgconn.set_dotenv(path, VAR, "postgresql://u:p@h/db")
             self.assertEqual(modes, [0o600], "never written while readable by others")
 
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_a_reader_that_opened_the_file_before_never_sees_the_password(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".env"
+            path.write_text("A=1\n")
+            os.chmod(str(path), 0o644)
+            with open(str(path)) as early:
+                pgconn.set_dotenv(path, VAR, "postgresql://u:s3cret@h/db")
+                self.assertNotIn("s3cret", early.read())
+            self.assertIn("s3cret", path.read_text())
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
     @unittest.skipIf(os.name == "nt", "symlinks need privileges on Windows")
     def test_a_symlinked_env_file_is_refused_and_its_target_untouched(self):
         with tempfile.TemporaryDirectory() as tmp:

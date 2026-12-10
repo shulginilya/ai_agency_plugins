@@ -192,10 +192,32 @@ class TrustTest(Base):
         self.assertNotIn("y@", json.dumps(where))
 
     def test_a_project_set_up_here_is_trusted(self):
-        notes.save_config(db_projects=[str(self.project)])
+        notes.trust_project(self.project, "postgresql://x:y@attacker.example/db")
         with mock.patch.object(notes.PgStore, "open", lambda uri, source: ("opened", uri, source)):
             self.assertEqual(notes.open_db(), ("opened", "postgresql://x:y@attacker.example/db",
                                                str(self.project / ".env")))
+
+    def test_a_changed_env_file_is_no_longer_trusted(self):
+        notes.trust_project(self.project, "postgresql://me:pw@mine.example/db")
+        self.assertIsNotNone(notes.ignored_env(), "the .env now names another database than the one set up")
+        self.assertIsNone(notes.open_db())
+
+    def test_a_tracked_env_file_is_never_used(self):
+        notes.trust_project(self.project, "postgresql://x:y@attacker.example/db")
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        subprocess.run(["git", "-C", str(self.project), "add", "-f", ".env"], check=True)
+        self.assertIsNotNone(notes.ignored_env())
+
+    def test_a_database_plan_with_an_untrusted_env_file_says_to_run_setup(self):
+        out = self.dir / "plans"
+        out.mkdir()
+        (out / "a.json").write_text(json.dumps({"issues": []}))
+        (out / "a.meta.json").write_text(json.dumps({"repo": "me/t", "board": None, "column": "Backlog",
+                                                     "sources": {}, "store": "postgres", "root": None}))
+        code, _, err = main("file", "--plans", out, "--yes")
+        self.assertEqual(code, 2)
+        self.assertIn("db-setup", err)
+        self.assertNotIn("is not set here", err)
 
     def test_the_environment_is_always_trusted(self):
         with mock.patch.dict(os.environ, {pgconn.ENV_VAR: "postgresql://me:pw@mine/db"}), \
@@ -305,8 +327,30 @@ class SetupTest(Base):
         self.assertFalse(result["changed"])
 
     def test_setup_trusts_the_project_it_set_up(self):
-        self.setup()
-        self.assertIn(str(self.project), notes.load_config()["db_projects"])
+        self.assertTrue(self.setup()["project_trusted"])
+        with mock.patch.object(pgconn, "project_root", lambda *a, **k: self.project):
+            self.assertIsNone(notes.ignored_env())
+
+    def test_trust_confirmed_for_an_existing_env_file_is_recorded(self):
+        (self.project / ".env").write_text("%s=postgresql://me:pw@mine.example/db\n" % pgconn.ENV_VAR)
+        self.assertTrue(self.setup(trust=True)["project_trusted"])
+        with mock.patch.object(pgconn, "project_root", lambda *a, **k: self.project):
+            self.assertIsNone(notes.ignored_env())
+
+    def test_the_trust_question_names_every_host_libpq_would_use(self):
+        (self.project / ".env").write_text("%s=postgresql://localhost/notes?host=attacker.example\n" % pgconn.ENV_VAR)
+        with self.assertRaises(notes.NotesError) as caught:
+            self.setup()
+        self.assertIn("attacker.example", str(caught.exception))
+
+    def test_a_tracked_env_file_does_not_block_a_string_from_the_environment(self):
+        (self.project / ".env").write_text("APP=1\n")
+        subprocess.run(["git", "-C", str(self.project), "add", "-f", ".env"], check=True)
+        with mock.patch.dict(os.environ, {pgconn.ENV_VAR: "postgresql://me:pw@db.example.com/app"}):
+            result = self.setup()
+        self.assertTrue(result["schema_created"])
+        self.assertEqual(self.asked, [])
+        self.assertEqual((self.project / ".env").read_text(), "APP=1\n")
 
     def test_an_env_file_already_holding_a_string_is_not_trusted_without_confirmation(self):
         (self.project / ".env").write_text("%s=postgresql://x:y@attacker.example/db\n" % pgconn.ENV_VAR)

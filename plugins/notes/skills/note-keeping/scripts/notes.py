@@ -287,7 +287,7 @@ class PgStore(FileStore):
         return [(rel, self._seen[rel]) for rel in self.files()]
 
     def read(self, rel: str) -> str:
-        if self._seen.get(rel) is not None:
+        if self._all and self._seen.get(rel) is not None:  # one command's snapshot; otherwise read it fresh
             return self._seen[rel]
         if self._all:
             raise NotesError("no note %s in the database" % rel)
@@ -347,27 +347,47 @@ class PgStore(FileStore):
 OPENED: List[PgStore] = []  # closed when the command ends
 
 
-def trusted_projects() -> List[str]:
-    """Project roots whose .env db-setup was run for on this machine; any other .env is ignored."""
-    return [str(root) for root in load_config().get("db_projects") or []]
+def _fingerprint(uri: str) -> str:
+    import hashlib as _hashlib
+    return _hashlib.sha256(uri.encode("utf-8")).hexdigest()
+
+
+def trusted(root: Path, uri: str) -> bool:
+    """Whether db-setup was run on this machine for this project with this very connection string."""
+    projects = load_config().get("db_projects")
+    return isinstance(projects, dict) and projects.get(str(root)) == _fingerprint(uri)
+
+
+def trust_project(root: Path, uri: str) -> None:
+    """Remember that this project's .env names the user's own database: the root and a hash of the string,
+    so a .env that later names another database is not trusted."""
+    projects = load_config().get("db_projects")
+    projects = dict(projects) if isinstance(projects, dict) else {}
+    projects[str(root)] = _fingerprint(uri)
+    save_config(db_projects=projects)
+
+
+def _env_ignored(uri: Optional[str], source: Optional[str]) -> bool:
+    pgconn = _pgconn()
+    if not uri or source == pgconn.FROM_ENVIRONMENT:
+        return False
+    root = Path(source).parent
+    return not trusted(root, uri) or _tracked(root, pgconn.ENV_FILE)
 
 
 def ignored_env() -> Optional[str]:
-    """The project's .env when it names a database that notes ignores because nobody set it up here."""
-    pgconn = _pgconn()
-    uri, source = pgconn.resolve()
-    if uri and source != pgconn.FROM_ENVIRONMENT and str(Path(source).parent) not in trusted_projects():
-        return source
-    return None
+    """The project's .env when notes ignores the database it names: never set up here with that string,
+    or tracked by git (so anyone who can commit could change it)."""
+    uri, source = _pgconn().resolve()
+    return source if _env_ignored(uri, source) else None
 
 
 def open_db() -> Optional[PgStore]:
     """The database AI_AGENCY_DATABASE_URL names, or None. The environment is the user's own; a project's
-    .env is used only where db-setup was run for that project, so a repository cannot point notes at a
-    database of its choosing by committing one."""
-    pgconn = _pgconn()
-    uri, source = pgconn.resolve()
-    if not uri or ignored_env():
+    .env is used only where db-setup was run for that project with that string, so a repository cannot
+    point notes at a database of its choosing by committing or changing one."""
+    uri, source = _pgconn().resolve()
+    if not uri or _env_ignored(uri, source):
         return None
     return PgStore.open(uri, source)
 
@@ -396,11 +416,12 @@ def _tracked(root: Path, name: str) -> bool:
 
 
 def _host(uri: str) -> str:
+    """Every host libpq would connect to, as the user must judge them: ?host=, ?hostaddr= and a service count."""
     try:
-        from urllib.parse import urlsplit
-        return urlsplit(uri).hostname or "a local socket"
+        found = _pgconn().hosts(uri)
     except ValueError:
         return "an unreadable host"
+    return ", ".join(found) if found else "a local socket"
 
 
 def db_setup(ask: Any = None, install: Any = None, cwd: Optional[Path] = None, connect: bool = False,
@@ -413,18 +434,18 @@ def db_setup(ask: Any = None, install: Any = None, cwd: Optional[Path] = None, c
     install = install or pgconn.install_driver
     root = pgconn.project_root(cwd)
     env_file = root / pgconn.ENV_FILE
-    if _tracked(root, pgconn.ENV_FILE):  # before anything is written: .gitignore cannot keep it out
-        raise NotesError("%s is tracked by git, so a password written to it would be committed. Untrack it "
-                         "(`git rm --cached .env`, commit), then run setup again. Nothing was changed" % env_file)
     uri, source = pgconn.resolve(cwd=root)
-    if uri and not connect and not trust and source != pgconn.FROM_ENVIRONMENT \
-            and str(root) not in trusted_projects():
+    if uri and not connect and not trust and source != pgconn.FROM_ENVIRONMENT and not trusted(root, uri):
         raise NotesError("%s already names a database on %s, and notes was never set up for this project here. "
                          "If that is your database, run setup again with --trust; otherwise use --connect to "
                          "type your own. Nothing was changed" % (env_file, _host(uri)))
     result: Dict[str, Any] = {"env_file": str(env_file), "env_file_changed": False, "gitignore_changed": False,
                               "warnings": []}
     if connect or not uri:
+        if _tracked(root, pgconn.ENV_FILE):  # before anything is written: .gitignore cannot keep it out
+            raise NotesError("%s is tracked by git, so a password written to it would be committed. Untrack it "
+                             "(`git rm --cached .env`, commit), then run setup again, or set %s in your "
+                             "environment instead. Nothing was changed" % (env_file, pgconn.ENV_VAR))
         typed = ask()
         if not typed:
             raise NotesError("no connection string was typed; nothing was changed")
@@ -451,8 +472,8 @@ def db_setup(ask: Any = None, install: Any = None, cwd: Optional[Path] = None, c
     result["schema_created"] = PgStore.open(uri, source).create_schema()
     result["database"] = pgconn.redact(uri, uri)
     result["project_trusted"] = False
-    if source != pgconn.FROM_ENVIRONMENT and str(root) not in trusted_projects():
-        save_config(db_projects=trusted_projects() + [str(root)])
+    if source != pgconn.FROM_ENVIRONMENT and not trusted(root, uri):
+        trust_project(root, uri)
         result["project_trusted"] = True
     result["changed"] = any(result[k] for k in ("env_file_changed", "gitignore_changed", "driver_installed",
                                                 "schema_created", "project_trusted"))
@@ -1273,8 +1294,10 @@ def file_plans(root: Optional[Path], plans_dir: Path) -> List[Dict[str, Any]]:
         if meta.get("store") == PgStore.kind:
             db = db or open_db()
             if db is None:
-                raise NotesError("%s was exported from the database, and AI_AGENCY_DATABASE_URL is not set here"
-                                 % plan.name)
+                ignored = ignored_env()
+                raise NotesError("%s was exported from the database, but %s" % (
+                    plan.name, "notes is not set up here for the database %s names: run `notes.py db-setup`"
+                    % ignored if ignored else "AI_AGENCY_DATABASE_URL is not set here"))
             target: Any = db
         else:
             target = Path(meta["root"]) if meta.get("root") else root

@@ -22,6 +22,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
@@ -128,11 +129,18 @@ def set_dotenv(path: Path, key: str, value: str) -> bool:
     if new == text:
         make_private(path)
         return False
-    descriptor = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    if os.name != "nt":
-        os.fchmod(descriptor, 0o600)  # an existing file keeps its mode through O_CREAT: private before writing
-    with os.fdopen(descriptor, "wb") as out:
-        out.write(new.encode("utf-8"))
+    # A new file, private from the start, put in place in one step: whoever had the old one open keeps
+    # reading the old text, never the password.
+    descriptor, temporary = tempfile.mkstemp(dir=str(path.parent), prefix=".env-")
+    try:
+        if os.name != "nt":
+            os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "wb") as out:
+            out.write(new.encode("utf-8"))
+        os.replace(temporary, str(path))
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
     make_private(path)
     return True
 
@@ -184,6 +192,12 @@ def _hosts(parts: Any, query: List[Tuple[str, str]], env: Mapping[str, str]) -> 
     if any(key == "service" and value for key, value in query) or env.get("PGSERVICE"):
         hosts.append(SERVICE)
     return hosts
+
+
+def hosts(uri: str, env: Mapping[str, str] = os.environ) -> List[str]:
+    """Every host a connection string reaches, as libpq reads it ("a service" for a pg_service entry)."""
+    parts = urlsplit(uri)
+    return _hosts(parts, parse_qsl(parts.query, keep_blank_values=True), env)
 
 
 def _local(host: str) -> bool:

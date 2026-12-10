@@ -119,6 +119,15 @@ class PostgresTest(unittest.TestCase):
             mine.write("crew.md", body + "- [ ] mine\n")
         self.assertEqual(theirs.read("crew.md"), "- [ ] one\n- [ ] theirs\n")
 
+    def test_a_later_read_sees_what_someone_else_wrote_meanwhile(self):
+        mine, theirs = self.store(), self.store()
+        mine.write("crew.md", "- [ ] one\n")
+        mine.read("crew.md")
+        theirs.write("crew.md", "- [ ] one\n- [ ] theirs\n")
+        body = mine.read("crew.md")  # as link_back does for each plan of one `file` run
+        self.assertEqual(body, "- [ ] one\n- [ ] theirs\n")
+        mine.write("crew.md", body + "- [ ] mine\n")
+
     def test_a_note_created_by_someone_else_meanwhile_is_not_overwritten(self):
         mine, theirs = self.store(), self.store()
         self.assertFalse(mine.exists("new.md"))

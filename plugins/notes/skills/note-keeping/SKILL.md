@@ -44,8 +44,8 @@ at the project's root, every command reads and writes the database instead of
 the folder: one row per note, same paths, same format. `--root`, and a
 `--file` that exists on disk, still mean files. `where` says which is in use.
 With no string set, notes stays on files. A project's `.env` counts only
-once `db-setup` ran for that project on this machine; `where` names a `.env`
-it ignored.
+once `db-setup` ran for that project on this machine with that string, and
+never while git tracks it; `where` names a `.env` it ignored.
 
 To set it up, run `/notes:db-setup`. Never ask for the connection string in
 the conversation, and never read or print `.env`. If the database cannot be
