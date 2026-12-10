@@ -247,6 +247,18 @@ class TrustTest(Base):
         with mock.patch.object(pgconn, "resolve", lambda *a, **k: (now, str(self.project / ".env"))):
             self.assertIsNone(notes.ignored_env())
 
+    def test_a_repeated_setting_counts_by_its_last_value_as_libpq_reads_it(self):
+        self.assert_not_trusted_for("postgresql://u@h/x?dbname=a&dbname=b", "postgresql://u@h/x?dbname=b&dbname=a")
+        notes.trust_project(self.project, "postgresql://u@h/x?dbname=a&dbname=b")
+        with mock.patch.object(pgconn, "resolve", lambda *a, **k: ("postgresql://u@h/x?dbname=b",
+                                                                    str(self.project / ".env"))):
+            self.assertIsNone(notes.ignored_env(), "the same database libpq connects to keeps the trust")
+
+    def test_bytes_that_are_not_utf8_stay_distinct(self):
+        self.assert_not_trusted_for("postgresql://u@h/x?dbname=%ff", "postgresql://u@h/x?dbname=%fe")
+        self.assert_not_trusted_for("postgresql://u@h/%ff", "postgresql://u@h/%fe")
+        self.assert_not_trusted_for("postgresql://%ff@h/db", "postgresql://%fe@h/db")
+
     def test_another_port_host_setting_user_or_database_is_another_database(self):
         base = "postgresql://me:pw@mine.example:5432/db"
         for other in ("postgresql://me:pw@mine.example:6543/db",

@@ -352,14 +352,18 @@ def _fingerprint(uri: str) -> str:
     gives nothing to guess a password against. Built from the parsed fields (user, every host and port,
     database, settings), dropping only the password ones, so no two databases ever share it."""
     import hashlib as _hashlib
-    from urllib.parse import unquote, urlsplit
+    from urllib.parse import unquote_to_bytes, urlsplit
+
+    def exact(text: str) -> str:  # percent-decoded to the very bytes libpq passes on; latin-1 maps them 1:1
+        return unquote_to_bytes(text).decode("latin-1")
+
     parts = urlsplit(uri)
-    # as libpq reads a query: percent-decoded only, a "+" stays a "+" (parse_qsl would make it a space)
-    pairs = [(unquote(key), unquote(value)) for key, _, value in
-             (item.partition("=") for item in parts.query.split("&") if item)]
-    settings = sorted(pair for pair in pairs if pair[0] not in ("password", "sslpassword"))
+    # as libpq reads a query: percent-decoded only (a "+" stays a "+"), and a repeated key keeps its last value
+    last = {exact(key): exact(value) for key, _, value in
+            (item.partition("=") for item in parts.query.split("&") if item)}
+    settings = sorted(item for item in last.items() if item[0] not in ("password", "sslpassword"))
     # hosts as written: a socket directory is case-sensitive, and a case-only change just asks again
-    identity = [unquote(parts.username or ""), parts.netloc.rsplit("@", 1)[-1], unquote(parts.path), settings]
+    identity = [exact(parts.username or ""), parts.netloc.rsplit("@", 1)[-1], exact(parts.path), settings]
     return _hashlib.sha256(json.dumps(identity).encode("utf-8")).hexdigest()
 
 
