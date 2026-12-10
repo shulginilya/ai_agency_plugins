@@ -18,6 +18,8 @@ SCRIPT = PLUGIN / "skills" / "note-keeping" / "scripts" / "notes.py"
 sys.path.insert(0, str(SCRIPT.parent))
 import notes  # noqa: E402
 
+os.environ.pop("AI_AGENCY_DATABASE_URL", None)  # these tests are about files: a database in the shell must not leak in
+
 MESSY = """---
 repo: me/app
 board: 2

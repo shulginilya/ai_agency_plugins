@@ -10,12 +10,23 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "plugins" / "_shared" / "lib"))
 import pgconn  # noqa: E402
 
 VAR = pgconn.ENV_VAR
+
+
+def isolated_git(test: unittest.TestCase) -> None:
+    """Keep the user's global git config and excludes (which may already ignore .env) out of a test."""
+    home = tempfile.TemporaryDirectory()
+    test.addCleanup(home.cleanup)
+    patcher = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "XDG_CONFIG_HOME": home.name,
+                                           "HOME": home.name})
+    patcher.start()
+    test.addCleanup(patcher.stop)
 
 
 def git_init(path: Path) -> None:
@@ -46,6 +57,10 @@ class ReadDotenvTest(unittest.TestCase):
     def test_forms(self):
         values = self.read(b"# comment\n\nA=1\nexport B=two\nC='three # kept'\nD=\"four\"\r\nE=five # note\nnot a line\n")
         self.assertEqual(values, {"A": "1", "B": "two", "C": "three # kept", "D": "four", "E": "five"})
+
+    def test_a_quoted_value_with_a_comment_after_it(self):
+        values = self.read(b"A=\"postgresql://u:p@localhost/db\" # local\nB='x' # y\n")
+        self.assertEqual(values, {"A": "postgresql://u:p@localhost/db", "B": "x"})
 
     def test_missing_file_is_empty(self):
         self.assertEqual(pgconn.read_dotenv(Path(tempfile.gettempdir()) / "no-such-dir-234" / ".env"), {})
@@ -104,6 +119,34 @@ class WriteDotenvTest(unittest.TestCase):
             self.assertEqual(path.read_text(), "A=1\n%s=postgresql://u:p@h/db\n" % VAR)
             self.assertFalse(pgconn.set_dotenv(path, VAR, "postgresql://u:p@h/db"))
 
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_an_existing_open_file_is_private_before_the_password_is_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".env"
+            path.write_text("A=1\n")
+            os.chmod(str(path), 0o644)
+            modes = []
+            real_fdopen = os.fdopen
+
+            def spy(descriptor, *args, **kwargs):
+                modes.append(stat.S_IMODE(os.fstat(descriptor).st_mode))
+                return real_fdopen(descriptor, *args, **kwargs)
+
+            with mock.patch.object(pgconn.os, "fdopen", spy):
+                pgconn.set_dotenv(path, VAR, "postgresql://u:p@h/db")
+            self.assertEqual(modes, [0o600], "never written while readable by others")
+
+    @unittest.skipIf(os.name == "nt", "symlinks need privileges on Windows")
+    def test_a_symlinked_env_file_is_refused_and_its_target_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "elsewhere.txt"
+            target.write_text("A=1\n")
+            link = Path(tmp) / ".env"
+            link.symlink_to(target)
+            with self.assertRaisesRegex(pgconn.DatabaseError, "link"):
+                pgconn.set_dotenv(link, VAR, "postgresql://u:s3cret@h/db")
+            self.assertEqual(target.read_text(), "A=1\n")
+
     def test_a_value_with_a_hash_is_quoted_and_reads_back(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / ".env"
@@ -113,6 +156,7 @@ class WriteDotenvTest(unittest.TestCase):
 
 class GitignoreTest(unittest.TestCase):
     def setUp(self):
+        isolated_git(self)
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name).resolve()
         git_init(self.root)
@@ -129,6 +173,14 @@ class GitignoreTest(unittest.TestCase):
         self.assertTrue(pgconn.ensure_ignored(self.root, ".env"))
         self.assertFalse(pgconn.ensure_ignored(self.root, ".env"))
         self.assertEqual((self.root / ".gitignore").read_text(), "node_modules\n.env\n")
+
+    def test_without_git_it_still_writes_the_gitignore(self):
+        def no_git(*args, **kwargs):
+            raise FileNotFoundError("git")
+
+        with mock.patch.object(pgconn.subprocess, "run", no_git):
+            self.assertTrue(pgconn.ensure_ignored(self.root, ".env"))
+        self.assertEqual((self.root / ".gitignore").read_text(), ".env\n")
 
     def test_a_pattern_that_already_ignores_it_is_enough(self):
         (self.root / ".gitignore").write_text(".env*\n")
@@ -155,7 +207,56 @@ class ConnectionTest(unittest.TestCase):
         self.assertNotIn("s3cret", str(caught.exception))
 
 
+class InstallDriverTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = {"XDG_DATA_HOME": self.tmp.name}
+        self.calls = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def runner(self, answers):
+        def run(cmd, timeout):
+            self.calls.append(cmd)
+            for needle, answer in answers:
+                if needle in " ".join(cmd):
+                    return answer
+            return (0, "")
+        return run
+
+    def test_an_installed_driver_is_left_alone(self):
+        python = pgconn.python_in(pgconn.venv_dir(self.env))
+        python.parent.mkdir(parents=True)
+        python.write_text("")
+        run = self.runner([("import psycopg", (0, pgconn.DRIVER_VERSION))])
+        self.assertFalse(pgconn.install_driver(env=self.env, run=run))
+        self.assertEqual(len(self.calls), 1, "only the probe ran: %r" % self.calls)
+
+    def test_a_fresh_machine_gets_the_venv_and_the_pinned_driver(self):
+        run = self.runner([("import psycopg", (0, pgconn.DRIVER_VERSION))])
+        self.assertTrue(pgconn.install_driver(env=self.env, run=run))
+        joined = [" ".join(c) for c in self.calls]
+        self.assertTrue(any("-m venv --clear" in c for c in joined), joined)
+        self.assertTrue(any("pip install" in c and pgconn.DRIVER in c for c in joined), joined)
+
+    def test_a_python_without_venv_support_says_what_to_install(self):
+        run = self.runner([("-m venv", (1, "The virtual environment was not created: ensurepip is not available"))])
+        with self.assertRaisesRegex(pgconn.DatabaseError, "python3-venv"):
+            pgconn.install_driver(env=self.env, run=run)
+
+    def test_a_pip_failure_never_shows_a_password(self):
+        run = self.runner([("pip install", (1, "error: could not reach postgresql://u:s3cret@h/x"))])
+        with self.assertRaises(pgconn.DatabaseError) as caught:
+            pgconn.install_driver(env=self.env, run=run)
+        self.assertNotIn("s3cret", str(caught.exception))
+
+
 class RedactTest(unittest.TestCase):
+    def test_the_client_key_passphrase_is_hidden(self):
+        uri = "postgresql://u:pw@h/db?sslpassword=KEYPASS"
+        self.assertNotIn("KEYPASS", pgconn.redact(uri, uri))
+
     def test_encoded_and_decoded_password_are_hidden(self):
         uri = "postgresql://u:p%40ss@h/db"
         text = pgconn.redact("failed for %s with p@ss and p%%40ss" % uri, uri)

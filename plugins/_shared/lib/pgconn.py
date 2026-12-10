@@ -60,8 +60,10 @@ def project_root(cwd: Optional[Path] = None, env: Optional[Mapping[str, str]] = 
 
 
 def _value(raw: str) -> str:
-    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
-        return raw[1:-1]
+    if raw[:1] in ("'", '"'):
+        end = raw.find(raw[0], 1)
+        if end > 0 and re.fullmatch(r"\s*(#.*)?", raw[end + 1:]):  # "value", or "value" # comment
+            return raw[1:end]
     return re.split(r"\s+#", raw, 1)[0].strip()
 
 
@@ -103,6 +105,8 @@ def set_dotenv(path: Path, key: str, value: str) -> bool:
     """Set one KEY in a .env file, adding or replacing its line and keeping every other byte. The file is
     made readable by the user only, since it holds a password. Returns whether the file changed."""
     line = "%s=%s" % (key, _quoted(value))
+    if path.is_symlink():  # the password would land in the link's target, outside the git checks
+        raise DatabaseError("%s is a link; make it a plain file (or remove it) and run setup again" % path)
     try:
         text = path.read_bytes().decode("utf-8")
     except FileNotFoundError:
@@ -125,6 +129,8 @@ def set_dotenv(path: Path, key: str, value: str) -> bool:
         make_private(path)
         return False
     descriptor = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    if os.name != "nt":
+        os.fchmod(descriptor, 0o600)  # an existing file keeps its mode through O_CREAT: private before writing
     with os.fdopen(descriptor, "wb") as out:
         out.write(new.encode("utf-8"))
     make_private(path)
@@ -144,10 +150,13 @@ def make_private(path: Path) -> bool:
 def ensure_ignored(root: Path, name: str = ENV_FILE) -> bool:
     """Make git ignore `name` at the project root: nothing when a rule already does, else a line in
     .gitignore (created if needed). Returns whether .gitignore changed."""
-    check = subprocess.run(["git", "check-ignore", "-q", "--no-index", name], cwd=str(root),
-                           capture_output=True, check=False)
-    if check.returncode == 0:
-        return False
+    try:
+        check = subprocess.run(["git", "check-ignore", "-q", "--no-index", name], cwd=str(root),
+                               capture_output=True, check=False)
+        if check.returncode == 0:
+            return False
+    except OSError:  # no git here: the .gitignore line is still what keeps it out once git is used
+        pass
     path = root / ".gitignore"
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     if any(line.strip() in (name, "/" + name) for line in text.splitlines()):
@@ -210,7 +219,7 @@ def redact(text: str, uri: Optional[str] = None) -> str:
     if uri:
         try:
             parts = urlsplit(uri)
-            passwords = [parts.password] + re.findall(r"(?:^|&)password=([^&]*)", parts.query)
+            passwords = [parts.password] + re.findall(r"(?:^|&)(?:ssl)?password=([^&]*)", parts.query)
         except ValueError:
             passwords = []
         for password in filter(None, passwords):

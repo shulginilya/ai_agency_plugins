@@ -58,9 +58,17 @@ does the rest, and running it again changes nothing:
 
 - asks for the string at a hidden prompt, never in the chat;
 - writes it to `.env`, creating the file readable by you only and keeping any other lines;
-- adds `.env` to `.gitignore`, and warns if git already tracks it;
+- adds `.env` to `.gitignore`, and refuses before writing anything when git already tracks it;
 - installs the driver (psycopg) into `~/.local/share/ai-agency/postgres/venv`;
-- creates the tables.
+- creates the tables;
+- trusts this project's `.env` on this machine.
+
+A project's `.env` is used only after `db-setup` ran for that project on your
+machine, so a repository you clone cannot send your notes to a database of
+its choosing by committing one: until then notes stays on files, and `where`
+says which `.env` it ignored. When a `.env` already names a database, setup
+shows its host and needs `--trust` (or `--connect` to type your own). The
+environment variable is always used.
 
 A string that reaches another machine without an `sslmode` of its own gets
 `sslmode=require` and `channel_binding=require`. No message ever shows the

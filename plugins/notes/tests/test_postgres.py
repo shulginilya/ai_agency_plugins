@@ -138,13 +138,46 @@ class PostgresTest(unittest.TestCase):
         self.assertEqual(where["store"], "postgres")
         self.assertEqual(list(self.folder.iterdir()), [])
 
+    def count_queries(self):
+        calls = []
+        real = notes.PgStore._run
+
+        def counted(store, sql, params=()):
+            calls.append(sql)
+            return real(store, sql, params)
+        return calls, mock.patch.object(notes.PgStore, "_run", counted)
+
+    def test_add_and_status_take_a_fixed_number_of_queries_whatever_the_topic_count(self):
+        store = self.store()
+        for n in range(50):
+            store.write("topic-%02d.md" % n, "# Topic %d\n- [ ] item\n" % n)
+        calls, counting = self.count_queries()
+        with counting:
+            self.assertEqual(main("add", "--topic", "topic-49", "--todo", "more")[0], 0)
+        self.assertLessEqual(len(calls), 3, calls)
+        calls, counting = self.count_queries()
+        with counting:
+            self.assertEqual(main("status", "--json")[0], 0)
+            self.assertEqual(main("scan", "--topic", "topic-07", "--json")[0], 0)
+        self.assertLessEqual(len(calls), 2, calls)
+
+    def test_an_unreachable_server_says_so_without_the_password(self):
+        with mock.patch.dict(os.environ, {pgconn.ENV_VAR: "postgresql://ci:s3cret@127.0.0.1:1/x"}):
+            code, out, err = main("add", "--topic", "t", "--todo", "x")
+        self.assertEqual(code, 1)
+        self.assertIn("does not answer", err)
+        self.assertNotIn("s3cret", out + err)
+        self.assertEqual(list(self.folder.iterdir()), [])
+
     def test_a_wrong_password_never_shows_it(self):
+        self.store()  # the tables exist, so a refusal can only be the login
         parts = urlsplit(self.uri)
         wrong = urlunsplit(parts._replace(netloc="%s:wr%%40ng-pass@%s" % (parts.username, parts.hostname
                                                                           + (":%d" % parts.port if parts.port else ""))))
         with mock.patch.dict(os.environ, {pgconn.ENV_VAR: wrong}):
             code, out, err = main("status")
         self.assertEqual(code, 1)
+        self.assertIn("refused the login", err)
         for form in ("wr%40ng-pass", "wr@ng-pass"):
             self.assertNotIn(form, out + err)
         self.assertEqual(list(self.folder.iterdir()), [])

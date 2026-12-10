@@ -186,6 +186,10 @@ class FileStore:
     def files(self) -> List[str]:
         return [path.relative_to(self.root).as_posix() for path in note_files(self.root)]
 
+    def notes(self) -> List[Tuple[str, str]]:
+        """Every note with its text."""
+        return [(rel, self.read(rel)) for rel in self.files()]
+
     def read(self, rel: str) -> str:
         return (self.root / rel).read_text(encoding="utf-8")
 
@@ -229,6 +233,7 @@ class PgStore(FileStore):
         self.source = source
         self._connection = connection
         self._seen: Dict[str, Optional[str]] = {}  # what this command read: a write lands only if it still holds
+        self._all = False  # every note is in _seen: read() and exists() need no query
 
     @classmethod
     def open(cls, uri: str, source: str) -> "PgStore":
@@ -269,9 +274,23 @@ class PgStore(FileStore):
         return not had
 
     def files(self) -> List[str]:
+        if self._all:
+            return sorted(rel for rel, body in self._seen.items() if body is not None)
         return [row[0] for row in self._sql("SELECT path FROM notes.topics ORDER BY path")]
 
+    def notes(self) -> List[Tuple[str, str]]:
+        """Every note with its text, in one query; later reads and writes of this command use it."""
+        if not self._all:
+            for rel, body in self._sql("SELECT path, body FROM notes.topics ORDER BY path"):
+                self._seen[rel] = body
+            self._all = True
+        return [(rel, self._seen[rel]) for rel in self.files()]
+
     def read(self, rel: str) -> str:
+        if self._seen.get(rel) is not None:
+            return self._seen[rel]
+        if self._all:
+            raise NotesError("no note %s in the database" % rel)
         rows = self._sql("SELECT body FROM notes.topics WHERE path = %s", (rel,))
         if not rows:
             raise NotesError("no note %s in the database" % rel)
@@ -279,6 +298,10 @@ class PgStore(FileStore):
         return rows[0][0]
 
     def exists(self, rel: str) -> bool:
+        if self._all or self._seen.get(rel) is not None:
+            if rel not in self._seen:
+                self._seen[rel] = None
+            return self._seen[rel] is not None
         rows = self._sql("SELECT body FROM notes.topics WHERE path = %s", (rel,))
         if not rows:
             self._seen[rel] = None
@@ -324,11 +347,29 @@ class PgStore(FileStore):
 OPENED: List[PgStore] = []  # closed when the command ends
 
 
-def open_db() -> Optional[PgStore]:
-    """The database AI_AGENCY_DATABASE_URL names (environment, then the project's .env), or None."""
+def trusted_projects() -> List[str]:
+    """Project roots whose .env db-setup was run for on this machine; any other .env is ignored."""
+    return [str(root) for root in load_config().get("db_projects") or []]
+
+
+def ignored_env() -> Optional[str]:
+    """The project's .env when it names a database that notes ignores because nobody set it up here."""
     pgconn = _pgconn()
     uri, source = pgconn.resolve()
-    return PgStore.open(uri, source) if uri else None
+    if uri and source != pgconn.FROM_ENVIRONMENT and str(Path(source).parent) not in trusted_projects():
+        return source
+    return None
+
+
+def open_db() -> Optional[PgStore]:
+    """The database AI_AGENCY_DATABASE_URL names, or None. The environment is the user's own; a project's
+    .env is used only where db-setup was run for that project, so a repository cannot point notes at a
+    database of its choosing by committing one."""
+    pgconn = _pgconn()
+    uri, source = pgconn.resolve()
+    if not uri or ignored_env():
+        return None
+    return PgStore.open(uri, source)
 
 
 def ask_uri() -> str:
@@ -346,16 +387,41 @@ def ask_uri() -> str:
             raise NotesError("this terminal cannot hide what you type, so nothing was asked. Run it in another terminal")
 
 
+def _tracked(root: Path, name: str) -> bool:
+    try:
+        return subprocess.run(["git", "ls-files", "--error-unmatch", name], cwd=str(root), capture_output=True,
+                              check=False).returncode == 0
+    except OSError:  # no git: nothing tracks it
+        return False
+
+
+def _host(uri: str) -> str:
+    try:
+        from urllib.parse import urlsplit
+        return urlsplit(uri).hostname or "a local socket"
+    except ValueError:
+        return "an unreadable host"
+
+
 def db_setup(ask: Any = None, install: Any = None, cwd: Optional[Path] = None, connect: bool = False,
-             log: Any = None) -> Dict[str, Any]:
+             log: Any = None, trust: bool = False) -> Dict[str, Any]:
     """Point notes at a Postgres database: the string in the project's .env (created readable by the user
-    only, and kept out of git), the driver, the tables. Safe to run again; it then changes nothing."""
+    only, and kept out of git), the driver, the tables; then trust that project's .env on this machine.
+    Safe to run again; it then changes nothing."""
     pgconn = _pgconn()
     ask = ask or ask_uri
     install = install or pgconn.install_driver
     root = pgconn.project_root(cwd)
     env_file = root / pgconn.ENV_FILE
+    if _tracked(root, pgconn.ENV_FILE):  # before anything is written: .gitignore cannot keep it out
+        raise NotesError("%s is tracked by git, so a password written to it would be committed. Untrack it "
+                         "(`git rm --cached .env`, commit), then run setup again. Nothing was changed" % env_file)
     uri, source = pgconn.resolve(cwd=root)
+    if uri and not connect and not trust and source != pgconn.FROM_ENVIRONMENT \
+            and str(root) not in trusted_projects():
+        raise NotesError("%s already names a database on %s, and notes was never set up for this project here. "
+                         "If that is your database, run setup again with --trust; otherwise use --connect to "
+                         "type your own. Nothing was changed" % (env_file, _host(uri)))
     result: Dict[str, Any] = {"env_file": str(env_file), "env_file_changed": False, "gitignore_changed": False,
                               "warnings": []}
     if connect or not uri:
@@ -366,7 +432,10 @@ def db_setup(ask: Any = None, install: Any = None, cwd: Optional[Path] = None, c
             pgconn.connection(typed)  # refuse what is not a Postgres string before writing it anywhere
         except pgconn.DatabaseError as exc:
             raise NotesError("%s; nothing was changed" % exc)
-        result["env_file_changed"] = pgconn.set_dotenv(env_file, pgconn.ENV_VAR, typed)
+        try:
+            result["env_file_changed"] = pgconn.set_dotenv(env_file, pgconn.ENV_VAR, typed)
+        except pgconn.DatabaseError as exc:
+            raise NotesError("%s. Nothing was changed" % exc)
         uri, source = typed, str(env_file)
         if os.environ.get(pgconn.ENV_VAR) and os.environ[pgconn.ENV_VAR] != typed:
             result["warnings"].append("%s is also set in the environment, which wins over %s"
@@ -375,25 +444,23 @@ def db_setup(ask: Any = None, install: Any = None, cwd: Optional[Path] = None, c
     if env_file.exists():
         result["env_file_changed"] = pgconn.make_private(env_file) or result["env_file_changed"]
         result["gitignore_changed"] = pgconn.ensure_ignored(root, pgconn.ENV_FILE)
-        tracked = subprocess.run(["git", "ls-files", "--error-unmatch", pgconn.ENV_FILE], cwd=str(root),
-                                 capture_output=True, check=False)
-        if tracked.returncode == 0:
-            result["warnings"].append("%s is tracked by git, so .gitignore does not keep it out: run "
-                                      "`git rm --cached .env` and commit, then change the database password"
-                                      % env_file)
     try:
         result["driver_installed"] = install(log=log or (lambda message: print(message, file=sys.stderr)))
     except pgconn.DatabaseError as exc:
         raise DatabaseUnavailable(str(exc))
     result["schema_created"] = PgStore.open(uri, source).create_schema()
     result["database"] = pgconn.redact(uri, uri)
+    result["project_trusted"] = False
+    if source != pgconn.FROM_ENVIRONMENT and str(root) not in trusted_projects():
+        save_config(db_projects=trusted_projects() + [str(root)])
+        result["project_trusted"] = True
     result["changed"] = any(result[k] for k in ("env_file_changed", "gitignore_changed", "driver_installed",
-                                                "schema_created"))
+                                                "schema_created", "project_trusted"))
     return result
 
 
 def cmd_db_setup(args) -> Any:
-    return db_setup(connect=args.connect)
+    return db_setup(connect=args.connect, trust=args.trust)
 
 
 def as_store(root: Any) -> FileStore:
@@ -902,8 +969,7 @@ def export(root: Path, statuses: List[str], topic: Optional[str], repo: Optional
     boards: Dict[Tuple[str, str], Tuple[int, str]] = {}
     plans: Dict[Tuple[str, Optional[int], str], Dict[str, Any]] = {}
     problems = []
-    for rel in rels_of(store, files):
-        text = store.read(rel)
+    for rel, text in (store.notes() if files is None else [(r, store.read(r)) for r in rels_of(store, files)]):
         note = parse(text, Path(rel).name)
         if topic and slug(topic) not in (slug(note["topic"]), slug(Path(rel).stem)):
             continue
@@ -1248,7 +1314,12 @@ def cmd_where(args) -> Any:
     if db is not None:
         return db.describe()
     root, source = resolve_root(args.root)
-    return {"root": str(root), "from": source, "exists": root.is_dir()}
+    where: Dict[str, Any] = {"root": str(root), "from": source, "exists": root.is_dir()}
+    ignored = None if args.root else ignored_env()
+    if ignored:
+        where["database_ignored"] = ("%s names a database, but notes was never set up for this project here; "
+                                     "run `notes.py db-setup` to use it" % ignored)
+    return where
 
 
 def cmd_set_root(args) -> Any:
@@ -1314,8 +1385,8 @@ def cmd_add(args) -> Any:
     if not entry:
         raise NotesError("nothing to add")
     store, _ = open_store(args.root)
-    existing = [rel for rel in store.files()
-                if slug(parse(store.read(rel), Path(rel).name)["topic"]) == slug(args.topic)
+    existing = [rel for rel, text in store.notes()
+                if slug(parse(text, Path(rel).name)["topic"]) == slug(args.topic)
                 or slug(Path(rel).stem) == slug(args.topic)]
     rel = existing[0] if existing else "%s.md" % slug(args.topic)
     text = store.read(rel) if store.exists(rel) else ""
@@ -1326,8 +1397,7 @@ def cmd_add(args) -> Any:
 def scan_items(root: Any, topic: Optional[str], files: Optional[List[Any]] = None) -> List[Dict[str, Any]]:
     rows = []
     store = as_store(root)
-    for rel in rels_of(store, files):
-        text = store.read(rel)
+    for rel, text in (store.notes() if files is None else [(r, store.read(r)) for r in rels_of(store, files)]):
         note = parse(text, Path(rel).name)
         if topic and slug(topic) not in (slug(note["topic"]), slug(Path(rel).stem)):
             continue
@@ -1378,7 +1448,15 @@ def cmd_organize(args) -> Any:
 
 def cmd_check(args) -> Any:
     if args.topic:
-        store, rels = open_store(args.root, args.topic)
+        path = normalize_path(args.topic)
+        if path.is_file():
+            store, rels = FileStore(path.resolve().parent), [path.name]
+        else:  # a topic by its name, on files as in the database
+            store = (None if args.root else open_db()) or FileStore(notes_root(args.root))
+            found = find_note(store, args.topic)
+            if found is None:
+                raise NotesError("no note %s in %s" % (args.topic, store.label("")))
+            rels = [found]
         before = store.previous(rels[0])
         if before is None:
             raise NotesError("%s has no previous version to compare with" % store.label(rels[0]))
@@ -1481,6 +1559,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--title", required=True)
     p = sub.add_parser("db-setup", help="keep notes in Postgres: the string in the project's .env, the driver, the tables")
     p.add_argument("--connect", action="store_true", help="type a new connection string even if one is set")
+    p.add_argument("--trust", action="store_true", help="use the database the project's .env already names")
     p = sub.add_parser("file", help="create the exported tickets and link them back into the notes")
     p.add_argument("--plans", required=True)
     p.add_argument("--yes", action="store_true", help="the user approved the exported list")

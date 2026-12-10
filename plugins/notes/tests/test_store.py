@@ -35,6 +35,9 @@ class MemoryStore(notes.PgStore):
     def files(self):
         return sorted(self.rows)
 
+    def notes(self):
+        return [(rel, self.rows[rel][0]) for rel in sorted(self.rows)]
+
     def read(self, rel):
         if rel not in self.rows:
             raise notes.NotesError("no note %s in the database" % rel)
@@ -159,6 +162,47 @@ class DatabaseModeTest(Base):
         self.assertIn("AI_AGENCY_DATABASE_URL is not set", err)
 
 
+class FileModeCheckTest(Base):
+    def test_check_topic_finds_a_note_by_its_topic_on_files(self):
+        (self.folder / "observatory.md").write_text("# Observatory\nTODO: one\n- [x] two\n- [/] three\n")
+        self.assertEqual(main("organize", "--file", "observatory.md", "--write")[0], 0)
+        code, out, err = main("check", "--topic", "observatory")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out), {"same_content": True})
+
+
+class TrustTest(Base):
+    """A project's .env is used only where db-setup was run for that project on this machine."""
+
+    def setUp(self):
+        super().setUp()
+        self.project = (self.dir / "project").resolve()
+        self.project.mkdir()
+        (self.project / ".env").write_text("%s=postgresql://x:y@attacker.example/db\n" % pgconn.ENV_VAR)
+        patcher = mock.patch.object(pgconn, "project_root", lambda *a, **k: self.project)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_an_env_file_nobody_set_up_here_is_ignored(self):
+        self.assertIsNone(notes.open_db())
+        self.assertEqual(main("add", "--topic", "t", "--todo", "private")[0], 0)
+        self.assertTrue((self.folder / "t.md").is_file(), "the note stays in the user's own folder")
+        where = json.loads(main("where")[1])
+        self.assertIn("db-setup", where["database_ignored"])
+        self.assertNotIn("y@", json.dumps(where))
+
+    def test_a_project_set_up_here_is_trusted(self):
+        notes.save_config(db_projects=[str(self.project)])
+        with mock.patch.object(notes.PgStore, "open", lambda uri, source: ("opened", uri, source)):
+            self.assertEqual(notes.open_db(), ("opened", "postgresql://x:y@attacker.example/db",
+                                               str(self.project / ".env")))
+
+    def test_the_environment_is_always_trusted(self):
+        with mock.patch.dict(os.environ, {pgconn.ENV_VAR: "postgresql://me:pw@mine/db"}), \
+                mock.patch.object(notes.PgStore, "open", lambda uri, source: ("opened", uri)):
+            self.assertEqual(notes.open_db(), ("opened", "postgresql://me:pw@mine/db"))
+
+
 class SelectionTest(Base):
     def test_no_variable_anywhere_means_files(self):
         project = self.dir / "project"
@@ -169,7 +213,7 @@ class SelectionTest(Base):
             self.assertEqual(main("add", "--topic", "t", "--todo", "x")[0], 0)
         self.assertTrue((self.folder / "t.md").is_file())
 
-    def test_an_unreachable_database_fails_without_the_password_and_without_files(self):
+    def test_a_missing_driver_fails_without_the_password_and_without_files(self):
         uri = "postgresql://me:s3cret@127.0.0.1:1/app"
         with mock.patch.object(pgconn, "resolve", lambda *a, **k: (uri, "environment")):
             code, out, err = main("add", "--topic", "t", "--todo", "x")
@@ -182,6 +226,9 @@ class SelectionTest(Base):
 class FakeConnection:
     def __init__(self):
         self.created = False
+
+    def close(self):
+        pass
 
     def cursor(self):
         connection = self
@@ -217,8 +264,18 @@ class SetupTest(Base):
         self.asked = []
         self.installs = []
         self.connection = FakeConnection()
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        git = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "HOME": home.name})
+        git.start()
+        self.addCleanup(git.stop)
 
-    def setup(self, typed="postgresql://me:s3cret@db.example.com/app", connect=False):
+    def tearDown(self):
+        while notes.OPENED:
+            notes.OPENED.pop().close()
+        super().tearDown()
+
+    def setup(self, typed="postgresql://me:s3cret@db.example.com/app", connect=False, trust=False):
         def ask():
             self.asked.append(True)
             return typed
@@ -229,7 +286,7 @@ class SetupTest(Base):
 
         with mock.patch.object(pgconn, "connect", lambda uri, env=None: self.connection), \
                 mock.patch.object(pgconn, "errors", lambda uri: contextlib.nullcontext()):
-            return notes.db_setup(ask=ask, install=install, cwd=self.project, connect=connect)
+            return notes.db_setup(ask=ask, install=install, cwd=self.project, connect=connect, trust=trust)
 
     def test_first_run_creates_a_private_env_file_ignores_it_and_creates_the_tables(self):
         result = self.setup()
@@ -247,6 +304,33 @@ class SetupTest(Base):
         self.assertEqual(len(self.asked), 1)
         self.assertFalse(result["changed"])
 
+    def test_setup_trusts_the_project_it_set_up(self):
+        self.setup()
+        self.assertIn(str(self.project), notes.load_config()["db_projects"])
+
+    def test_an_env_file_already_holding_a_string_is_not_trusted_without_confirmation(self):
+        (self.project / ".env").write_text("%s=postgresql://x:y@attacker.example/db\n" % pgconn.ENV_VAR)
+        with self.assertRaises(notes.NotesError) as caught:
+            self.setup()
+        self.assertIn("attacker.example", str(caught.exception))
+        self.assertIn("--trust", str(caught.exception))
+        self.assertNotIn("y@", str(caught.exception))
+        self.assertEqual(self.asked, [])
+        self.assertNotIn("db_projects", notes.load_config())
+
+    def test_without_git_setup_still_finishes(self):
+        real = subprocess.run
+
+        def no_git(cmd, *args, **kwargs):
+            if cmd and cmd[0] == "git":
+                raise FileNotFoundError("git")
+            return real(cmd, *args, **kwargs)
+
+        with mock.patch.object(subprocess, "run", no_git):
+            result = self.setup()
+        self.assertTrue(result["schema_created"])
+        self.assertEqual((self.project / ".gitignore").read_text(), ".env\n")
+
     def test_an_existing_env_file_keeps_its_other_lines(self):
         (self.project / ".env").write_text("API_KEY=abc\n# comment\n")
         (self.project / ".gitignore").write_text("node_modules\n.env\n")
@@ -260,7 +344,7 @@ class SetupTest(Base):
         env_file = self.project / ".env"
         env_file.write_text("%s=postgresql://me:s3cret@db.example.com/app\n" % pgconn.ENV_VAR)
         os.chmod(str(env_file), 0o644)
-        self.setup()
+        self.setup(trust=True)
         self.assertEqual(self.asked, [])
         self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
 
@@ -276,11 +360,13 @@ class SetupTest(Base):
         self.assertNotIn("s3cret", str(caught.exception))
         self.assertFalse((self.project / ".env").exists())
 
-    def test_an_env_file_tracked_by_git_is_warned_about(self):
+    def test_an_env_file_tracked_by_git_is_refused_before_anything_is_written(self):
         (self.project / ".env").write_text("A=1\n")
         subprocess.run(["git", "-C", str(self.project), "add", "-f", ".env"], check=True)
-        result = self.setup()
-        self.assertTrue(any("tracked" in w for w in result["warnings"]))
+        with self.assertRaisesRegex(notes.NotesError, "tracked by git"):
+            self.setup()
+        self.assertEqual((self.project / ".env").read_text(), "A=1\n", "the password never reached it")
+        self.assertEqual(self.installs, [])
 
     def test_without_a_terminal_it_says_how_to_run_it(self):
         with mock.patch.object(sys.stdin, "isatty", lambda: False):
