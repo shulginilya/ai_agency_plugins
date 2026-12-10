@@ -349,15 +349,27 @@ OPENED: List[PgStore] = []  # closed when the command ends
 
 def _fingerprint(uri: str) -> str:
     """The database a string names, without its password: trust follows the database, and the record
-    gives nothing to guess a password against."""
+    gives nothing to guess a password against. Built from the parsed fields (user, every host and port,
+    database, settings), dropping only the password ones, so no two databases ever share it."""
     import hashlib as _hashlib
-    return _hashlib.sha256(_pgconn().redact(uri, uri).encode("utf-8")).hexdigest()
+    from urllib.parse import parse_qsl, unquote, urlsplit
+    parts = urlsplit(uri)
+    settings = sorted((key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
+                      if key not in ("password", "sslpassword"))
+    identity = [unquote(parts.username or ""), parts.netloc.rsplit("@", 1)[-1].lower(), unquote(parts.path),
+                settings]
+    return _hashlib.sha256(json.dumps(identity).encode("utf-8")).hexdigest()
 
 
 def trusted(root: Path, uri: str) -> bool:
     """Whether db-setup was run on this machine for this project with this very connection string."""
     projects = load_config().get("db_projects")
-    return isinstance(projects, dict) and projects.get(str(root)) == _fingerprint(uri)
+    if not isinstance(projects, dict):
+        return False
+    try:
+        return projects.get(str(root)) == _fingerprint(uri)
+    except ValueError:  # a string that cannot be read names no database anyone set up
+        return False
 
 
 def trust_project(root: Path, uri: str) -> None:

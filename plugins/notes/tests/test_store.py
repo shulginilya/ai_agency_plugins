@@ -219,6 +219,30 @@ class TrustTest(Base):
         self.assertIn("db-setup", err)
         self.assertNotIn("is not set here", err)
 
+    def assert_not_trusted_for(self, trusted_uri, now_uri):
+        notes.trust_project(self.project, trusted_uri)
+        with mock.patch.object(pgconn, "resolve", lambda *a, **k: (now_uri, str(self.project / ".env"))):
+            self.assertIsNotNone(notes.ignored_env(), "%s must not inherit the trust of %s" % (now_uri, trusted_uri))
+
+    def test_a_password_inside_the_host_or_database_name_does_not_blur_them(self):
+        self.assert_not_trusted_for("postgresql://u:prod@prod.example/prod", "postgresql://u:evil@evil.example/evil")
+        self.assert_not_trusted_for("postgresql://u:0@10.0.0.1/db", "postgresql://u:5@15.5.5.1/db")
+
+    def test_an_unreadable_string_is_never_trusted_and_never_crashes(self):
+        notes.trust_project(self.project, "postgresql://me:pw@mine.example/db")
+        with mock.patch.object(pgconn, "resolve", lambda *a, **k: ("postgresql://[::1/db", str(self.project / ".env"))):
+            self.assertIsNotNone(notes.ignored_env())
+            self.assertEqual(main("add", "--topic", "t", "--todo", "x")[0], 0)
+        self.assertTrue((self.folder / "t.md").is_file())
+
+    def test_another_port_host_setting_user_or_database_is_another_database(self):
+        base = "postgresql://me:pw@mine.example:5432/db"
+        for other in ("postgresql://me:pw@mine.example:6543/db",
+                      "postgresql://me:pw@mine.example:5432/db?host=evil.example",
+                      "postgresql://you:pw@mine.example:5432/db",
+                      "postgresql://me:pw@mine.example:5432/other"):
+            self.assert_not_trusted_for(base, other)
+
     @unittest.skipIf(os.name == "nt", "POSIX file modes")
     def test_the_trust_record_holds_no_password_and_is_private(self):
         notes.trust_project(self.project, "postgresql://me:first@mine.example/db")
