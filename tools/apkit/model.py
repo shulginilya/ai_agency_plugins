@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -12,6 +13,7 @@ from . import frontmatter
 MANIFEST_NAME = "plugin.json"
 SKILL_FILE = "SKILL.md"
 SHARED_DIR = "_shared"  # plugins/_shared/skills/<name>, borrowed via "shared_skills"
+SHARED_LIB_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")  # a module name: plugins/_shared/lib/<name>.py
 
 
 class SourceError(Exception):
@@ -60,6 +62,7 @@ class Plugin:
     hooks: Optional[Dict[str, Any]] = None
     mcp_servers: Dict[str, Any] = field(default_factory=dict)
     scripts_dir: Optional[Path] = None
+    shared_libs: List[Path] = field(default_factory=list)  # built into the scripts/ of each own skill
 
     @property
     def name(self) -> str:
@@ -133,6 +136,31 @@ def _load_shared_skills(
     return loaded
 
 
+def _load_shared_libs(root: Path, manifest: Dict[str, Any], manifest_path: Path, local: List[Skill]) -> List[Path]:
+    """Python modules a plugin borrows from plugins/_shared/lib/ by listing them in "shared_libs".
+
+    Each is built into the scripts/ directory of every one of the plugin's own skills that has one,
+    so a skill imports it from beside itself on every harness, bundle or not. Run from the
+    repository, a script finds it in plugins/_shared/lib instead.
+    """
+    names = manifest.get("shared_libs") or []
+    if not isinstance(names, list) or not all(isinstance(n, str) and SHARED_LIB_NAME.match(n) for n in names):
+        raise SourceError("%s: 'shared_libs' must be a list of module names (plugins/%s/lib/<name>.py)"
+                          % (manifest_path, SHARED_DIR))
+    lib_root = root.parent / SHARED_DIR / "lib"
+    loaded = []
+    for name in names:
+        path = lib_root / ("%s.py" % name)
+        if not path.is_file():
+            raise SourceError("%s: shared lib %r not found in %s" % (manifest_path, name, lib_root))
+        for skill in local:
+            if (skill.path / "scripts" / path.name).exists():
+                raise SourceError("%s: shared lib %r clashes with skills/%s/scripts/%s"
+                                  % (manifest_path, name, skill.name, path.name))
+        loaded.append(path.resolve())
+    return loaded
+
+
 def load_plugin(root: Path) -> Plugin:
     """Read one plugin source directory into a Plugin."""
     root = root.resolve()
@@ -149,6 +177,7 @@ def load_plugin(root: Path) -> Plugin:
     if skills_dir.is_dir():
         for entry in sorted(p for p in skills_dir.iterdir() if p.is_dir()):
             plugin.skills.append(_load_skill(entry))
+    plugin.shared_libs = _load_shared_libs(root, manifest, manifest_path, plugin.skills)
     plugin.skills.extend(_load_shared_skills(root, manifest, manifest_path, plugin.skills))
 
     commands_dir = root / "commands"

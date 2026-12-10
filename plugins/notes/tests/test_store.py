@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Notes kept in Postgres when AI_AGENCY_DATABASE_URL is set (#234), against an in-memory stand-in for the
+database; test_postgres.py runs the same store against a real one."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+PLUGIN = Path(__file__).resolve().parent.parent
+SCRIPT = PLUGIN / "skills" / "note-keeping" / "scripts" / "notes.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import notes  # noqa: E402
+
+pgconn = notes._pgconn()
+URI = "postgresql://me:s3cret@db.example.com/app"
+
+
+class MemoryStore(notes.PgStore):
+    """PgStore with a dict for the table: same paths, same previous-body rule."""
+
+    def __init__(self, source: str = "environment"):
+        super().__init__(URI, source)
+        self.rows = {}  # path -> [body, previous_body]
+
+    def files(self):
+        return sorted(self.rows)
+
+    def read(self, rel):
+        if rel not in self.rows:
+            raise notes.NotesError("no note %s in the database" % rel)
+        return self.rows[rel][0]
+
+    def exists(self, rel):
+        return rel in self.rows
+
+    def write(self, rel, text, keep_previous=False):
+        old = self.rows.get(rel)
+        previous = old[0] if (old and keep_previous) else (old[1] if old else None)
+        self.rows[rel] = [text, previous]
+
+    def previous(self, rel):
+        return self.rows[rel][1] if rel in self.rows else None
+
+
+def main(*argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = notes.main([str(a) for a in argv])
+    return code, out.getvalue(), err.getvalue()
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.folder = self.dir / "notes"
+        self.folder.mkdir()
+        self.env = mock.patch.dict(os.environ, {"NOTES_DIR": str(self.folder), "XDG_CONFIG_HOME": str(self.dir / "cfg")})
+        self.env.start()
+        os.environ.pop(pgconn.ENV_VAR, None)
+        self.db = MemoryStore()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def using_db(self):
+        return mock.patch.object(notes, "open_db", lambda: self.db)
+
+
+class DatabaseModeTest(Base):
+    def test_add_status_and_scan_use_the_database_not_the_folder(self):
+        with self.using_db():
+            self.assertEqual(main("add", "--topic", "Crew", "--todo", "wire", "designer")[0], 0)
+            main("add", "--topic", "Crew", "--wip", "deploy")
+            code, out, _ = main("status", "--json")
+            scan = json.loads(main("scan", "--json")[1])
+        self.assertEqual(code, 0)
+        self.assertEqual(list(self.db.rows), ["crew.md"])
+        self.assertEqual(list(self.folder.iterdir()), [], "nothing written to the notes folder")
+        self.assertEqual(json.loads(out)["Crew"]["todo"], 1)
+        self.assertEqual(sorted(r["text"] for r in scan), ["deploy", "wire designer"])
+
+    def test_where_names_the_database_without_the_password(self):
+        with self.using_db():
+            code, out, _ = main("where")
+        self.assertEqual(code, 0)
+        where = json.loads(out)
+        self.assertEqual((where["store"], where["from"]), ("postgres", "environment"))
+        self.assertNotIn("s3cret", out)
+        self.assertIn("***", where["database"])
+
+    def test_organize_keeps_the_previous_body_and_check_proves_no_line_lost(self):
+        messy = "# Crew\nTODO: one\n- [x] two\n- [/] three\n"
+        self.db.rows["crew.md"] = [messy, None]
+        with self.using_db():
+            self.assertEqual(main("organize", "--file", "crew", "--write")[0], 0)
+            self.assertEqual(self.db.rows["crew.md"][1], messy)
+            self.assertNotEqual(self.db.rows["crew.md"][0], messy)
+            code, out, _ = main("check", "--topic", "crew")
+        self.assertEqual((code, json.loads(out)), (0, {"same_content": True}))
+
+    def test_check_reports_a_lost_line(self):
+        self.db.rows["crew.md"] = ["- [ ] one\n", "- [ ] one\n- [ ] two\n"]
+        with self.using_db():
+            self.assertEqual(main("check", "--topic", "crew")[0], 1)
+
+    def test_export_and_file_link_back_into_the_database(self):
+        self.db.rows["tasks.md"] = ["---\nrepo: me/tasks\n---\n# Tasks\n- [ ] call the vendor\n", None]
+        out = self.dir / "plans"
+        with self.using_db():
+            self.assertEqual(main("export", "--status", "todo", "--out", out)[0], 0)
+            meta = json.loads(next(out.glob("*.meta.json")).read_text())
+            self.assertEqual((meta["store"], meta["root"]), ("postgres", None))
+
+            def fake_run(cmd, **kwargs):
+                plan = json.loads(Path(cmd[cmd.index("--plan") + 1]).read_text())
+                issues = [{"key": i["key"], "number": 9, "title": i["title"], "created": True} for i in plan["issues"]]
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"created": 1, "skipped": 0, "issues": issues}), "")
+
+            with mock.patch.object(notes.subprocess, "run", fake_run):
+                self.assertEqual(main("file", "--plans", out, "--yes")[0], 0)
+        body, previous = self.db.rows["tasks.md"]
+        self.assertIn("→ [#9 call the vendor](https://github.com/me/tasks/issues/9)", body)
+        self.assertIn("- [ ] call the vendor", previous)
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_root_flag_means_files_even_with_a_database(self):
+        with self.using_db():
+            main("--root", self.folder, "add", "--topic", "Crew", "--todo", "x")
+        self.assertTrue((self.folder / "crew.md").is_file())
+        self.assertEqual(self.db.rows, {})
+
+    def test_a_file_on_disk_is_still_read_as_a_file(self):
+        other = self.dir / "meeting.md"
+        other.write_text("- [ ] call the vendor\n")
+        with self.using_db():
+            scan = json.loads(main("scan", "--file", other, "--json")[1])
+        self.assertEqual([r["text"] for r in scan], ["call the vendor"])
+
+    def test_an_exported_database_plan_refuses_to_file_without_the_database(self):
+        self.db.rows["tasks.md"] = ["---\nrepo: me/tasks\n---\n- [ ] x\n", None]
+        out = self.dir / "plans"
+        with self.using_db():
+            main("export", "--status", "todo", "--out", out)
+        with mock.patch.object(notes, "open_db", lambda: None):
+            code, _, err = main("file", "--plans", out, "--yes")
+        self.assertEqual(code, 2)
+        self.assertIn("AI_AGENCY_DATABASE_URL is not set", err)
+
+
+class SelectionTest(Base):
+    def test_no_variable_anywhere_means_files(self):
+        project = self.dir / "project"
+        project.mkdir()
+        (project / ".env").write_text("OTHER=1\n")
+        with mock.patch.object(pgconn, "project_root", lambda *a, **k: project):
+            self.assertIsNone(notes.open_db())
+            self.assertEqual(main("add", "--topic", "t", "--todo", "x")[0], 0)
+        self.assertTrue((self.folder / "t.md").is_file())
+
+    def test_an_unreachable_database_fails_without_the_password_and_without_files(self):
+        uri = "postgresql://me:s3cret@127.0.0.1:1/app"
+        with mock.patch.object(pgconn, "resolve", lambda *a, **k: (uri, "environment")):
+            code, out, err = main("add", "--topic", "t", "--todo", "x")
+        self.assertEqual(code, 1)
+        self.assertNotIn("s3cret", out + err)
+        self.assertIn("environment", err)
+        self.assertEqual(list(self.folder.iterdir()), [], "never falls back to files")
+
+
+class FakeConnection:
+    def __init__(self):
+        self.created = False
+
+    def cursor(self):
+        connection = self
+
+        class Cursor:
+            description = None
+            rowcount = -1
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def execute(self, sql, params=()):
+                self.description = ("x",) if sql.startswith("SELECT") else None
+                self.result = [(connection.created,)]
+                if sql.startswith("CREATE TABLE"):
+                    connection.created = True
+
+            def fetchall(self):
+                return self.result
+
+        return Cursor()
+
+
+class SetupTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.project = (self.dir / "project").resolve()
+        self.project.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        self.asked = []
+        self.installs = []
+        self.connection = FakeConnection()
+
+    def setup(self, typed="postgresql://me:s3cret@db.example.com/app", connect=False):
+        def ask():
+            self.asked.append(True)
+            return typed
+
+        def install(**kwargs):
+            self.installs.append(True)
+            return len(self.installs) == 1
+
+        with mock.patch.object(pgconn, "connect", lambda uri, env=None: self.connection), \
+                mock.patch.object(pgconn, "errors", lambda uri: contextlib.nullcontext()):
+            return notes.db_setup(ask=ask, install=install, cwd=self.project, connect=connect)
+
+    def test_first_run_creates_a_private_env_file_ignores_it_and_creates_the_tables(self):
+        result = self.setup()
+        env_file = self.project / ".env"
+        self.assertEqual(env_file.read_text(), "%s=postgresql://me:s3cret@db.example.com/app\n" % pgconn.ENV_VAR)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
+        self.assertEqual((self.project / ".gitignore").read_text(), ".env\n")
+        self.assertTrue(result["schema_created"] and result["driver_installed"] and result["changed"])
+        self.assertNotIn("s3cret", json.dumps(result))
+
+    def test_second_run_asks_nothing_and_changes_nothing(self):
+        self.setup()
+        result = self.setup()
+        self.assertEqual(len(self.asked), 1)
+        self.assertFalse(result["changed"])
+
+    def test_an_existing_env_file_keeps_its_other_lines(self):
+        (self.project / ".env").write_text("API_KEY=abc\n# comment\n")
+        (self.project / ".gitignore").write_text("node_modules\n.env\n")
+        self.setup()
+        self.assertEqual((self.project / ".env").read_text(),
+                         "API_KEY=abc\n# comment\n%s=postgresql://me:s3cret@db.example.com/app\n" % pgconn.ENV_VAR)
+        self.assertEqual((self.project / ".gitignore").read_text(), "node_modules\n.env\n")
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_an_env_file_that_already_holds_the_string_is_made_private(self):
+        env_file = self.project / ".env"
+        env_file.write_text("%s=postgresql://me:s3cret@db.example.com/app\n" % pgconn.ENV_VAR)
+        os.chmod(str(env_file), 0o644)
+        self.setup()
+        self.assertEqual(self.asked, [])
+        self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
+
+    def test_connect_replaces_the_string(self):
+        self.setup()
+        self.setup(typed="postgresql://me:new@db.example.com/app", connect=True)
+        self.assertIn("me:new@", (self.project / ".env").read_text())
+        self.assertNotIn("s3cret", (self.project / ".env").read_text())
+
+    def test_a_string_that_is_not_postgres_writes_nothing(self):
+        with self.assertRaises(notes.NotesError) as caught:
+            self.setup(typed="mysql://me:s3cret@h/app")
+        self.assertNotIn("s3cret", str(caught.exception))
+        self.assertFalse((self.project / ".env").exists())
+
+    def test_an_env_file_tracked_by_git_is_warned_about(self):
+        (self.project / ".env").write_text("A=1\n")
+        subprocess.run(["git", "-C", str(self.project), "add", "-f", ".env"], check=True)
+        result = self.setup()
+        self.assertTrue(any("tracked" in w for w in result["warnings"]))
+
+    def test_without_a_terminal_it_says_how_to_run_it(self):
+        with mock.patch.object(sys.stdin, "isatty", lambda: False):
+            with self.assertRaises(notes.NotesError) as caught:
+                notes.ask_uri()
+        self.assertIn("! python", str(caught.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

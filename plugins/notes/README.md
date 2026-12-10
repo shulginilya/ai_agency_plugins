@@ -27,6 +27,7 @@ route work to it.
 | Command | `/add` | Capture a TODO, an in-progress item or a dated note |
 | Command | `/organize` | Regroup a topic, or all of them, into the standard sections |
 | Command | `/status` | What's open per topic, inline markers included; `--set-root <path>` changes the notes folder |
+| Command | `/db-setup` | Keep this project's notes in Postgres: the connection string in the project's `.env`, the driver, the tables |
 | Command | `/to-tickets` | Turn open items and inline markers into tickets on a board, assigned to you; give a file path to file just that note |
 
 No hooks, no agents, no MCP server. Everything runs when you ask.
@@ -43,6 +44,29 @@ First match wins:
 Windows paths such as `C:\Users\Ilya Shulgin\source\repos\tech_docs\notes`
 work as given: under WSL they map to `/mnt/c/...`. Change the folder any time
 by saving a new one.
+
+### Notes in Postgres
+
+Set `AI_AGENCY_DATABASE_URL` and notes keeps every topic in a Postgres database
+instead of the folder: one row per note in `notes.topics`, with the version
+before its last rewrite where a file would have its `.bak`.
+
+The string is read from the environment first, then from the `.env` file at
+the project's root (its git top level, else the working directory). With
+neither, notes stays on files. `/notes:db-setup` (or `notes.py db-setup`)
+does the rest, and running it again changes nothing:
+
+- asks for the string at a hidden prompt, never in the chat;
+- writes it to `.env`, creating the file readable by you only and keeping any other lines;
+- adds `.env` to `.gitignore`, and warns if git already tracks it;
+- installs the driver (psycopg) into `~/.local/share/ai-agency/postgres/venv`;
+- creates the tables.
+
+A string that reaches another machine without an `sslmode` of its own gets
+`sslmode=require` and `channel_binding=require`. No message ever shows the
+password. If the database cannot be used, the command fails: it never
+quietly writes to files instead. `--root`, and a `--file` that exists on
+disk, still work on files.
 
 ### One file instead of the folder
 
