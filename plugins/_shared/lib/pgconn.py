@@ -29,6 +29,8 @@ from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
 ENV_VAR = "AI_AGENCY_DATABASE_URL"
 ENV_FILE = ".env"
+ENV_TEMP_PREFIX, ENV_TEMP_SUFFIX = ".env.", ".tmp"
+ENV_TEMP_PATTERN = ENV_TEMP_PREFIX + "*" + ENV_TEMP_SUFFIX  # set_dotenv's temporary copy, kept out of git too
 FROM_ENVIRONMENT = "environment"
 SCHEMES = ("postgresql", "postgres")
 SERVICE = "a service"  # stands for the host a pg_service.conf entry names, which may be anywhere
@@ -131,15 +133,18 @@ def set_dotenv(path: Path, key: str, value: str) -> bool:
         return False
     # A new file, private from the start, put in place in one step: whoever had the old one open keeps
     # reading the old text, never the password.
-    descriptor, temporary = tempfile.mkstemp(dir=str(path.parent), prefix=".env-")
+    temporary = None
     try:
+        descriptor, temporary = tempfile.mkstemp(dir=str(path.parent), prefix=ENV_TEMP_PREFIX, suffix=ENV_TEMP_SUFFIX)
         if os.name != "nt":
             os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "wb") as out:
             out.write(new.encode("utf-8"))
         os.replace(temporary, str(path))
+    except OSError as exc:
+        raise DatabaseError("%s could not be written (%s)" % (path, exc.strerror or type(exc).__name__))
     finally:
-        if os.path.exists(temporary):
+        if temporary and os.path.exists(temporary):
             os.unlink(temporary)
     make_private(path)
     return True

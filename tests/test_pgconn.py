@@ -159,6 +159,18 @@ class WriteDotenvTest(unittest.TestCase):
                 pgconn.set_dotenv(link, VAR, "postgresql://u:s3cret@h/db")
             self.assertEqual(target.read_text(), "A=1\n")
 
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "POSIX, not root")
+    def test_a_file_that_cannot_be_written_is_a_clear_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".env"
+            path.write_text("A=1\n")
+            os.chmod(tmp, 0o500)
+            try:
+                with self.assertRaisesRegex(pgconn.DatabaseError, "could not be written"):
+                    pgconn.set_dotenv(path, VAR, "postgresql://u:p@h/db")
+            finally:
+                os.chmod(tmp, 0o700)
+
     def test_a_value_with_a_hash_is_quoted_and_reads_back(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / ".env"

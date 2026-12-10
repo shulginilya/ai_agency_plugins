@@ -219,6 +219,14 @@ class TrustTest(Base):
         self.assertIn("db-setup", err)
         self.assertNotIn("is not set here", err)
 
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_the_trust_record_holds_no_password_and_is_private(self):
+        notes.trust_project(self.project, "postgresql://me:first@mine.example/db")
+        with mock.patch.object(pgconn, "resolve", lambda *a, **k: ("postgresql://me:second@mine.example/db",
+                                                                    str(self.project / ".env"))):
+            self.assertIsNone(notes.ignored_env(), "a new password for the same database keeps the trust")
+        self.assertEqual(stat.S_IMODE(notes.config_path().stat().st_mode), 0o600)
+
     def test_the_environment_is_always_trusted(self):
         with mock.patch.dict(os.environ, {pgconn.ENV_VAR: "postgresql://me:pw@mine/db"}), \
                 mock.patch.object(notes.PgStore, "open", lambda uri, source: ("opened", uri)):
@@ -316,7 +324,7 @@ class SetupTest(Base):
         self.assertEqual(env_file.read_text(), "%s=postgresql://me:s3cret@db.example.com/app\n" % pgconn.ENV_VAR)
         if os.name != "nt":
             self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
-        self.assertEqual((self.project / ".gitignore").read_text(), ".env\n")
+        self.assertEqual((self.project / ".gitignore").read_text(), ".env\n.env.*.tmp\n")
         self.assertTrue(result["schema_created"] and result["driver_installed"] and result["changed"])
         self.assertNotIn("s3cret", json.dumps(result))
 
@@ -342,6 +350,28 @@ class SetupTest(Base):
         with self.assertRaises(notes.NotesError) as caught:
             self.setup()
         self.assertIn("attacker.example", str(caught.exception))
+
+    def test_trusting_a_tracked_env_file_is_refused_not_recorded(self):
+        (self.project / ".env").write_text("%s=postgresql://me:pw@mine.example/db\n" % pgconn.ENV_VAR)
+        subprocess.run(["git", "-C", str(self.project), "add", "-f", ".env"], check=True)
+        with self.assertRaisesRegex(notes.NotesError, "tracked by git"):
+            self.setup(trust=True)
+        self.assertNotIn("db_projects", notes.load_config())
+        self.assertEqual(self.installs, [])
+
+    def test_a_setup_killed_mid_write_leaves_nothing_git_would_commit(self):
+        made = []
+        real = pgconn.tempfile.mkstemp
+
+        def spy(*args, **kwargs):
+            made.append(real(*args, **kwargs))
+            return made[-1]
+
+        with mock.patch.object(pgconn.tempfile, "mkstemp", spy):
+            self.setup()
+        leftover = Path(made[0][1]).name
+        ignored = subprocess.run(["git", "check-ignore", "-q", "--no-index", leftover], cwd=str(self.project))
+        self.assertEqual(ignored.returncode, 0, "%s would be committed if it were left behind" % leftover)
 
     def test_a_tracked_env_file_does_not_block_a_string_from_the_environment(self):
         (self.project / ".env").write_text("APP=1\n")
@@ -373,7 +403,7 @@ class SetupTest(Base):
         with mock.patch.object(subprocess, "run", no_git):
             result = self.setup()
         self.assertTrue(result["schema_created"])
-        self.assertEqual((self.project / ".gitignore").read_text(), ".env\n")
+        self.assertEqual((self.project / ".gitignore").read_text(), ".env\n.env.*.tmp\n")
 
     def test_an_existing_env_file_keeps_its_other_lines(self):
         (self.project / ".env").write_text("API_KEY=abc\n# comment\n")
@@ -381,7 +411,7 @@ class SetupTest(Base):
         self.setup()
         self.assertEqual((self.project / ".env").read_text(),
                          "API_KEY=abc\n# comment\n%s=postgresql://me:s3cret@db.example.com/app\n" % pgconn.ENV_VAR)
-        self.assertEqual((self.project / ".gitignore").read_text(), "node_modules\n.env\n")
+        self.assertEqual((self.project / ".gitignore").read_text(), "node_modules\n.env\n.env.*.tmp\n")
 
     @unittest.skipIf(os.name == "nt", "POSIX file modes")
     def test_an_env_file_that_already_holds_the_string_is_made_private(self):

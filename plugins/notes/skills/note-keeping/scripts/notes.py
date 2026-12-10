@@ -348,8 +348,10 @@ OPENED: List[PgStore] = []  # closed when the command ends
 
 
 def _fingerprint(uri: str) -> str:
+    """The database a string names, without its password: trust follows the database, and the record
+    gives nothing to guess a password against."""
     import hashlib as _hashlib
-    return _hashlib.sha256(uri.encode("utf-8")).hexdigest()
+    return _hashlib.sha256(_pgconn().redact(uri, uri).encode("utf-8")).hexdigest()
 
 
 def trusted(root: Path, uri: str) -> bool:
@@ -435,6 +437,12 @@ def db_setup(ask: Any = None, install: Any = None, cwd: Optional[Path] = None, c
     root = pgconn.project_root(cwd)
     env_file = root / pgconn.ENV_FILE
     uri, source = pgconn.resolve(cwd=root)
+    from_env_file = connect or not uri or source != pgconn.FROM_ENVIRONMENT
+    if from_env_file and _tracked(root, pgconn.ENV_FILE):  # notes never uses a tracked .env: refuse, write nothing
+        raise NotesError("%s is tracked by git, so notes will not use a connection string in it (anyone who can "
+                         "commit could change it, and a password in it would be committed). Untrack it "
+                         "(`git rm --cached .env`, commit), then run setup again, or set %s in your "
+                         "environment instead. Nothing was changed" % (env_file, pgconn.ENV_VAR))
     if uri and not connect and not trust and source != pgconn.FROM_ENVIRONMENT and not trusted(root, uri):
         raise NotesError("%s already names a database on %s, and notes was never set up for this project here. "
                          "If that is your database, run setup again with --trust; otherwise use --connect to "
@@ -442,10 +450,6 @@ def db_setup(ask: Any = None, install: Any = None, cwd: Optional[Path] = None, c
     result: Dict[str, Any] = {"env_file": str(env_file), "env_file_changed": False, "gitignore_changed": False,
                               "warnings": []}
     if connect or not uri:
-        if _tracked(root, pgconn.ENV_FILE):  # before anything is written: .gitignore cannot keep it out
-            raise NotesError("%s is tracked by git, so a password written to it would be committed. Untrack it "
-                             "(`git rm --cached .env`, commit), then run setup again, or set %s in your "
-                             "environment instead. Nothing was changed" % (env_file, pgconn.ENV_VAR))
         typed = ask()
         if not typed:
             raise NotesError("no connection string was typed; nothing was changed")
@@ -453,6 +457,9 @@ def db_setup(ask: Any = None, install: Any = None, cwd: Optional[Path] = None, c
             pgconn.connection(typed)  # refuse what is not a Postgres string before writing it anywhere
         except pgconn.DatabaseError as exc:
             raise NotesError("%s; nothing was changed" % exc)
+        # ignored before it is written: the file and a temporary copy a killed setup could leave behind
+        result["gitignore_changed"] = any([pgconn.ensure_ignored(root, pgconn.ENV_FILE),
+                                           pgconn.ensure_ignored(root, pgconn.ENV_TEMP_PATTERN)])
         try:
             result["env_file_changed"] = pgconn.set_dotenv(env_file, pgconn.ENV_VAR, typed)
         except pgconn.DatabaseError as exc:
@@ -464,7 +471,7 @@ def db_setup(ask: Any = None, install: Any = None, cwd: Optional[Path] = None, c
     result["from"] = source
     if env_file.exists():
         result["env_file_changed"] = pgconn.make_private(env_file) or result["env_file_changed"]
-        result["gitignore_changed"] = pgconn.ensure_ignored(root, pgconn.ENV_FILE)
+        result["gitignore_changed"] = pgconn.ensure_ignored(root, pgconn.ENV_FILE) or result["gitignore_changed"]
     try:
         result["driver_installed"] = install(log=log or (lambda message: print(message, file=sys.stderr)))
     except pgconn.DatabaseError as exc:
@@ -568,6 +575,8 @@ def save_config(**changes: Any) -> Path:
     cfg = config_path()
     cfg.parent.mkdir(parents=True, exist_ok=True)
     cfg.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    if os.name != "nt":
+        os.chmod(str(cfg), 0o600)  # it records which databases this user trusts
     return cfg
 
 

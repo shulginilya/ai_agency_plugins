@@ -58,7 +58,8 @@ does the rest, and running it again changes nothing:
 
 - asks for the string at a hidden prompt, never in the chat;
 - writes it to `.env`, creating the file readable by you only and keeping any other lines;
-- adds `.env` to `.gitignore`, and refuses before writing anything when git already tracks it;
+- adds `.env` (and the temporary copy it writes through) to `.gitignore` first, and refuses,
+  changing nothing, when git tracks `.env`: set the variable in your environment instead;
 - installs the driver (psycopg) into `~/.local/share/ai-agency/postgres/venv`;
 - creates the tables;
 - trusts this project's `.env` on this machine.
