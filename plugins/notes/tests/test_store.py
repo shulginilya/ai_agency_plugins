@@ -235,6 +235,18 @@ class TrustTest(Base):
             self.assertEqual(main("add", "--topic", "t", "--todo", "x")[0], 0)
         self.assertTrue((self.folder / "t.md").is_file())
 
+    def test_a_plus_in_a_setting_is_a_plus_as_libpq_reads_it(self):
+        self.assert_not_trusted_for("postgresql://u@h/x?dbname=my+db", "postgresql://u@h/x?dbname=my%20db")
+
+    def test_socket_directories_differ_by_case(self):
+        self.assert_not_trusted_for("postgresql://u@%2Ftmp%2FPG/db", "postgresql://u@%2Ftmp%2Fpg/db")
+
+    def test_the_same_settings_written_in_another_order_or_encoding_are_the_same_database(self):
+        notes.trust_project(self.project, "postgresql://me:pw@mine.example/db?sslmode=require&application_name=a")
+        now = "postgresql://me:new@mine.example/db?application_name=%61&sslmode=require&password=x"
+        with mock.patch.object(pgconn, "resolve", lambda *a, **k: (now, str(self.project / ".env"))):
+            self.assertIsNone(notes.ignored_env())
+
     def test_another_port_host_setting_user_or_database_is_another_database(self):
         base = "postgresql://me:pw@mine.example:5432/db"
         for other in ("postgresql://me:pw@mine.example:6543/db",
