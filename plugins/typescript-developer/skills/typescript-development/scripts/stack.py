@@ -15,12 +15,12 @@ reports:
 * the Node.js version the project declares: `engines.node`, else `.nvmrc`,
   else `.node-version`;
 * the TypeScript and React versions from dependencies, devDependencies or
-  peerDependencies of the package or, failing that, a workspace root, or
-  "not used";
+  peerDependencies of the package or, failing that, a workspace root (for
+  TypeScript only when the package has its own tsconfig.json), or "not used";
 * the commands to check it: typecheck, lint, test and build, each from the
   package's own scripts through its package manager. With no typecheck script
-  and TypeScript in use, a local `tsc --noEmit` (`tsc -b` when tsconfig.json
-  only references other projects); npm's placeholder test
+  and TypeScript in use with a tsconfig.json, a local `tsc --noEmit` (`tsc -b`
+  when tsconfig.json only references other projects); npm's placeholder test
   script is skipped; a missing script is reported, never invented;
 * the install command when node_modules is missing;
 * which of the skill's references apply (`references`).
@@ -196,7 +196,9 @@ def solution_config(directory: Path) -> bool:
         config = parse_jsonc((directory / "tsconfig.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return False
-    return isinstance(config, dict) and bool(config.get("references")) and config.get("files") == []
+    if not isinstance(config, dict) or not config.get("references"):
+        return False
+    return config.get("files") == [] or (config.get("include") == [] and not config.get("files"))
 
 
 def install_command(manager: str, lockfile: Optional[Path]) -> str:
@@ -218,12 +220,15 @@ def stack(directory: Path) -> Dict[str, Any]:
     scripts = manifest.get("scripts") if isinstance(manifest.get("scripts"), dict) else {}
     manifests = [manifest] + parent_manifests(directory)
     manager, lockfile = package_manager(directory, manifests)
-    typescript = dependency(manifests, "typescript")
+    has_tsconfig = (directory / "tsconfig.json").is_file()
+    # A workspace root's typescript counts only for a package with its own tsconfig: a plain-JS package
+    # beside TypeScript ones has nothing for tsc to check.
+    typescript = dependency(manifests if has_tsconfig else [manifest], "typescript")
     react = dependency(manifests, "react")
     notes: List[str] = []
     if lockfile is None:
         notes.append("no lockfile found: installs are not reproducible; %s is assumed" % manager)
-    if typescript is None and (directory / "tsconfig.json").is_file():
+    if typescript is None and has_tsconfig:
         notes.append("tsconfig.json exists but typescript is not in package.json")
 
     checks: Dict[str, Optional[str]] = {"typecheck": None, "lint": None, "test": None, "build": None}
@@ -231,7 +236,9 @@ def stack(directory: Path) -> Dict[str, Any]:
         if name in scripts:
             checks["typecheck"] = "%s %s" % (RUN[manager], name)
             break
-    if checks["typecheck"] is None and typescript is not None:
+    if checks["typecheck"] is None and typescript is not None and not has_tsconfig:
+        notes.append("typescript is declared but there is no tsconfig.json: no typecheck to run")
+    elif checks["typecheck"] is None and typescript is not None:
         if solution_config(directory):
             checks["typecheck"] = "%s tsc -b" % LOCAL_BIN[manager]
             notes.append("no typecheck script, and tsconfig.json only references projects: tsc -b checks them "

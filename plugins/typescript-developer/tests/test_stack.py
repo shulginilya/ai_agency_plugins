@@ -139,6 +139,8 @@ class SearchBoundaryTest(unittest.TestCase):
 
     def test_without_a_repository_only_the_package_folder_counts(self):
         with tempfile.TemporaryDirectory() as tmp:
+            if any((folder / ".git").exists() for folder in Path(tmp).resolve().parents):
+                self.skipTest("the temp folder is inside a git repository")
             project = self.outer(tmp) / "proj"
             manifest(project, name="app")
             self.assert_isolated(project)
@@ -205,14 +207,39 @@ class AreasTest(StackTestCase):
         write(self.root, "yarn.lock", "")
         web = self.root / "packages" / "web"
         manifest(web, name="web", dependencies={"react": "^19.1.0"})
+        write(web, "tsconfig.json", '{"include": ["src"]}')
         data = facts(web)
         self.assertEqual(data["typescript"], "^5.6.0")
         self.assertEqual(data["react"], "^19.1.0")
         self.assertEqual(data["references"], ["node.md", "typescript.md", "react.md"])
         self.assertEqual(data["checks"]["typecheck"], "yarn tsc --noEmit")
 
+    def test_plain_js_package_in_a_typescript_workspace(self):
+        manifest(self.root, name="root", private=True, workspaces=["packages/*"],
+                 devDependencies={"typescript": "^5.6.0"})
+        scripts = self.root / "packages" / "scripts"
+        manifest(scripts, name="scripts")
+        data = facts(scripts)
+        self.assertIsNone(data["typescript"])
+        self.assertIsNone(data["checks"]["typecheck"])  # tsc with no tsconfig prints its help and exits 1
+        self.assertEqual(data["references"], ["node.md"])
+
+    def test_typescript_without_a_tsconfig_gets_no_tsc_fallback(self):
+        manifest(self.root, name="app", devDependencies={"typescript": "5.8.2"})
+        data = facts(self.root)
+        self.assertIsNone(data["checks"]["typecheck"])
+        self.assertTrue(any("no tsconfig.json" in note for note in data["notes"]))
+
+    def test_unreadable_parent_manifest_is_skipped(self):
+        write(self.root, "package.json", "{ not json")
+        web = self.root / "packages" / "web"
+        manifest(web, name="web")
+        out = run(web)
+        self.assertEqual(out.returncode, 0, out.stderr)
+
     def test_references_follow_the_areas(self):
         manifest(self.root, name="api", devDependencies={"typescript": "5.8.2"})
+        write(self.root, "tsconfig.json", "{}")
         self.assertEqual(facts(self.root)["references"], ["node.md", "typescript.md"])
         manifest(self.root, name="web", dependencies={"react": "19.1.0", "react-dom": "19.1.0"},
                  devDependencies={"typescript": "5.8.2"})
@@ -246,6 +273,7 @@ class ChecksTest(StackTestCase):
             with self.subTest(lockfile=lockfile), tempfile.TemporaryDirectory() as tmp:
                 root = fixture_root(tmp)
                 manifest(root, name="app", devDependencies={"typescript": "5.8.2"})
+                write(root, "tsconfig.json", '{"include": ["src"]}')
                 write(root, lockfile, "")
                 data = facts(root)
                 self.assertEqual(data["checks"]["typecheck"], expected)
@@ -254,12 +282,23 @@ class ChecksTest(StackTestCase):
     def test_solution_style_tsconfig_builds_its_references(self):
         manifest(self.root, name="app", devDependencies={"typescript": "~5.8.3"},
                  scripts={"build": "tsc -b && vite build"})
-        write(self.root, "tsconfig.json", '{\n  // the Vite React template\n  "files": [],\n'
+        write(self.root, "tsconfig.json", '{\n  // the Vite React template\n'
+                                          '  "$schema": "https://json.schemastore.org/tsconfig",\n  "files": [],\n'
                                           '  "references": [{"path": "./tsconfig.app.json"},'
                                           ' {"path": "./tsconfig.node.json"},],\n}\n')
         data = facts(self.root)
         self.assertEqual(data["checks"]["typecheck"], "npx --no tsc -b")
         self.assertTrue(any("tsc -b" in note and "build output" in note for note in data["notes"]))
+
+    def test_include_empty_solution_config_builds_its_references(self):
+        manifest(self.root, name="app", devDependencies={"typescript": "5.8.2"})
+        write(self.root, "tsconfig.json", '{"include": [], "references": [{"path": "./tsconfig.app.json"}]}')
+        self.assertEqual(facts(self.root)["checks"]["typecheck"], "npx --no tsc -b")
+
+    def test_tsconfig_with_inputs_and_references_keeps_no_emit(self):
+        manifest(self.root, name="app", devDependencies={"typescript": "5.8.2"})
+        write(self.root, "tsconfig.json", '{"include": ["src"], "references": [{"path": "../shared"}]}')
+        self.assertEqual(facts(self.root)["checks"]["typecheck"], "npx --no tsc --noEmit")
 
     def test_no_typecheck_without_typescript(self):
         manifest(self.root, name="app", scripts={"lint": "eslint ."})
@@ -310,6 +349,7 @@ class OutputTest(StackTestCase):
     def test_json_matches_the_text(self):
         manifest(self.root, name="app", engines={"node": ">=20"}, dependencies={"react": "^19.1.0"},
                  devDependencies={"typescript": "5.8.2"}, scripts={"lint": "eslint .", "test": "vitest"})
+        write(self.root, "tsconfig.json", "{}")
         write(self.root, "yarn.lock", "")
         data = facts(self.root)
         text = run(self.root).stdout
