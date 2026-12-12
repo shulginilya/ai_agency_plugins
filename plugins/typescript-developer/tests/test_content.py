@@ -182,6 +182,13 @@ class DebuggingSkillTest(unittest.TestCase):
                 for row in found:
                     self.assertEqual(len(row), 3, row)
                     self.assertTrue(all(row), row)
+                    # diagnose changes no file in the repository, so no first probe may need an edit
+                    self.assertNotRegex(row[2], r"\b(?:Add|Log|Replace|replace)\b|in a test\b", row[2])
+
+    def test_diagnose_steps_need_no_edit(self):
+        flat = " ".join(self.text.split())
+        for edit in ("log the value", "Undo every log line", "temporary assert"):
+            self.assertNotIn(edit, flat)
 
 
 class RefactoringSkillTest(unittest.TestCase):

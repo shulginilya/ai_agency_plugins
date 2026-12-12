@@ -74,8 +74,10 @@ symptom matches, and run its first probe. Before each probe, write the
 prediction: "if the cause is X, this value is already wrong here". Generate a
 second explanation before you test the first.
 
-Cuts that halve the search: the layer boundary (log the value where it
-crosses from server to client, from route to service, from tool to model),
+Cuts that halve the search: the layer boundary (inspect the value where it
+crosses from server to client, from route to service, from tool to model,
+with a breakpoint under `node --inspect`, the browser's network tab, or a
+scratch script outside the repository that calls that layer),
 the runtime (does it fail under `node` but pass in the test runner's
 environment?), the version (does it pass on the previous framework version?),
 and the input (remove half of it).
@@ -145,7 +147,8 @@ Checks:     <each stack.py command: pass/fail>
 
 When causation isn't proved, report `Leading hypothesis:` instead of
 `Root cause:`, with a `Next probe:` line saying what would confirm or kill
-it. Undo every log line and temporary assert before reporting.
+it. When a probe can only be run by editing the code, don't edit: name it as
+the `Next probe:`. Delete your scratch files before reporting.
 
 Never commit, push, open a pull request, create or edit a ticket, or move a
 board card from this skill: shipping is a separate step.

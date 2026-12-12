@@ -84,6 +84,16 @@ def uses(patterns, text: str, symbol: str):
     return None
 
 
+def exports_as(text: str, symbol: str) -> bool:
+    """Whether a re-export in text exports symbol under that name (`export { total }`, `export { x as total }`)."""
+    for match in REEXPORTS[0][0].finditer(text):
+        for item in match.group("named").split(","):
+            item = re.sub(r"^\s*type\s+", "", item).strip()
+            if item and re.split(r"\s+as\s+", item)[-1].strip() == symbol:
+                return True
+    return any(match.group("ns") == symbol for match in REEXPORTS[1][0].finditer(text))
+
+
 def defines(symbol: str) -> "re.Pattern[str]":
     s = r"(?<![\w$])%s(?![\w$])" % re.escape(symbol)
     return re.compile(r"\b(?:function\*?|class|interface|type|enum)\s+%s"
@@ -125,7 +135,8 @@ def find(symbol: str, root: Path) -> Dict[str, List[Dict]]:
     found: Dict[str, Dict[str, int]] = {kind: {} for kind in KINDS}
     mention = re.compile(r"(?<![\w$])%s(?![\w$])" % re.escape(symbol))
     definition = defines(symbol)
-    stars = []  # (file, relative path, line, the file it re-exports everything from)
+    stars = []  # (relative path, line, the file it re-exports everything from)
+    passes_on = set()  # files that re-export the symbol under its own name
     for path in files(root):
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
@@ -145,11 +156,14 @@ def find(symbol: str, root: Path) -> Dict[str, List[Dict]]:
         for kind, match in strong.items():
             if match:
                 found[kind][rel] = line_of(text, match.start())
+        if exports_as(text, symbol):
+            passes_on.add(rel)
         if not any(strong.values()):
             found["mentions"][rel] = line_of(text, mention.search(text).start())
 
-    # `export * from "./cart"` re-exports the symbol without naming it; follow barrels of barrels
-    sources = {os.path.normcase(os.path.normpath(str(root / rel))) for rel in found["defines"]}
+    # `export * from "./cart"` re-exports the symbol without naming it; follow barrels of barrels,
+    # starting from the files that define it and those that re-export it under its own name
+    sources = {os.path.normcase(os.path.normpath(str(root / rel))) for rel in set(found["defines"]) | passes_on}
     changed = True
     while changed:
         changed = False

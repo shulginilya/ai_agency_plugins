@@ -30,6 +30,10 @@ FILES = {
     "src/alias.ts": "import { sum as total } from \"./math\";\nexport const t = total;\n",
     "src/barrel.ts": "export * from \"./cart\";\n",
     "src/outer.ts": "export * from \"./barrel.js\";\n",
+    "src/named.ts": "export { total } from \"./cart\";\n",
+    "src/named-barrel.ts": "export * from \"./named\";\n",
+    "src/renamed.ts": "export { total as sum } from \"./cart\";\n",
+    "src/renamed-barrel.ts": "export * from \"./renamed\";\n",
     "src/unrelated-barrel.ts": "export * from \"./price\";\n",
     "src/shapes.ts": "export interface total { n: number }\n",
     "src/build/d.ts": "import { total } from \"../cart\";\n",
@@ -73,7 +77,8 @@ class CallersTest(unittest.TestCase):
             "defines": ["src/cart.ts", "src/shapes.ts"],
             "imports": ["packages/app/src/out/y.ts", "src/both.ts", "src/build/d.ts", "src/checkout.ts",
                         "src/legacy.cjs", "src/multi.tsx", "src/req.cjs", "src/types.ts"],
-            "re-exports": ["src/barrel.ts", "src/index.ts", "src/outer.ts", "src/star.ts"],
+            "re-exports": ["src/barrel.ts", "src/index.ts", "src/named-barrel.ts", "src/named.ts", "src/outer.ts",
+                           "src/renamed.ts", "src/star.ts"],
             "dynamic imports": ["src/lazy.ts", "src/then.ts"],
             "mentions": ["src/alias.ts", "src/note.js"],
         })
@@ -86,7 +91,8 @@ class CallersTest(unittest.TestCase):
 
     def test_skips_dependencies_and_build_output(self):
         found = ["/" + p for paths in self.json().values() for p in paths]
-        for skipped in ("node_modules", "/dist/", ".next/", "README.md", "price.ts", "unrelated-barrel"):
+        for skipped in ("node_modules", "/dist/", ".next/", "README.md", "price.ts", "unrelated-barrel",
+                        "renamed-barrel"):
             self.assertFalse([p for p in found if skipped in p], skipped)
 
     def test_text_matches_the_json(self):

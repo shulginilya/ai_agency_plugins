@@ -136,6 +136,9 @@ class SuppressionTest(unittest.TestCase):
         "non-null argument": "f(user!);",
         "non-null in an array": "const pair = [a!, b];",
         "non-null at end of line": "return value!\n",
+        "non-null assigned at end of line": "const v = user!\n",
+        "non-null assigned, CRLF": "const v = get()!\r\n",
+        "non-null before a chained call": "const v = user!\n  .name;",
         "non-null before as": "const x = y! as Foo;",
     }
 
@@ -150,7 +153,9 @@ class SuppressionTest(unittest.TestCase):
                      "const anyway = 1;", "profit(1);", "load().catch((e) => report(e));",
                      "if (a!==b) {}", "if (a!=b) {}", "fitAddon.fit();", "term.fdescribe(x);",
                      'const s = "Done!";', "const s = 'Wow! Great';", "const t = `Hi!`;",
-                     "const m: Map<string, number> = new Map();", "type Company = { many: number };"):
+                     "const m: Map<string, number> = new Map();", "type Company = { many: number };",
+                     "// done!\n", "<h1>\n    Welcome back!\n  </h1>", "Hello, world!\n", "/* wow! */",
+                     " * Note: this is it!\n", "const t = 'end!'\n"):
             with self.subTest(text=text):
                 self.assertEqual(suppression.added("", text), [])
 
@@ -222,6 +227,14 @@ class HookTest(unittest.TestCase):
             "// eslint-disable-next-line no-console\nconsole.log(2);\nexport const x = 1;\n", encoding="utf-8")
         result = self.hook(self.repo / "cart.ts")
         self.assertEqual((result.returncode, result.stdout), (0, ""))
+
+    def test_crlf_at_head_matches_the_file_read_back(self):
+        self.git("config", "core.autocrlf", "false")
+        (self.repo / "f.ts").write_bytes(b"const v = get()!\r\nexport const a = 1;\r\n")
+        self.git("add", "f.ts")
+        self.git("commit", "-q", "-m", "crlf")
+        (self.repo / "f.ts").write_bytes(b"const v = get()!\r\nexport const a = 2;\r\n")
+        self.assertEqual(self.context(self.hook(self.repo / "f.ts")), "")
 
     def test_an_untracked_file_counts_from_empty(self):
         self.commit("README.md", "x\n")

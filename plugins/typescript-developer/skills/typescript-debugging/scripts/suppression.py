@@ -51,7 +51,13 @@ PATTERNS: List[Tuple["re.Pattern[str]", str]] = [
         "a skipped or focused test: if it caught the bug, skipping it is not the fix",
     ),
     (
-        re.compile(r"(?m)(?<=[\w)\]])!(?=[.\[)\];,]|[ \t]*$|\s+as\b)"),
+        re.compile(
+            # `x!.y`, `f(x!)`, `[x!, y]`, `x! as T`, `x!` then a chained call on the next line
+            r"(?m)(?<=[\w)\]])!(?=[.\[)\];,]|\s+as\b|[ \t\r]*\n\s*[.?)\],;])"
+            # `return x!` or `= x!` at the end of a line (code without semicolons); a comment or JSX
+            # text that ends in `!` has neither, so it isn't flagged
+            r"|(?:\breturn|[^=!<>]=)[ \t]*[\w$.\[\]()]*[\w)\]]![ \t\r]*$"
+        ),
         "a non-null assertion (`!`) that tells the compiler a value can't be missing",
     ),
     (

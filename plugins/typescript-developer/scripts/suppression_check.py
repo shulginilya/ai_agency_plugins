@@ -60,7 +60,8 @@ def at_head(path: Path):
     for ref in ("HEAD:./", ":./"):
         shown = git(path.parent, "show", ref + path.name)
         if shown is not None and shown.returncode == 0:
-            return shown.stdout.decode("utf-8", errors="replace")
+            # read_text turns \r\n into \n; do the same here, or a CRLF file differs on every edit
+            return shown.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n")
     return ""
 
 
