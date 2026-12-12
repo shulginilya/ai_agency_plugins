@@ -341,6 +341,7 @@ class AreasTest(StackTestCase):
                  "flow": "packages: [apps/*, 'libs/*']\n",
                  "flow on lines": 'packages: [\n  "apps/*",\n  libs/*\n]\n',
                  "tab comment": "packages:\n  - apps/*\t# the apps\n",
+                 "flow with comments": "packages: [\n  # the workspace\n  apps/*, # the apps\n  'libs/#1', # quoted\n]\n",
                  "later key": "packages:\n  - apps/*\nonlyBuiltDependencies:\n  - tools\n"}
         for label, body in forms.items():
             with self.subTest(form=label), tempfile.TemporaryDirectory() as tmp:

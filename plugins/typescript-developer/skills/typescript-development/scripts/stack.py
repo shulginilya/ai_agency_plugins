@@ -128,6 +128,7 @@ def workspace_patterns(folder: Path, manifest: Dict[str, Any]) -> List[str]:
         for line in lines:
             text = line.strip()
             if flow is not None:
+                text = strip_comment(text)
                 flow += " " + text
                 if "]" in text:
                     patterns += flow_items(flow)
@@ -141,13 +142,27 @@ def workspace_patterns(folder: Path, manifest: Dict[str, Any]) -> List[str]:
             elif not line[0].isspace():  # a top-level key ends the previous list
                 key, _, rest = text.partition(":")
                 in_packages = key.strip() == "packages"
-                rest = rest.strip()
+                rest = strip_comment(rest.strip())
                 if in_packages and rest.startswith("["):  # flow form: packages: [a, b]
                     if "]" in rest:
                         patterns += flow_items(rest)
                     else:
                         flow = rest
     return [p for p in patterns if p]
+
+
+def strip_comment(text: str) -> str:
+    """The line without its YAML comment: a # at the start or after whitespace, outside quotes."""
+    quote = ""
+    for index, char in enumerate(text):
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in ("'", '"'):
+            quote = char
+        elif char == "#" and (index == 0 or text[index - 1].isspace()):
+            return text[:index].rstrip()
+    return text
 
 
 def flow_items(text: str) -> List[str]:
