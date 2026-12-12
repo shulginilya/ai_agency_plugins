@@ -29,7 +29,9 @@ Without either line, this skill does not apply.
 
 1. **Every step runs through its crew command** (the routing below). Code for
    a ticket is written by `/developer:implement`, `/developer:fix`,
-   `/developer:tdd` or `/developer:refactor`. Never by hand outside them.
+   `/developer:tdd` or `/developer:refactor`, or their
+   `/typescript-developer:` counterparts on a Node.js package (Routing).
+   Never by hand outside them.
 2. **Never ask from In Definition to In approval.** While a ticket is anywhere
    from In Definition to In approval, make every ticket or board write without
    asking: creating or editing the ticket, a comment, a label, moving its card.
@@ -89,7 +91,8 @@ and what the Captain decides next.
    can't be tested as written goes back through `/scrum-master:refine #N`
    before building; ask the Captain only when refine needs their decision.
 3. New or changed UI: `/designer:spec #N` before building.
-4. `/developer:implement #N`: test-first, in slices. State the change plan and
+4. `/developer:implement #N`, or `/typescript-developer:implement #N` on a
+   Node.js package (Routing): test-first, in slices. State the change plan and
    carry on; it does not wait for the Captain.
 5. New or changed UI: `/designer:review` on the built UI, and fix every
    blocker.
@@ -134,6 +137,13 @@ asking:
   exists and is In progress (rule 7). Build it test-first: each slice in
   red-green-refactor cycles with the `test-driven-development` skill.
 - Restructure without behaviour change: `/developer:refactor`.
+- TypeScript stack: when the typescript-developer plugin is installed and the
+  change is in a Node.js package (a `package.json` in the folder being changed
+  or at the repository root), `/typescript-developer:implement`,
+  `/typescript-developer:diagnose`, `/typescript-developer:fix` and
+  `/typescript-developer:refactor` take the place of the developer commands of
+  the same name, with the same rules. Without it, use the developer commands.
+  tdd, verify, bisect, ship and resolve-conflicts stay with the developer.
 - New or changed UI: `/designer:spec` before building, so every state, the
   copy and the accessibility are decided up front. Then `/designer:review` on
   the built UI before pushing, and fix every blocker.

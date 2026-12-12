@@ -138,5 +138,139 @@ class PluginTest(unittest.TestCase):
         self.assertIn("test-driven-development", meta.get("shared_skills", []))
 
 
+AREAS = ("Node.js", "TypeScript", "React", "Next.js", "Vercel", "eve")
+
+
+def section_rows(path: Path) -> dict:
+    """Table rows (not the header or divider) under each `## ` heading."""
+    rows, current = {}, None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("## "):
+            current = line[3:].strip()
+            rows[current] = []
+        elif current and line.startswith("|") and not re.match(r"^\|\s*-", line):
+            rows[current].append([cell.strip() for cell in line.strip("|").split("|")])
+    return {name: found for name, found in rows.items() if found}
+
+
+class DebuggingSkillTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = PLUGIN / "skills" / "typescript-debugging"
+        self.text = (self.dir / "SKILL.md").read_text(encoding="utf-8")
+
+    def test_frontmatter_is_spec_pure(self):
+        fields = frontmatter(self.dir / "SKILL.md")
+        self.assertEqual(fields["name"], "typescript-debugging")
+        self.assertLessEqual(len(fields["description"]), 1024)
+        self.assertIn("Use when", fields["description"])
+        self.assertLess(len(self.text.splitlines()), 500)
+
+    def test_reads_the_stack_reproduces_and_proves(self):
+        for phrase in ("stack.py", "scripts/repro.py", "--times", "references/bug-classes.md",
+                       "scripts/suppression.py", "Root cause:", "Leading hypothesis:", "Next probe:",
+                       "test-driven-development"):
+            self.assertIn(phrase, self.text)
+
+    def test_bug_classes_cover_every_area(self):
+        rows = section_rows(self.dir / "references" / "bug-classes.md")
+        self.assertEqual(list(rows), list(AREAS))
+        for area, found in rows.items():
+            with self.subTest(area=area):
+                header, found = found[0], found[1:]
+                self.assertEqual(header, ["Symptom", "Mechanism", "First probe"])
+                self.assertGreaterEqual(len(found), 4)
+                for row in found:
+                    self.assertEqual(len(row), 3, row)
+                    self.assertTrue(all(row), row)
+                    # diagnose changes no file in the repository, so no first probe may need an edit
+                    self.assertNotRegex(row[2], r"\b(?:Add|Log|Replace|replace)\b|in a test\b", row[2])
+
+    def test_diagnose_steps_need_no_edit(self):
+        flat = " ".join(self.text.split())
+        for edit in ("log the value", "Undo every log line", "temporary assert"):
+            self.assertNotIn(edit, flat)
+
+
+class RefactoringSkillTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = PLUGIN / "skills" / "typescript-refactoring"
+        self.text = (self.dir / "SKILL.md").read_text(encoding="utf-8")
+
+    def test_frontmatter_is_spec_pure(self):
+        fields = frontmatter(self.dir / "SKILL.md")
+        self.assertEqual(fields["name"], "typescript-refactoring")
+        self.assertLessEqual(len(fields["description"]), 1024)
+        self.assertIn("Use when", fields["description"])
+        self.assertLess(len(self.text.splitlines()), 500)
+
+    def test_pins_finds_callers_and_moves_in_green_steps(self):
+        for phrase in ("stack.py", "scripts/callers.py", "characterization", "typecheck",
+                       "references/refactoring-moves.md", "Behaviour:"):
+            self.assertIn(phrase, self.text)
+
+    def test_moves_are_a_checklist(self):
+        found = items(self.dir / "references" / "refactoring-moves.md")
+        self.assertGreaterEqual(len(found), 10)
+        for item in found:
+            self.assertTrue(ITEM.match(item), item[:80])
+            self.assertIn(" Check: ", item, item[:80])
+
+
+class DebugCommandsTest(unittest.TestCase):
+    def command(self, name):
+        path = PLUGIN / "commands" / ("%s.md" % name)
+        return frontmatter(path), " ".join(path.read_text(encoding="utf-8").split())
+
+    def test_diagnose_reads_and_never_edits(self):
+        fields, text = self.command("diagnose")
+        self.assertIn("Change no file in the repository", text)
+        self.assertIn("outside the repository", text)
+        self.assertIn("the fix's two-way proof", text)
+        self.assertIn("`typescript-debugging` skill", text)
+        self.assertIn("{{ARGS}}", text)
+        self.assertNotIn("Edit", fields["allowed_tools"].split())
+        self.assertNotIn("Write", fields["allowed_tools"].split())
+        for phrase in ("stack.py", "repro.py", "bug-classes.md", "Leading hypothesis"):
+            self.assertIn(phrase, text)
+
+    def test_fix_needs_a_proved_cause_and_a_red_test_first(self):
+        fields, text = self.command("fix")
+        self.assertIn("`typescript-debugging` skill", text)
+        self.assertRegex(text, r"no proved cause[^.]*stop|stop[^.]*no proved cause|without a proved cause[^.]*stop")
+        for phrase in ("tdd.py", "--expect red", "two-way proof", "stack.py", "Sweep", "suppression.py"):
+            self.assertIn(phrase, text)
+        self.assertIn("Edit", fields["allowed_tools"].split())
+
+    def test_refactor_runs_the_refactoring_skill(self):
+        fields, text = self.command("refactor")
+        self.assertIn("`typescript-refactoring` skill", text)
+        for phrase in ("callers.py", "stack.py", "typecheck", "behaviour"):
+            self.assertIn(phrase, text)
+        self.assertIn("Edit", fields["allowed_tools"].split())
+
+    def test_editing_commands_refuse_the_default_branch(self):
+        for name in ("fix", "refactor"):
+            with self.subTest(command=name):
+                _, text = self.command(name)
+                self.assertIn("git branch --show-current", text)
+                self.assertIn("without the `origin/` prefix", text)
+                self.assertRegex(text, r"default branch[^.]*stop|stop[^.]*default branch")
+
+    def test_every_command_refuses_to_ship(self):
+        for name in ("diagnose", "fix", "refactor"):
+            with self.subTest(command=name):
+                _, text = self.command(name)
+                self.assertRegex(text.lower(), r"never[^.]*push[^.]*pull request[^.]*ticket[^.]*board")
+
+
+class HookManifestTest(unittest.TestCase):
+    def test_runs_the_suppression_check_after_each_edit(self):
+        data = json.loads((PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+        entry = data["hooks"]["PostToolUse"][0]
+        self.assertEqual(entry["matcher"], "Write|Edit")
+        self.assertIn("scripts/suppression_check.py", entry["hooks"][0]["command"])
+        self.assertTrue((PLUGIN / "scripts" / "suppression_check.py").is_file())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
