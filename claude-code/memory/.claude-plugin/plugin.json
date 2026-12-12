@@ -1,0 +1,23 @@
+{
+  "name": "memory",
+  "displayName": "Memory",
+  "version": "0.14.0",
+  "description": "Memory that survives across sessions, kept in a hosted Neon (Postgres) database. Facts are proposed and saved only when you ask or confirm, for one role, the project or the crew; search, change, confirm, share, delete, export and import it. Old facts are marked unverified; a cleanup archives or deletes only what you approve. Likely secrets are refused. Use when the user asks to remember, share, archive or forget something, what was saved earlier, to clean up memory, or to set it up.",
+  "author": {
+    "name": "Ilya Shulgin",
+    "email": "ishulgin8@gmail.com"
+  },
+  "homepage": "https://github.com/shulginilya/ai_agency_plugins",
+  "repository": "https://github.com/shulginilya/ai_agency_plugins",
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "postgres",
+    "neon",
+    "mcp",
+    "persistence",
+    "context"
+  ],
+  "hooks": "./hooks/hooks.json",
+  "mcpServers": "./.mcp.json"
+}
