@@ -3,15 +3,17 @@ description: Implement a feature or fix in a Node.js, TypeScript or React codeba
 argument_hint: "[what to build, a ticket reference, or a path] [--dir <package>]"
 model: claude-opus-5-5
 effort: high
-allowed_tools: Bash(git:*) Bash(python:*) Read Edit Write Grep Glob
+allowed_tools: Bash Read Edit Write Grep Glob
 ---
 
 Implement: {{ARGS}}
 
 First check the branch: run `git branch --show-current`, and find the default
-branch (`git symbolic-ref --short refs/remotes/origin/HEAD`, else `main` or
-`master`). If you are on the default branch, or in a detached HEAD, say to
-create a branch for this work first and stop: nothing is changed.
+branch with `git symbolic-ref --short refs/remotes/origin/HEAD`. It prints
+`origin/main`: compare the name without the `origin/` prefix. With no
+`origin/HEAD`, the default branch is `main`, else `master`. If you are on the
+default branch, or in a detached HEAD (an empty current branch), say to create
+a branch for this work first and stop: nothing is changed.
 
 If the request is empty, run
 `python {{PLUGIN_ROOT}}/skills/typescript-development/scripts/stack.py` and ask

@@ -24,6 +24,13 @@ def manifest(root: Path, **fields) -> None:
     write(root, "package.json", json.dumps(fields))
 
 
+def fixture_root(tmp: str) -> Path:
+    """A fixture folder that is its own repository, so stack.py's parent search stops there."""
+    root = Path(tmp)
+    (root / ".git").mkdir()
+    return root
+
+
 def run(root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(STACK), "--dir", str(root), *args],
                           capture_output=True, text=True, check=False)
@@ -38,7 +45,7 @@ def facts(root: Path) -> dict:
 class StackTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = fixture_root(self.tmp.name)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -60,7 +67,7 @@ class PackageManagerTest(StackTestCase):
         for lockfile, manager in (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"),
                                   ("bun.lock", "bun"), ("bun.lockb", "bun")):
             with self.subTest(lockfile=lockfile), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
+                root = fixture_root(tmp)
                 manifest(root, name="app")
                 write(root, lockfile, "")
                 data = facts(root)
@@ -73,7 +80,6 @@ class PackageManagerTest(StackTestCase):
         self.assertEqual(facts(self.root)["manager"], "pnpm")
 
     def test_lockfile_in_a_parent_workspace(self):
-        write(self.root, ".git/HEAD", "ref: refs/heads/main\n")
         write(self.root, "pnpm-lock.yaml", "")
         manifest(self.root, name="root", private=True)
         app = self.root / "apps" / "web"
@@ -81,6 +87,23 @@ class PackageManagerTest(StackTestCase):
         data = facts(app)
         self.assertEqual(data["manager"], "pnpm")
         self.assertEqual(data["lockfile"], "../../pnpm-lock.yaml")
+        self.assertEqual(data["install_dir"], "../..")
+        self.assertIn("(in ../..)", run(app).stdout)
+
+    def test_package_manager_field_at_the_workspace_root(self):
+        manifest(self.root, name="root", private=True, packageManager="pnpm@9.0.0")
+        app = self.root / "packages" / "api"
+        manifest(app, name="api")
+        data = facts(app)
+        self.assertEqual(data["manager"], "pnpm")
+        self.assertEqual(data["install"], "pnpm install")  # no lockfile yet: a frozen install would fail
+
+    def test_without_a_lockfile_installs_are_not_frozen(self):
+        for manager, command in (("pnpm", "pnpm install"), ("yarn", "yarn install"), ("bun", "bun install")):
+            with self.subTest(manager=manager), tempfile.TemporaryDirectory() as tmp:
+                root = fixture_root(tmp)
+                manifest(root, name="app", packageManager="%s@1.0.0" % manager)
+                self.assertEqual(facts(root)["install"], command)
 
     def test_no_lockfile_falls_back_to_npm_and_says_so(self):
         manifest(self.root, name="app")
@@ -89,6 +112,36 @@ class PackageManagerTest(StackTestCase):
         self.assertIsNone(data["lockfile"])
         self.assertTrue(any("no lockfile" in note for note in data["notes"]))
 
+
+class SearchBoundaryTest(unittest.TestCase):
+    """The parent search stops at the repository root, and without one it stays in the package folder."""
+
+    def outer(self, tmp: str) -> Path:
+        outer = Path(tmp)
+        write(outer, "package-lock.json", "{}")
+        (outer / "node_modules").mkdir()
+        write(outer, ".nvmrc", "18\n")
+        return outer
+
+    def assert_isolated(self, package: Path) -> None:
+        data = facts(package)
+        self.assertIsNone(data["lockfile"])
+        self.assertEqual(data["install"], "npm install")
+        self.assertEqual(data["node"], {"version": None, "source": None})
+
+    def test_stops_at_the_repository_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outer = self.outer(tmp)
+            repo = outer / "repo"
+            (repo / ".git").mkdir(parents=True)
+            manifest(repo, name="app")
+            self.assert_isolated(repo)
+
+    def test_without_a_repository_only_the_package_folder_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.outer(tmp) / "proj"
+            manifest(project, name="app")
+            self.assert_isolated(project)
 
 class NodeVersionTest(StackTestCase):
     def test_nvmrc_when_engines_is_missing(self):
@@ -100,6 +153,34 @@ class NodeVersionTest(StackTestCase):
         manifest(self.root, name="app")
         write(self.root, ".node-version", "v20.11.1\n")
         self.assertEqual(facts(self.root)["node"], {"version": "v20.11.1", "source": ".node-version"})
+
+    def test_nvmrc_wins_over_node_version(self):
+        manifest(self.root, name="app")
+        write(self.root, ".nvmrc", "22\n")
+        write(self.root, ".node-version", "20\n")
+        self.assertEqual(facts(self.root)["node"], {"version": "22", "source": ".nvmrc"})
+
+    def test_nvmrc_at_the_workspace_root(self):
+        write(self.root, ".nvmrc", "22\n")
+        app = self.root / "apps" / "web"
+        manifest(app, name="web")
+        self.assertEqual(facts(app)["node"], {"version": "22", "source": "../../.nvmrc"})
+
+    def test_utf16_nvmrc_is_read_not_a_crash(self):
+        manifest(self.root, name="app")
+        (self.root / ".nvmrc").write_bytes("20\r\n".encode("utf-16"))  # PowerShell 5.1's `echo 20 > .nvmrc`
+        out = run(self.root, "--json")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout)["node"]["version"], "20")
+
+    def test_unreadable_nvmrc_is_skipped_with_a_note(self):
+        manifest(self.root, name="app")
+        (self.root / ".nvmrc").write_bytes(b"\xff\xfe\x00\xd8")  # a broken UTF-16 surrogate
+        out = run(self.root, "--json")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        data = json.loads(out.stdout)
+        self.assertIsNone(data["node"]["version"])
+        self.assertTrue(any(".nvmrc" in note for note in data["notes"]))
 
     def test_engines_wins_over_nvmrc(self):
         manifest(self.root, name="app", engines={"node": "^22"})
@@ -118,6 +199,17 @@ class AreasTest(StackTestCase):
         out = run(self.root).stdout
         self.assertIn("typescript: not used", out)
         self.assertIn("react: not used", out)
+
+    def test_areas_declared_at_the_workspace_root(self):
+        manifest(self.root, name="root", private=True, devDependencies={"typescript": "^5.6.0"})
+        write(self.root, "yarn.lock", "")
+        web = self.root / "packages" / "web"
+        manifest(web, name="web", dependencies={"react": "^19.1.0"})
+        data = facts(web)
+        self.assertEqual(data["typescript"], "^5.6.0")
+        self.assertEqual(data["react"], "^19.1.0")
+        self.assertEqual(data["references"], ["node.md", "typescript.md", "react.md"])
+        self.assertEqual(data["checks"]["typecheck"], "yarn tsc --noEmit")
 
     def test_references_follow_the_areas(self):
         manifest(self.root, name="api", devDependencies={"typescript": "5.8.2"})
@@ -152,12 +244,22 @@ class ChecksTest(StackTestCase):
                                    ("yarn.lock", "yarn tsc --noEmit"),
                                    ("bun.lock", "bun run tsc --noEmit")):
             with self.subTest(lockfile=lockfile), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
+                root = fixture_root(tmp)
                 manifest(root, name="app", devDependencies={"typescript": "5.8.2"})
                 write(root, lockfile, "")
                 data = facts(root)
                 self.assertEqual(data["checks"]["typecheck"], expected)
                 self.assertTrue(any("fallback" in note for note in data["notes"]))
+
+    def test_solution_style_tsconfig_builds_its_references(self):
+        manifest(self.root, name="app", devDependencies={"typescript": "~5.8.3"},
+                 scripts={"build": "tsc -b && vite build"})
+        write(self.root, "tsconfig.json", '{\n  // the Vite React template\n  "files": [],\n'
+                                          '  "references": [{"path": "./tsconfig.app.json"},'
+                                          ' {"path": "./tsconfig.node.json"},],\n}\n')
+        data = facts(self.root)
+        self.assertEqual(data["checks"]["typecheck"], "npx --no tsc -b")
+        self.assertTrue(any("tsc -b" in note and "build output" in note for note in data["notes"]))
 
     def test_no_typecheck_without_typescript(self):
         manifest(self.root, name="app", scripts={"lint": "eslint ."})
@@ -184,7 +286,7 @@ class ChecksTest(StackTestCase):
                                   ("yarn.lock", "yarn install --frozen-lockfile"),
                                   ("bun.lock", "bun install --frozen-lockfile")):
             with self.subTest(lockfile=lockfile), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
+                root = fixture_root(tmp)
                 manifest(root, name="app")
                 write(root, lockfile, "")
                 self.assertEqual(facts(root)["install"], command)
@@ -206,15 +308,19 @@ class ChecksTest(StackTestCase):
 
 class OutputTest(StackTestCase):
     def test_json_matches_the_text(self):
-        manifest(self.root, name="app", engines={"node": ">=20"},
-                 devDependencies={"typescript": "5.8.2"}, scripts={"lint": "eslint ."})
+        manifest(self.root, name="app", engines={"node": ">=20"}, dependencies={"react": "^19.1.0"},
+                 devDependencies={"typescript": "5.8.2"}, scripts={"lint": "eslint .", "test": "vitest"})
         write(self.root, "yarn.lock", "")
         data = facts(self.root)
         text = run(self.root).stdout
         self.assertIn("package manager: %s" % data["manager"], text)
         self.assertIn("node: %s" % data["node"]["version"], text)
-        self.assertIn("lint: %s" % data["checks"]["lint"], text)
+        self.assertIn("typescript: %s" % data["typescript"], text)
+        self.assertIn("react: %s" % data["react"], text)
+        for name, command in data["checks"].items():
+            self.assertIn("  %s: %s" % (name, command or "missing (no %s script)" % name), text)
         self.assertIn("install first: %s" % data["install"], text)
+        self.assertIn("references: %s" % ", ".join(data["references"]), text)
 
     def test_no_package_json_exits_2(self):
         for extra in ((), ("--json",)):

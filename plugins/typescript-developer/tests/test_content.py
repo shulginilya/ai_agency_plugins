@@ -27,10 +27,10 @@ def frontmatter(path: Path) -> dict:
 
 
 def items(path: Path) -> list:
-    """Each checklist item: the bullet's line and the lines that continue it."""
+    """Every bullet in the file, with the lines that continue it, joined into one line."""
     found, current = [], None
     for line in path.read_text(encoding="utf-8").splitlines():
-        if ITEM.match(line):
+        if line.startswith("- "):
             current = [line]
             found.append(current)
         elif current is not None and line.startswith("  ") and line.strip():
@@ -51,6 +51,12 @@ class ReferencesTest(unittest.TestCase):
                 for item in found:
                     self.assertIn(" Why: ", item, item[:80])
                     self.assertIn(" Check: ", item, item[:80])
+
+    def test_every_bullet_is_a_checklist_item(self):
+        for name in REFERENCES:
+            with self.subTest(reference=name):
+                found = items(SKILL_DIR / "references" / name)
+                self.assertEqual([item[:80] for item in found if not ITEM.match(item)], [])
 
     def test_items_are_unique(self):
         for name in REFERENCES:
@@ -114,8 +120,14 @@ class CommandTest(unittest.TestCase):
         self.assertIn("`typescript-development` skill", self.text)
         self.assertIn("{{ARGS}}", self.text)
 
+    def test_can_run_the_checks_stack_prints(self):
+        allowed = frontmatter(self.path)["allowed_tools"].split()
+        self.assertIn("Bash", allowed)  # npm, pnpm, yarn, bun, npx: whatever stack.py prints
+
     def test_refuses_the_default_branch(self):
         self.assertIn("git branch --show-current", self.text)
+        self.assertIn("origin/", self.text)
+        self.assertRegex(" ".join(self.text.split()), r"without (the|its) `origin/` prefix")
         self.assertRegex(self.text, r"default branch[^.]*stop|stop[^.]*default branch")
 
 

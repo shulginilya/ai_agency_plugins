@@ -8,15 +8,19 @@
 It reads the nearest package.json only (no network, nothing installed) and
 reports:
 
-* the package manager: the `packageManager` field, else the lockfile found in
-  the package's folder or a parent up to the repository root, else npm;
+* the package manager: the nearest `packageManager` field (the package's, else
+  a workspace root's), else the lockfile found in the package's folder or a
+  parent up to the repository root, else npm. Outside a git repository only
+  the package's own folder is searched;
 * the Node.js version the project declares: `engines.node`, else `.nvmrc`,
   else `.node-version`;
 * the TypeScript and React versions from dependencies, devDependencies or
-  peerDependencies, or "not used";
+  peerDependencies of the package or, failing that, a workspace root, or
+  "not used";
 * the commands to check it: typecheck, lint, test and build, each from the
   package's own scripts through its package manager. With no typecheck script
-  and TypeScript in use, a local `tsc --noEmit`; npm's placeholder test
+  and TypeScript in use, a local `tsc --noEmit` (`tsc -b` when tsconfig.json
+  only references other projects); npm's placeholder test
   script is skipped; a missing script is reported, never invented;
 * the install command when node_modules is missing;
 * which of the skill's references apply (`references`).
@@ -63,23 +67,39 @@ def read_manifest(directory: Path) -> Dict[str, Any]:
 
 
 def upward(start: Path) -> List[Path]:
-    """The folder and its parents, up to the repository root (a folder holding .git) or the filesystem root."""
+    """The folder and its parents up to the repository root (a folder holding .git).
+
+    Outside a repository, the folder alone: files in a home folder or above say nothing about this project.
+    """
     folders = []
     directory = start
     while True:
         folders.append(directory)
-        if (directory / ".git").exists() or directory.parent == directory:
+        if (directory / ".git").exists():
             return folders
+        if directory.parent == directory:
+            return [start]
         directory = directory.parent
+
+
+def parent_manifests(directory: Path) -> List[Dict[str, Any]]:
+    """The package.json of each parent folder up to the repository root, nearest first; unreadable ones skipped."""
+    found = []
+    for folder in upward(directory)[1:]:
+        try:
+            found.append(read_manifest(folder))
+        except StackError:
+            continue
+    return found
 
 
 def posix_rel(path: Path, start: Path) -> str:
     return Path(os.path.relpath(path, start)).as_posix()
 
 
-def package_manager(directory: Path, manifest: Dict[str, Any]) -> Tuple[str, Optional[Path]]:
-    """(the manager, the lockfile path or None)."""
-    declared = str(manifest.get("packageManager") or "").split("@")[0]
+def package_manager(directory: Path, manifests: List[Dict[str, Any]]) -> Tuple[str, Optional[Path]]:
+    """(the manager, the lockfile path or None). The nearest `packageManager` field wins over a lockfile."""
+    declared = next((str(m["packageManager"]).split("@")[0] for m in manifests if m.get("packageManager")), "")
     for folder in upward(directory):
         for lockfile, manager in LOCKFILES:
             if (folder / lockfile).is_file():
@@ -87,7 +107,17 @@ def package_manager(directory: Path, manifest: Dict[str, Any]) -> Tuple[str, Opt
     return (declared if declared in RUN else "npm"), None
 
 
-def node_version(directory: Path, manifest: Dict[str, Any]) -> Dict[str, Optional[str]]:
+def version_file(path: Path) -> Optional[List[str]]:
+    """The lines of an .nvmrc or .node-version: UTF-8, or UTF-16 with a BOM (PowerShell 5.1's `echo 20 > .nvmrc`)."""
+    try:
+        data = path.read_bytes()
+        text = data.decode("utf-16") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else data.decode("utf-8-sig")
+    except (OSError, ValueError):
+        return None
+    return text.strip().splitlines()
+
+
+def node_version(directory: Path, manifest: Dict[str, Any], notes: List[str]) -> Dict[str, Optional[str]]:
     engines = manifest.get("engines")
     if isinstance(engines, dict) and isinstance(engines.get("node"), str) and engines["node"].strip():
         return {"version": engines["node"].strip(), "source": "engines.node"}
@@ -95,9 +125,9 @@ def node_version(directory: Path, manifest: Dict[str, Any]) -> Dict[str, Optiona
         for folder in upward(directory):
             path = folder / name
             if path.is_file():
-                try:
-                    value = path.read_text(encoding="utf-8-sig").strip().splitlines()
-                except OSError:
+                value = version_file(path)
+                if value is None:
+                    notes.append("%s can't be read as text; it was skipped" % posix_rel(path, directory))
                     continue
                 if value and value[0].strip():
                     source = name if folder == directory else posix_rel(path, directory)
@@ -105,32 +135,91 @@ def node_version(directory: Path, manifest: Dict[str, Any]) -> Dict[str, Optiona
     return {"version": None, "source": None}
 
 
-def dependency(manifest: Dict[str, Any], name: str) -> Optional[str]:
-    for key in DEP_KEYS:
-        deps = manifest.get(key)
-        if isinstance(deps, dict) and isinstance(deps.get(name), str):
-            return deps[name]
+def dependency(manifests: List[Dict[str, Any]], name: str) -> Optional[str]:
+    """The version of the first manifest that declares it: the package's own, then a workspace root's."""
+    for manifest in manifests:
+        for key in DEP_KEYS:
+            deps = manifest.get(key)
+            if isinstance(deps, dict) and isinstance(deps.get(name), str):
+                return deps[name]
     return None
 
 
+def skip_blank(text: str, j: int) -> int:
+    """The index of the next character from j that is not whitespace or inside a comment."""
+    n = len(text)
+    while j < n:
+        if text[j] in " \t\r\n":
+            j += 1
+        elif text.startswith("//", j):
+            end = text.find("\n", j)
+            j = n if end < 0 else end
+        elif text.startswith("/*", j):
+            end = text.find("*/", j + 2)
+            j = n if end < 0 else end + 2
+        else:
+            break
+    return j
+
+
+def parse_jsonc(text: str) -> Any:
+    """JSON with comments and trailing commas, as tsconfig allows. Strings are left untouched."""
+    out: List[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif text.startswith(("//", "/*"), i):
+            i = skip_blank(text, i)
+        elif ch == ",":
+            j = skip_blank(text, i + 1)
+            if not (j < n and text[j] in "}]"):
+                out.append(ch)
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return json.loads("".join(out))
+
+
+def solution_config(directory: Path) -> bool:
+    """Whether tsconfig.json only references other projects (`"files": []` with `references`), as Vite's does.
+
+    On such a config, `tsc --noEmit` has no input files and passes whatever the code holds.
+    """
+    try:
+        config = parse_jsonc((directory / "tsconfig.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(config, dict) and bool(config.get("references")) and config.get("files") == []
+
+
 def install_command(manager: str, lockfile: Optional[Path]) -> str:
+    if lockfile is None:
+        return "%s install" % manager  # a frozen install fails with no lockfile to freeze
     if manager == "pnpm":
         return "pnpm install --frozen-lockfile"
     if manager == "yarn":
-        berry = lockfile is not None and (lockfile.parent / ".yarnrc.yml").is_file()
+        berry = (lockfile.parent / ".yarnrc.yml").is_file()
         return "yarn install --immutable" if berry else "yarn install --frozen-lockfile"
     if manager == "bun":
         return "bun install --frozen-lockfile"
-    return "npm ci" if lockfile is not None else "npm install"
+    return "npm ci"
 
 
 def stack(directory: Path) -> Dict[str, Any]:
     manifest = read_manifest(directory)  # before resolving, so an error names the folder as it was given
     directory = directory.resolve()
     scripts = manifest.get("scripts") if isinstance(manifest.get("scripts"), dict) else {}
-    manager, lockfile = package_manager(directory, manifest)
-    typescript = dependency(manifest, "typescript")
-    react = dependency(manifest, "react")
+    manifests = [manifest] + parent_manifests(directory)
+    manager, lockfile = package_manager(directory, manifests)
+    typescript = dependency(manifests, "typescript")
+    react = dependency(manifests, "react")
     notes: List[str] = []
     if lockfile is None:
         notes.append("no lockfile found: installs are not reproducible; %s is assumed" % manager)
@@ -143,8 +232,13 @@ def stack(directory: Path) -> Dict[str, Any]:
             checks["typecheck"] = "%s %s" % (RUN[manager], name)
             break
     if checks["typecheck"] is None and typescript is not None:
-        checks["typecheck"] = "%s tsc --noEmit" % LOCAL_BIN[manager]
-        notes.append("no typecheck script; a local tsc --noEmit is the fallback")
+        if solution_config(directory):
+            checks["typecheck"] = "%s tsc -b" % LOCAL_BIN[manager]
+            notes.append("no typecheck script, and tsconfig.json only references projects: tsc -b checks them "
+                         "(it may write build output: check git status after)")
+        else:
+            checks["typecheck"] = "%s tsc --noEmit" % LOCAL_BIN[manager]
+            notes.append("no typecheck script; a local tsc --noEmit is the fallback")
     if "lint" in scripts:
         checks["lint"] = "%s lint" % RUN[manager]
     if "test" in scripts:
@@ -167,7 +261,7 @@ def stack(directory: Path) -> Dict[str, Any]:
     return {
         "dir": str(directory), "name": manifest.get("name"), "manager": manager,
         "lockfile": posix_rel(lockfile, directory) if lockfile else None,
-        "node": node_version(directory, manifest), "typescript": typescript, "react": react,
+        "node": node_version(directory, manifest, notes), "typescript": typescript, "react": react,
         "install": install, "install_dir": install_dir, "checks": checks, "notes": notes,
         "references": references,
     }
