@@ -1,0 +1,19 @@
+{
+  "name": "typescript-developer",
+  "displayName": "TypeScript Developer",
+  "version": "0.1.0",
+  "description": "A developer for Node.js, TypeScript, React, Next.js, Vercel and eve: reads the project's stack and its own check commands first, loads the best-practice checklists that apply, builds test-first, verifies with the repo's checks and self-reviews. Use when asked to implement, build or fix something in a Node.js service, a TypeScript library, a React or Next.js app, a Vercel deployment or an eve agent.",
+  "author": {
+    "name": "Ilya Shulgin",
+    "email": "ishulgin8@gmail.com"
+  },
+  "license": "MIT",
+  "shared_skills": ["test-driven-development"],
+  "homepage": "https://github.com/shulginilya/ai_agency_plugins",
+  "repository": "https://github.com/shulginilya/ai_agency_plugins",
+  "keywords": ["development", "typescript", "react", "nodejs", "tdd", "best-practices"],
+  "targets": {
+    "exclude": [],
+    "overrides": {}
+  }
+}
