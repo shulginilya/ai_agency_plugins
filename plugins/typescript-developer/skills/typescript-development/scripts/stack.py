@@ -16,10 +16,11 @@ reports:
   else `.node-version`;
 * the TypeScript and React versions from dependencies, devDependencies or
   peerDependencies of the package or, failing that, a workspace root (for
-  TypeScript only when the package has its own tsconfig.json), or "not used";
+  TypeScript only when tsc finds a tsconfig.json for the package), or "not used";
 * the commands to check it: typecheck, lint, test and build, each from the
   package's own scripts through its package manager. With no typecheck script
-  and TypeScript in use with a tsconfig.json, a local `tsc --noEmit` (`tsc -b`
+  and TypeScript in use with a tsconfig.json (the package's, or a parent's up
+  to the repository root, as tsc finds it), a local `tsc --noEmit` (`tsc -b`
   when tsconfig.json only references other projects); npm's placeholder test
   script is skipped; a missing script is reported, never invented;
 * the install command when node_modules is missing;
@@ -220,15 +221,16 @@ def stack(directory: Path) -> Dict[str, Any]:
     scripts = manifest.get("scripts") if isinstance(manifest.get("scripts"), dict) else {}
     manifests = [manifest] + parent_manifests(directory)
     manager, lockfile = package_manager(directory, manifests)
-    has_tsconfig = (directory / "tsconfig.json").is_file()
-    # A workspace root's typescript counts only for a package with its own tsconfig: a plain-JS package
-    # beside TypeScript ones has nothing for tsc to check.
+    # tsc without -p uses the nearest tsconfig.json, in this folder or a parent: the same search, up to the
+    # repository root. Without one, a workspace root's typescript doesn't count: a plain-JS package beside
+    # TypeScript ones has nothing for tsc to check.
+    has_tsconfig = any((folder / "tsconfig.json").is_file() for folder in upward(directory))
     typescript = dependency(manifests if has_tsconfig else [manifest], "typescript")
     react = dependency(manifests, "react")
     notes: List[str] = []
     if lockfile is None:
         notes.append("no lockfile found: installs are not reproducible; %s is assumed" % manager)
-    if typescript is None and has_tsconfig:
+    if typescript is None and (directory / "tsconfig.json").is_file():
         notes.append("tsconfig.json exists but typescript is not in package.json")
 
     checks: Dict[str, Optional[str]] = {"typecheck": None, "lint": None, "test": None, "build": None}

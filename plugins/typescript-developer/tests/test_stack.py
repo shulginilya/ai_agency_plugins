@@ -224,6 +224,22 @@ class AreasTest(StackTestCase):
         self.assertIsNone(data["checks"]["typecheck"])  # tsc with no tsconfig prints its help and exits 1
         self.assertEqual(data["references"], ["node.md"])
 
+    def test_package_using_the_workspace_root_tsconfig(self):
+        manifest(self.root, name="root", private=True, workspaces=["packages/*"],
+                 devDependencies={"typescript": "^5.6.0"})
+        write(self.root, "tsconfig.json", '{"include": ["packages/*/src"]}')  # tsc finds it from packages/api
+        api = self.root / "packages" / "api"
+        manifest(api, name="api")
+        write(api, "src/index.ts", "export const x = 1;\n")
+        data = facts(api)
+        self.assertEqual(data["typescript"], "^5.6.0")
+        self.assertEqual(data["checks"]["typecheck"], "npx --no tsc --noEmit")
+        self.assertEqual(data["references"], ["node.md", "typescript.md"])
+        manifest(api, name="api", devDependencies={"typescript": "^5.6.0"})
+        data = facts(api)
+        self.assertEqual(data["checks"]["typecheck"], "npx --no tsc --noEmit")
+        self.assertFalse(any("no tsconfig.json" in note for note in data["notes"]))
+
     def test_typescript_without_a_tsconfig_gets_no_tsc_fallback(self):
         manifest(self.root, name="app", devDependencies={"typescript": "5.8.2"})
         data = facts(self.root)
