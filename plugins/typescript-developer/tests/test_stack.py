@@ -203,7 +203,8 @@ class AreasTest(StackTestCase):
         self.assertIn("react: not used", out)
 
     def test_areas_declared_at_the_workspace_root(self):
-        manifest(self.root, name="root", private=True, devDependencies={"typescript": "^5.6.0"})
+        manifest(self.root, name="root", private=True, workspaces=["packages/*"],
+                 devDependencies={"typescript": "^5.6.0"})
         write(self.root, "yarn.lock", "")
         web = self.root / "packages" / "web"
         manifest(web, name="web", dependencies={"react": "^19.1.0"})
@@ -239,6 +240,59 @@ class AreasTest(StackTestCase):
         data = facts(api)
         self.assertEqual(data["checks"]["typecheck"], "npx --no tsc --noEmit")
         self.assertFalse(any("no tsconfig.json" in note for note in data["notes"]))
+
+    def test_plain_js_package_under_a_root_solution_config(self):
+        manifest(self.root, name="root", private=True, workspaces=["packages/*"],
+                 devDependencies={"typescript": "^5.6.0"})
+        write(self.root, "tsconfig.json", '{"files": [], "references": [{"path": "packages/api"}]}')
+        write(self.root, "packages/api/tsconfig.json", '{"include": ["src"]}')
+        manifest(self.root / "packages" / "api", name="api")
+        legacy = self.root / "packages" / "legacy"
+        manifest(legacy, name="legacy")
+        data = facts(legacy)
+        self.assertIsNone(data["typescript"])
+        self.assertIsNone(data["checks"]["typecheck"])  # tsc --noEmit there finds no files and always passes
+        self.assertEqual(data["references"], ["node.md"])
+        api = facts(self.root / "packages" / "api")  # its own tsconfig still counts the root's typescript
+        self.assertEqual(api["typescript"], "^5.6.0")
+        self.assertEqual(api["checks"]["typecheck"], "npx --no tsc --noEmit")
+
+    def test_package_outside_the_root_workspaces(self):
+        manifest(self.root, name="backend", workspaces=["packages/*"],
+                 dependencies={"react": "^19.1.0"}, devDependencies={"typescript": "^5.6.0"})
+        write(self.root, "tsconfig.json", '{"include": ["src"]}')
+        tools = self.root / "tools"
+        manifest(tools, name="tools")
+        data = facts(tools)
+        self.assertIsNone(data["typescript"])
+        self.assertIsNone(data["react"])
+        self.assertIsNone(data["checks"]["typecheck"])  # the root's tsc would check the backend, not tools/
+
+    def test_root_without_workspaces_is_not_a_workspace_root(self):
+        manifest(self.root, name="backend", devDependencies={"typescript": "^5.6.0"})
+        write(self.root, "tsconfig.json", "{}")
+        tools = self.root / "tools"
+        manifest(tools, name="tools")
+        self.assertIsNone(facts(tools)["typescript"])
+
+    def test_workspace_forms(self):
+        for kind in ("object", "pnpm"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root = fixture_root(tmp)
+                if kind == "object":
+                    manifest(root, name="root", workspaces={"packages": ["apps/*"]},
+                             devDependencies={"typescript": "^5.6.0"})
+                else:
+                    manifest(root, name="root", devDependencies={"typescript": "^5.6.0"})
+                    write(root, "pnpm-workspace.yaml", "packages:\n  - 'apps/*'\n  - \"!apps/skip\"\n")
+                write(root, "tsconfig.json", '{"include": ["apps/*/src"]}')
+                web = root / "apps" / "web"
+                manifest(web, name="web")
+                self.assertEqual(facts(web)["typescript"], "^5.6.0")
+                if kind == "pnpm":
+                    skip = root / "apps" / "skip"
+                    manifest(skip, name="skip")
+                    self.assertIsNone(facts(skip)["typescript"])  # excluded by the ! pattern
 
     def test_typescript_without_a_tsconfig_gets_no_tsc_fallback(self):
         manifest(self.root, name="app", devDependencies={"typescript": "5.8.2"})

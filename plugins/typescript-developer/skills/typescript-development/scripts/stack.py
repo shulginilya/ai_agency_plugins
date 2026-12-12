@@ -33,6 +33,7 @@ Exit status: 0 reported, 2 no Node.js project here or a package.json that can't 
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import sys
@@ -96,6 +97,54 @@ def parent_manifests(directory: Path) -> List[Dict[str, Any]]:
 
 def posix_rel(path: Path, start: Path) -> str:
     return Path(os.path.relpath(path, start)).as_posix()
+
+
+def workspace_patterns(folder: Path, manifest: Dict[str, Any]) -> List[str]:
+    """The workspace globs a folder declares: package.json `workspaces` (a list, or {packages: [...]}),
+    or pnpm-workspace.yaml's `packages:` list."""
+    field = manifest.get("workspaces")
+    if isinstance(field, dict):
+        field = field.get("packages")
+    patterns = [p for p in field if isinstance(p, str)] if isinstance(field, list) else []
+    pnpm = folder / "pnpm-workspace.yaml"
+    if pnpm.is_file():
+        try:
+            lines = pnpm.read_text(encoding="utf-8-sig").splitlines()
+        except (OSError, ValueError):
+            lines = []
+        in_packages = False
+        for line in lines:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if not line[0].isspace():
+                in_packages = line.split(":")[0].strip() == "packages"
+            elif in_packages and line.strip().startswith("-"):
+                patterns.append(line.strip()[1:].strip().strip("'\""))
+    return patterns
+
+
+def workspace_root(directory: Path) -> Optional[Tuple[Path, Dict[str, Any]]]:
+    """The nearest parent folder, up to the repository root, whose workspaces list this package."""
+    for folder in upward(directory)[1:]:
+        try:
+            manifest = read_manifest(folder)
+        except StackError:
+            manifest = {}
+        patterns = workspace_patterns(folder, manifest)
+        if not patterns:
+            continue
+        member = posix_rel(directory, folder)
+        def matches(pattern: str) -> bool:
+            return fnmatch.fnmatchcase(member, pattern.strip().rstrip("/").lstrip("./") or ".")
+        if any(matches(p) for p in patterns if not p.startswith("!")) and \
+                not any(matches(p[1:]) for p in patterns if p.startswith("!")):
+            return folder, manifest
+    return None
+
+
+def nearest_tsconfig(directory: Path) -> Optional[Path]:
+    """The folder of the tsconfig.json tsc uses without -p: this folder's, else the nearest parent's."""
+    return next((folder for folder in upward(directory) if (folder / "tsconfig.json").is_file()), None)
 
 
 def package_manager(directory: Path, manifests: List[Dict[str, Any]]) -> Tuple[str, Optional[Path]]:
@@ -221,13 +270,24 @@ def stack(directory: Path) -> Dict[str, Any]:
     scripts = manifest.get("scripts") if isinstance(manifest.get("scripts"), dict) else {}
     manifests = [manifest] + parent_manifests(directory)
     manager, lockfile = package_manager(directory, manifests)
-    # tsc without -p uses the nearest tsconfig.json, in this folder or a parent: the same search, up to the
-    # repository root. Without one, a workspace root's typescript doesn't count: a plain-JS package beside
-    # TypeScript ones has nothing for tsc to check.
-    has_tsconfig = any((folder / "tsconfig.json").is_file() for folder in upward(directory))
-    typescript = dependency(manifests if has_tsconfig else [manifest], "typescript")
-    react = dependency(manifests, "react")
     notes: List[str] = []
+    # A parent counts only as a workspace root that lists this package: a repo's root project says nothing
+    # about a separate package beside it.
+    root = workspace_root(directory)
+    scoped = [manifest] + ([root[1]] if root else [])
+    # tsc without -p uses the nearest tsconfig.json. A parent's counts only when it is the workspace root's
+    # and has input files of its own: a root solution config gives tsc nothing to check from this package.
+    config_dir = nearest_tsconfig(directory)
+    if config_dir == directory:
+        has_tsconfig = True
+    else:
+        has_tsconfig = (config_dir is not None and root is not None and config_dir == root[0]
+                        and not solution_config(config_dir))
+        if config_dir is not None and not has_tsconfig:
+            notes.append("the nearest tsconfig.json (%s) does not cover this package"
+                         % posix_rel(config_dir / "tsconfig.json", directory))
+    typescript = dependency(scoped if has_tsconfig else [manifest], "typescript")
+    react = dependency(scoped, "react")
     if lockfile is None:
         notes.append("no lockfile found: installs are not reproducible; %s is assumed" % manager)
     if typescript is None and (directory / "tsconfig.json").is_file():
@@ -239,7 +299,7 @@ def stack(directory: Path) -> Dict[str, Any]:
             checks["typecheck"] = "%s %s" % (RUN[manager], name)
             break
     if checks["typecheck"] is None and typescript is not None and not has_tsconfig:
-        notes.append("typescript is declared but there is no tsconfig.json: no typecheck to run")
+        notes.append("typescript is declared but there is no tsconfig.json for this package: no typecheck to run")
     elif checks["typecheck"] is None and typescript is not None:
         if solution_config(directory):
             checks["typecheck"] = "%s tsc -b" % LOCAL_BIN[manager]
