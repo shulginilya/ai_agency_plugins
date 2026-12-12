@@ -57,13 +57,15 @@ DYNAMIC = [
     (re.compile(r"%s\s*=\s*(?:await\s+)?import\(" % NAMED), ":"),
     (re.compile(r"\bimport\([^)]*\)\s*\.then\(\s*\(?\s*%s" % NAMED), ":"),
 ]
+LOCAL_EXPORT = re.compile(r"\bexport\s+(?:type\s+)?%s(?!\s*from\b)" % NAMED)
+COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 STAR = re.compile(r"\bexport\s+\*\s+from\s*[\"'](?P<spec>\.[^\"']*)[\"']")
 
 
 def imported(named: str, sep: str) -> List[str]:
     """The names a brace list takes from the module: `a as b` and `a: b` take `a`, never the local `b`."""
     names = []
-    for item in named.split(","):
+    for item in COMMENT.sub("", named).split(","):
         item = re.sub(r"^\s*type\s+", "", item).strip()
         if not item or item.startswith("..."):
             continue
@@ -85,12 +87,14 @@ def uses(patterns, text: str, symbol: str):
 
 
 def exports_as(text: str, symbol: str) -> bool:
-    """Whether a re-export in text exports symbol under that name (`export { total }`, `export { x as total }`)."""
-    for match in REEXPORTS[0][0].finditer(text):
-        for item in match.group("named").split(","):
-            item = re.sub(r"^\s*type\s+", "", item).strip()
-            if item and re.split(r"\s+as\s+", item)[-1].strip() == symbol:
-                return True
+    """Whether text exports symbol under that name: `export { total } from`, `export { x as total }`,
+    or a local `export { total }` of something it imported."""
+    for pattern in (REEXPORTS[0][0], LOCAL_EXPORT):
+        for match in pattern.finditer(text):
+            for item in COMMENT.sub("", match.group("named")).split(","):
+                item = re.sub(r"^\s*type\s+", "", item).strip()
+                if item and re.split(r"\s+as\s+", item)[-1].strip() == symbol:
+                    return True
     return any(match.group("ns") == symbol for match in REEXPORTS[1][0].finditer(text))
 
 

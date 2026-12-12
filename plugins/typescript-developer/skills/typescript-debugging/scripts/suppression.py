@@ -25,6 +25,10 @@ from typing import Dict, List, Tuple
 
 CODE_SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"}
 
+NON_NULL = "a non-null assertion (`!`) that tells the compiler a value can't be missing"
+ENDS_IN_BANG = re.compile(r"[\w)\]`]![ \t\r]*$")
+CODE_MARK = re.compile(r"=|\breturn\b|:|\(|\?")
+
 PATTERNS: List[Tuple["re.Pattern[str]", str]] = [
     (
         re.compile(r"\bas\s+any\b|:\s*any\b(?!\s*:)|[<,]\s*any\s*(?=[>,\[])|\bas\s+unknown\s+as\b"),
@@ -51,14 +55,10 @@ PATTERNS: List[Tuple["re.Pattern[str]", str]] = [
         "a skipped or focused test: if it caught the bug, skipping it is not the fix",
     ),
     (
-        re.compile(
-            # `x!.y`, `f(x!)`, `[x!, y]`, `x! as T`, `x!` then a chained call on the next line
-            r"(?m)(?<=[\w)\]])!(?=[.\[)\];,]|\s+as\b|[ \t\r]*\n\s*[.?)\],;])"
-            # `return x!` or `= x!` at the end of a line (code without semicolons); a comment or JSX
-            # text that ends in `!` has neither, so it isn't flagged
-            r"|(?:\breturn|[^=!<>]=)[ \t]*[\w$.\[\]()]*[\w)\]]![ \t\r]*$"
-        ),
-        "a non-null assertion (`!`) that tells the compiler a value can't be missing",
+        # `x!.y`, `f(x!)`, `[x!, y]`, `x! as T`, `x!` then a chained call on the next line; a `!` at the
+        # end of a line is counted by `end_of_line_non_null`, which can tell code from prose
+        re.compile(r"(?<=[\w)\]`])!(?=[.\[)\];,]|\s+as\b|[ \t\r]*\n\s*[.?)\],;])"),
+        NON_NULL,
     ),
     (
         re.compile(r"\bsuppressHydrationWarning\b"),
@@ -67,9 +67,30 @@ PATTERNS: List[Tuple["re.Pattern[str]", str]] = [
 ]
 
 
+def end_of_line_non_null(text: str) -> int:
+    """Lines of code (code without semicolons) that end in a non-null `!`.
+
+    Not counted: a comment line, a line with a `//` comment, JSX text (the line after one that ends
+    in `>`), and a line with no sign of code (`=`, `return`, `:`, `(`, `?`), such as wrapped prose.
+    """
+    found, previous = 0, ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if ENDS_IN_BANG.search(line) and not stripped.startswith(("//", "*", "/*")) and "//" not in line \
+                and not previous.endswith(">") and CODE_MARK.search(stripped[:-1]):
+            found += 1
+        if stripped:
+            previous = stripped
+    return found
+
+
 def counts(text: str) -> Dict[str, int]:
     """How many times each pattern occurs in text, by label."""
-    return {label: len(pattern.findall(text)) for pattern, label in PATTERNS}
+    found = {label: 0 for _, label in PATTERNS}
+    for pattern, label in PATTERNS:
+        found[label] += len(pattern.findall(text))
+    found[NON_NULL] += end_of_line_non_null(text)
+    return found
 
 
 def scan(text: str) -> List[str]:

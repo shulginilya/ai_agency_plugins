@@ -139,6 +139,13 @@ class SuppressionTest(unittest.TestCase):
         "non-null assigned at end of line": "const v = user!\n",
         "non-null assigned, CRLF": "const v = get()!\r\n",
         "non-null before a chained call": "const v = user!\n  .name;",
+        "non-null after a call with a string": 'const root = document.getElementById("root")!\n',
+        "non-null after a call, single quotes": "const ctx = canvas.getContext('2d')!\n",
+        "non-null in an arrow body": "const f = () => user!\n",
+        "non-null as a property value": "const o = {\n  name: user!\n}\n",
+        "non-null in a ternary": "const v = cond ? a : b!\n",
+        "non-null after a generic call": "const el = document.querySelector<HTMLDivElement>('#app')!\n",
+        "non-null after a template literal": "const v = map.get(`${a}`)!\n",
         "non-null before as": "const x = y! as Foo;",
     }
 
@@ -155,7 +162,9 @@ class SuppressionTest(unittest.TestCase):
                      'const s = "Done!";', "const s = 'Wow! Great';", "const t = `Hi!`;",
                      "const m: Map<string, number> = new Map();", "type Company = { many: number };",
                      "// done!\n", "<h1>\n    Welcome back!\n  </h1>", "Hello, world!\n", "/* wow! */",
-                     " * Note: this is it!\n", "const t = 'end!'\n"):
+                     " * Note: this is it!\n", "const t = 'end!'\n", "// we return early!\n", "// a = b!\n",
+                     "/* a = b! */\n", "<p>\n  Click to return home!\n</p>\n", "<p>\n  Total = 10!\n</p>\n",
+                     "<p className=\"x\">\n  Done: all set!\n</p>\n"):
             with self.subTest(text=text):
                 self.assertEqual(suppression.added("", text), [])
 
