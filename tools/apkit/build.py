@@ -46,12 +46,13 @@ def build(plugin: Plugin, target: Target, dist_root: Path) -> BuildResult:
     skills_component = target.component("skills")
     if plugin.skills:
         if skills_component.emitted:
+            own = {skill.path for skill in plugin.skills if skill.path.parent == plugin.root / "skills"}
             for skill in plugin.skills:
-                result.files.append(
-                    render.render_skill_dir(
-                        skill, skills_component, target, dest_root, plugin_root
-                    )
-                )
+                dest = render.render_skill_dir(skill, skills_component, target, dest_root, plugin_root)
+                result.files.append(dest)
+                if skill.path in own and (dest / "scripts").is_dir():
+                    for lib in plugin.shared_libs:  # beside the skill's own scripts, on every target
+                        shutil.copyfile(lib, dest / "scripts" / lib.name)
             emitted["skills"] = True
         else:
             result.skipped.append(("skills", _skip_reason(skills_component, "not supported")))

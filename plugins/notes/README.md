@@ -27,6 +27,7 @@ route work to it.
 | Command | `/add` | Capture a TODO, an in-progress item or a dated note |
 | Command | `/organize` | Regroup a topic, or all of them, into the standard sections |
 | Command | `/status` | What's open per topic, inline markers included; `--set-root <path>` changes the notes folder |
+| Command | `/db-setup` | Keep this project's notes in Postgres: the connection string in the project's `.env`, the driver, the tables |
 | Command | `/to-tickets` | Turn open items and inline markers into tickets on a board, assigned to you; give a file path to file just that note |
 
 No hooks, no agents, no MCP server. Everything runs when you ask.
@@ -43,6 +44,39 @@ First match wins:
 Windows paths such as `C:\Users\Ilya Shulgin\source\repos\tech_docs\notes`
 work as given: under WSL they map to `/mnt/c/...`. Change the folder any time
 by saving a new one.
+
+### Notes in Postgres
+
+Set `AI_AGENCY_DATABASE_URL` and notes keeps every topic in a Postgres database
+instead of the folder: one row per note in `notes.topics`, with the version
+before its last rewrite where a file would have its `.bak`.
+
+The string is read from the environment first, then from the `.env` file at
+the project's root (its git top level, else the working directory). With
+neither, notes stays on files. `/notes:db-setup` (or `notes.py db-setup`)
+does the rest, and running it again changes nothing:
+
+- asks for the string at a hidden prompt, never in the chat;
+- writes it to `.env`, creating the file readable by you only and keeping any other lines;
+- adds `.env` (and the temporary copy it writes through) to `.gitignore` first, and refuses,
+  changing nothing, when git tracks `.env`: set the variable in your environment instead;
+- installs the driver (psycopg) into `~/.local/share/ai-agency/postgres/venv`;
+- creates the tables;
+- trusts this project's `.env` on this machine.
+
+A project's `.env` is used only after `db-setup` ran for that project on your
+machine with that same string, and never while git tracks it, so a repository
+you clone (or a later pull) cannot send your notes to a database of its
+choosing: until then notes stays on files, and `where` says which `.env` it
+ignored. When a `.env` already names a database, setup shows every host it
+would reach and needs `--trust` (or `--connect` to type your own). The
+environment variable is always used.
+
+A string that reaches another machine without an `sslmode` of its own gets
+`sslmode=require` and `channel_binding=require`. No message ever shows the
+password. If the database cannot be used, the command fails: it never
+quietly writes to files instead. `--root`, and a `--file` that exists on
+disk, still work on files.
 
 ### One file instead of the folder
 

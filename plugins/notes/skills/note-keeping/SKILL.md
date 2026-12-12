@@ -24,6 +24,8 @@ python scripts/notes.py scan --topic "Observatory"            # every item with 
 python scripts/notes.py organize --file observatory.md        # preview the regroup
 python scripts/notes.py organize --file observatory.md --write
 python scripts/notes.py check before.md after.md              # prove an edit lost nothing
+python scripts/notes.py check --topic observatory             # the same, against its version before the last rewrite
+python scripts/notes.py db-setup                              # keep this project's notes in Postgres
 ```
 
 The format is in [references/format.md](references/format.md): sections, item
@@ -34,6 +36,20 @@ markers, front matter, and how a filed item is marked.
 First match wins: `--root`, then `$NOTES_DIR`, then the folder saved with
 `set-root`. Run `where` when in doubt. If no folder is set, ask the user for
 the path and save it with `set-root`. Never guess one.
+
+## Notes in Postgres
+
+When `AI_AGENCY_DATABASE_URL` is set, in the environment or in the `.env` file
+at the project's root, every command reads and writes the database instead of
+the folder: one row per note, same paths, same format. `--root`, and a
+`--file` that exists on disk, still mean files. `where` says which is in use.
+With no string set, notes stays on files. A project's `.env` counts only
+once `db-setup` ran for that project on this machine with that string, and
+never while git tracks it; `where` names a `.env` it ignored.
+
+To set it up, run `/notes:db-setup`. Never ask for the connection string in
+the conversation, and never read or print `.env`. If the database cannot be
+used, report the message and stop: notes never falls back to files then.
 
 ## Capture
 

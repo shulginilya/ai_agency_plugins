@@ -1,16 +1,17 @@
 {
   "name": "notes",
   "displayName": "Notes",
-  "version": "0.4.4",
-  "description": "Keeps running notes on many topics organized in plain Markdown: captures as you go, regroups each topic into In progress, TODO, Done and Notes without losing a line, shows what is open, and turns TODO, in-progress and inline \"text\"(todo|wip|done) markers into GitHub tickets, with \"text\"(outcome) as acceptance criteria, assigned to you on your default board or one named per item. Use when asked to note something, organize notes, list open TODOs, or file notes as tickets.",
+  "version": "0.5.0",
+  "description": "Keeps running notes on many topics in plain Markdown, in a folder or in Postgres (AI_AGENCY_DATABASE_URL): captures as you go, regroups each topic into In progress, TODO, Done and Notes without losing a line, shows what is open, and turns TODO, in-progress and inline \"text\"(todo|wip|done) markers into GitHub tickets, with \"text\"(outcome) as acceptance criteria, assigned to you. Use when asked to note something, organize notes, list open TODOs, or file notes as tickets.",
   "author": {
     "name": "Ilya Shulgin",
     "email": "ishulgin8@gmail.com"
   },
   "license": "MIT",
   "shared_skills": ["ticket-management"],
+  "shared_libs": ["pgconn"],
   "repository": "https://github.com/shulginilya/ai_agency_plugins",
-  "keywords": ["notes", "todo", "markdown", "organize", "github-issues", "projects"],
+  "keywords": ["notes", "todo", "markdown", "organize", "github-issues", "projects", "postgres"],
   "targets": {
     "exclude": [],
     "overrides": {}
