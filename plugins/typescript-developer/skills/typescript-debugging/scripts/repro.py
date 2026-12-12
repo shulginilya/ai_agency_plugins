@@ -34,8 +34,17 @@ import sys
 from pathlib import Path
 
 
-# exit codes a shell uses for "command not found" or "not executable": cmd.exe's 9009, sh's 126 and 127
+# exit codes a shell uses for "command not found" or "not executable": sh's 126 and 127. cmd.exe
+# exits 1 (9009 in a batch file) and says "is not recognized"; that text is only in English, so on
+# another Windows locale an unknown command is reported as an ordinary failure
 CANNOT_RUN = {9009} if os.name == "nt" else {126, 127}
+NOT_RECOGNIZED = "is not recognized as an internal or external command"
+
+
+def could_not_run(code, output: str) -> bool:
+    if code in CANNOT_RUN:
+        return True
+    return os.name == "nt" and code == 1 and NOT_RECOGNIZED in output
 
 
 def kill_tree(proc: "subprocess.Popen") -> None:
@@ -99,7 +108,7 @@ def main() -> int:
             first_failure = {"run": run, "exit": code, "tail": output.strip().splitlines()[-15:]}
         if code is None:
             timed_out += 1
-        elif code in CANNOT_RUN:
+        elif could_not_run(code, output):
             cannot_run = True
             break
         else:
