@@ -345,12 +345,56 @@ def save_qa_state(path: Path, repo: str, now: float, cards: Dict[int, str]) -> N
         pass
 
 
-def qa_message(cards: List[int], board: str) -> str:
+def qa_message(cards: List[int], board: str, command: str = "/qa:verify") -> str:
     numbers = ", ".join("#%d" % n for n in cards)
     return (
-        'crew: the Captain moved %s to QA on "%s". Start QA now, without asking: run /qa:verify #N for '
-        "each, one at a time, and report each verdict." % (numbers, clean_title(board))
+        'crew: the Captain moved %s to QA on "%s". Start QA now, without asking: run %s #N for '
+        "each, one at a time, and report each verdict." % (numbers, clean_title(board), command)
     )
+
+
+def repo_root() -> Optional[Path]:
+    """The repository the session is in: the nearest folder up from here with a .git."""
+    here = Path.cwd().resolve()
+    for d in (here, *here.parents):
+        if (d / ".git").exists():
+            return d
+    return None
+
+
+def _roster_module() -> Any:
+    """The crew-workflow skill's roster.py: beside this plugin's skills once installed, in _shared in the source."""
+    here = Path(__file__).resolve().parent.parent
+    for scripts in (here / "skills" / "crew-workflow" / "scripts",
+                    here.parent / "_shared" / "skills" / "crew-workflow" / "scripts"):
+        if (scripts / "roster.py").is_file():
+            if str(scripts) not in sys.path:
+                sys.path.insert(0, str(scripts))
+            import roster  # noqa: E402  (loaded by path: it ships in this plugin's crew-workflow skill)
+            return roster
+    return None
+
+
+def roster_line() -> Optional[str]:
+    """The session-start line naming the roles that are off or replaced in this repository, if any."""
+    try:
+        roster, root = _roster_module(), repo_root()
+        return roster.roster_line(root) if roster and root else None
+    except Exception:
+        return None
+
+
+def qa_command() -> Optional[str]:
+    """The command that verifies a card moved to QA on this repository's crew, or None when QA is off."""
+    try:
+        roster, root = _roster_module(), repo_root()
+        if not roster or not root:
+            return "/qa:verify"
+        config, _ = roster.read_config(root)
+        command = roster.step_command(roster.load_members(), config, "qa", "verify")
+        return command.split()[0] if command else None
+    except Exception:
+        return "/qa:verify"
 
 
 def qa_cards_to_report(repo: str, board_id: str, path: Path, now: float, prompt: bool) -> List[int]:
@@ -585,10 +629,11 @@ def done_message(moved: List[str], failed: List[str], board: str, warned: Option
 
 
 def board_checks(repo: str, board_id: str, board: str, now: float, prompt: bool) -> None:
-    """Print the QA cards to verify and the merged cards moved to Done."""
-    cards = qa_cards_to_report(repo, board_id, qa_path(), now, prompt=prompt)
+    """Print the QA cards to verify (unless QA is off on this crew) and the merged cards moved to Done."""
+    command = qa_command()
+    cards = qa_cards_to_report(repo, board_id, qa_path(), now, prompt=prompt) if command else []
     if cards:
-        print(qa_message(cards, board))
+        print(qa_message(cards, board, command))
     moved, failed, warned = move_merged_to_done(repo, board_id, done_path(), now, prompt=prompt)
     if moved or failed or warned:
         print(done_message(moved, failed, board, warned))
@@ -756,6 +801,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         write_cache(path, repo, board, now, board_id)
     if board:
         print(message(board, repo))
+        line = roster_line()
+        if line:
+            print(line)
         if board_id:
             board_checks(repo, board_id, board, now, prompt=False)
     elif not unattended() and repo.lower() not in (n.lower() for n in declined(path)):
