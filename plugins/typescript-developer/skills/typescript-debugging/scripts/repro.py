@@ -13,17 +13,59 @@ failing test. A failure that shows 3 times in 10 is a different class of bug
 Exit codes:
     0   every run passed
     1   every run failed   (a deterministic reproduction)
-    2   bad usage: no command, --times below 1, or a missing folder
+    2   nothing reproduced: bad usage (no command, --times below 1, a missing
+        folder) or a command the shell could not run (not found, not executable)
     3   mixed results      (an intermittent reproduction)
+    4   a run hung past --timeout: a hang, not a failing assertion
+
+A run that times out is killed with everything it started (its whole process
+group, or its process tree on Windows), so a hung test runner leaves no
+processes behind.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
+
+
+# exit codes a shell uses for "command not found" or "not executable": cmd.exe's 9009, sh's 126 and 127
+CANNOT_RUN = {9009} if os.name == "nt" else {126, 127}
+
+
+def kill_tree(proc: "subprocess.Popen") -> None:
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=30)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, subprocess.SubprocessError):
+        proc.kill()
+
+
+def run_once(cmd: str, folder: Path, timeout: int):
+    """(exit code, or None when it timed out; its output)."""
+    if os.name == "nt":
+        group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    else:
+        group = {"start_new_session": True}
+    proc = subprocess.Popen(cmd, shell=True, cwd=str(folder), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            **group)
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        return proc.returncode, out.decode("utf-8", errors="replace")
+    except subprocess.TimeoutExpired:
+        kill_tree(proc)
+        try:
+            proc.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            pass
+        return None, "timed out after %ss" % timeout
 
 
 def main() -> int:
@@ -46,35 +88,47 @@ def main() -> int:
         print("repro: no folder %s" % folder, file=sys.stderr)
         return 2
 
-    passed, failed, first_failure = 0, 0, None
+    runs, passed, failed, timed_out, cannot_run, first_failure = 0, 0, 0, 0, False, None
     for run in range(1, args.times + 1):
-        try:
-            result = subprocess.run(args.cmd, shell=True, cwd=str(folder), capture_output=True,
-                                    text=True, errors="replace", timeout=args.timeout)
-            code, output = result.returncode, (result.stdout + result.stderr)
-        except subprocess.TimeoutExpired:
-            code, output = None, "timed out after %ss" % args.timeout
+        runs = run
+        code, output = run_once(args.cmd, folder, args.timeout)
         if code == 0:
             passed += 1
+            continue
+        if first_failure is None:
+            first_failure = {"run": run, "exit": code, "tail": output.strip().splitlines()[-15:]}
+        if code is None:
+            timed_out += 1
+        elif code in CANNOT_RUN:
+            cannot_run = True
+            break
         else:
             failed += 1
-            if first_failure is None:
-                first_failure = {"run": run, "exit": code, "tail": output.strip().splitlines()[-15:]}
 
-    verdict = "pass" if failed == 0 else "fail" if passed == 0 else "intermittent"
+    if cannot_run:
+        verdict = "cannot run"
+    elif timed_out:
+        verdict = "hung"
+    else:
+        verdict = "pass" if failed == 0 else "fail" if passed == 0 else "intermittent"
     if args.json:
-        print(json.dumps({"cmd": args.cmd, "runs": args.times, "passed": passed, "failed": failed,
-                          "verdict": verdict, "first_failure": first_failure}, indent=2))
+        print(json.dumps({"cmd": args.cmd, "runs": runs, "passed": passed, "failed": failed,
+                          "timed_out": timed_out, "verdict": verdict, "first_failure": first_failure}, indent=2))
     else:
         meaning = {"pass": "passes every time: this command does not reproduce it",
                    "fail": "fails every time: a deterministic reproduction",
-                   "intermittent": "intermittent: look for a race, shared state, time or test order"}
-        print("%d runs: %d passed, %d failed: %s" % (args.times, passed, failed, meaning[verdict]))
+                   "intermittent": "intermittent: look for a race, shared state, time or test order",
+                   "hung": "it hangs past --timeout: a hang is its own symptom, not a failing assertion",
+                   "cannot run": "the shell could not run the command: check its spelling and that it is installed"}
+        counts = "%d passed, %d failed" % (passed, failed)
+        if timed_out:
+            counts += ", %d timed out" % timed_out
+        print("%d runs: %s: %s" % (runs, counts, meaning[verdict]))
         if first_failure:
             print("first failure (run %d, exit %s):" % (first_failure["run"], first_failure["exit"]))
             for line in first_failure["tail"]:
                 print("  " + line)
-    return {"pass": 0, "fail": 1, "intermittent": 3}[verdict]
+    return {"pass": 0, "fail": 1, "intermittent": 3, "cannot run": 2, "hung": 4}[verdict]
 
 
 if __name__ == "__main__":

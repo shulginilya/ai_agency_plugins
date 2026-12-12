@@ -23,6 +23,19 @@ FILES = {
     "src/legacy.cjs": "const { total } = require(\"./cart\");\n",
     "src/note.js": "// total is computed in cart\n",
     "src/price.ts": "export const totalPrice = 1;\n",
+    "src/both.ts": "import cart, { total } from \"./cart\";\n",
+    "src/star.ts": "export * as total from \"./cart\";\n",
+    "src/then.ts": "import(\"./cart\").then(({ total }) => total);\n",
+    "src/req.cjs": "const total = require(\"./total\");\n",
+    "src/alias.ts": "import { sum as total } from \"./math\";\nexport const t = total;\n",
+    "src/barrel.ts": "export * from \"./cart\";\n",
+    "src/outer.ts": "export * from \"./barrel.js\";\n",
+    "src/unrelated-barrel.ts": "export * from \"./price\";\n",
+    "src/shapes.ts": "export interface total { n: number }\n",
+    "src/build/d.ts": "import { total } from \"../cart\";\n",
+    "packages/app/package.json": "{}\n",
+    "packages/app/dist/x.js": "import { total } from \"y\";\n",
+    "packages/app/src/out/y.ts": "import { total } from \"../../../../src/cart\";\n",
     "node_modules/pkg/index.ts": "import { total } from \"../../src/cart\";\n",
     "dist/cart.js": "export function total() {}\n",
     "build/cart.js": "export function total() {}\n",
@@ -57,11 +70,12 @@ class CallersTest(unittest.TestCase):
 
     def test_groups_each_file_by_kind(self):
         self.assertEqual(self.json(), {
-            "defines": ["src/cart.ts"],
-            "imports": ["src/checkout.ts", "src/legacy.cjs", "src/multi.tsx", "src/types.ts"],
-            "re-exports": ["src/index.ts"],
-            "dynamic imports": ["src/lazy.ts"],
-            "mentions": ["src/note.js"],
+            "defines": ["src/cart.ts", "src/shapes.ts"],
+            "imports": ["packages/app/src/out/y.ts", "src/both.ts", "src/build/d.ts", "src/checkout.ts",
+                        "src/legacy.cjs", "src/multi.tsx", "src/req.cjs", "src/types.ts"],
+            "re-exports": ["src/barrel.ts", "src/index.ts", "src/outer.ts", "src/star.ts"],
+            "dynamic imports": ["src/lazy.ts", "src/then.ts"],
+            "mentions": ["src/alias.ts", "src/note.js"],
         })
 
     def test_line_numbers(self):
@@ -71,18 +85,23 @@ class CallersTest(unittest.TestCase):
         self.assertEqual(lines["src/lazy.ts"], 2)
 
     def test_skips_dependencies_and_build_output(self):
-        found = [p for paths in self.json().values() for p in paths]
-        for skipped in ("node_modules", "dist/", "build/", ".next/", "README.md", "price.ts"):
+        found = ["/" + p for paths in self.json().values() for p in paths]
+        for skipped in ("node_modules", "/dist/", ".next/", "README.md", "price.ts", "unrelated-barrel"):
             self.assertFalse([p for p in found if skipped in p], skipped)
 
     def test_text_matches_the_json(self):
         result = run("total", "--root", str(self.root))
         self.assertEqual(result.returncode, 0)
-        self.assertIn("total: 8 files", result.stdout)
-        for kind, paths in self.json().items():
-            self.assertIn(kind + ":", result.stdout)
-            for path in paths:
-                self.assertIn(path, result.stdout)
+        expected = self.json()
+        files = {p for paths in expected.values() for p in paths}
+        self.assertIn("total: %d files" % len(files), result.stdout)
+        parsed, kind = {}, None
+        for line in result.stdout.splitlines():
+            if line.startswith("    ") and kind:
+                parsed.setdefault(kind, []).append(line.strip().rsplit(":", 1)[0])
+            elif line.startswith("  ") and line.endswith(":"):
+                kind = line.strip()[:-1]
+        self.assertEqual({k: sorted(v) for k, v in parsed.items()}, expected)
 
     def test_no_callers(self):
         result = run("nowhere", "--root", str(self.root))

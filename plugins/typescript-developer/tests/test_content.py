@@ -150,7 +150,7 @@ def section_rows(path: Path) -> dict:
             rows[current] = []
         elif current and line.startswith("|") and not re.match(r"^\|\s*-", line):
             rows[current].append([cell.strip() for cell in line.strip("|").split("|")])
-    return {name: found[1:] for name, found in rows.items() if found}
+    return {name: found for name, found in rows.items() if found}
 
 
 class DebuggingSkillTest(unittest.TestCase):
@@ -176,6 +176,8 @@ class DebuggingSkillTest(unittest.TestCase):
         self.assertEqual(list(rows), list(AREAS))
         for area, found in rows.items():
             with self.subTest(area=area):
+                header, found = found[0], found[1:]
+                self.assertEqual(header, ["Symptom", "Mechanism", "First probe"])
                 self.assertGreaterEqual(len(found), 4)
                 for row in found:
                     self.assertEqual(len(row), 3, row)
@@ -214,6 +216,9 @@ class DebugCommandsTest(unittest.TestCase):
 
     def test_diagnose_reads_and_never_edits(self):
         fields, text = self.command("diagnose")
+        self.assertIn("Change no file in the repository", text)
+        self.assertIn("outside the repository", text)
+        self.assertIn("the fix's two-way proof", text)
         self.assertIn("`typescript-debugging` skill", text)
         self.assertIn("{{ARGS}}", text)
         self.assertNotIn("Edit", fields["allowed_tools"].split())

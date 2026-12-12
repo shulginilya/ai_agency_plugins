@@ -10,12 +10,15 @@ under "mentions" only when it has none:
 
     defines          function, class, const, let, var, interface, type or enum
     imports          a static import (also `import type`) or a require
-    re-exports       export { x } from, export * as x from
+    re-exports       export { x } from, export * as x from, and a barrel's
+                     `export * from` of a file that defines or re-exports it
     dynamic imports  const { x } = await import(...), import(...).then(({ x }) ...)
-    mentions         the name anywhere else: a call, a comment, a string
+    mentions         the name anywhere else: a call, a comment, a string, or
+                     a local alias (`import { sum as x }` imports `sum`, not x)
 
-`node_modules`, build output (`dist`, `build`, `out`, `.next`, `.vercel`,
-`.turbo`, `coverage`) and `.git` are skipped. Search can't see a caller that
+`node_modules`, `.git`, `.next`, `.vercel` and `.turbo` are skipped
+everywhere; build output (`dist`, `build`, `out`, `coverage`) only at the
+root and next to a `package.json`. Search can't see a caller that
 builds the name at runtime or one in another repository: say so in the report.
 
 Exit 0 with a result (or "no callers found"), 2 for bad usage.
@@ -32,35 +35,86 @@ from pathlib import Path
 from typing import Dict, List
 
 SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"}
-SKIP = {"node_modules", "dist", "build", "out", ".next", ".vercel", ".turbo", "coverage", ".git"}
+# skipped wherever they are
+ALWAYS_SKIP = {"node_modules", ".git", ".next", ".vercel", ".turbo"}
+# build output: skipped at the root and next to a package.json, where a package builds into them;
+# a source folder that happens to be called build or out stays in
+OUTPUT = {"dist", "build", "out", "coverage"}
 KINDS = ("defines", "imports", "re-exports", "dynamic imports", "mentions")
 SYMBOL = re.compile(r"^[A-Za-z_$][\w$]*$")
 
+NAMED = r"\{(?P<named>[^{}]*)\}"
+IMPORTS = [  # (pattern, how its braces name things)
+    (re.compile(r"\bimport\s+(?:type\s+)?(?:(?P<default>[A-Za-z_$][\w$]*)\s*,?\s*)?"
+                r"(?:%s|\*\s+as\s+(?P<ns>[A-Za-z_$][\w$]*))?\s*from\s*[\"']" % NAMED), "as"),
+    (re.compile(r"\b(?:const|let|var)\s+(?:%s|(?P<default>[A-Za-z_$][\w$]*))\s*=\s*require\(" % NAMED), ":"),
+]
+REEXPORTS = [
+    (re.compile(r"\bexport\s+(?:type\s+)?%s\s*from\b" % NAMED), "as"),
+    (re.compile(r"\bexport\s+\*\s+as\s+(?P<ns>[A-Za-z_$][\w$]*)\s+from\b"), "as"),
+]
+DYNAMIC = [
+    (re.compile(r"%s\s*=\s*(?:await\s+)?import\(" % NAMED), ":"),
+    (re.compile(r"\bimport\([^)]*\)\s*\.then\(\s*\(?\s*%s" % NAMED), ":"),
+]
+STAR = re.compile(r"\bexport\s+\*\s+from\s*[\"'](?P<spec>\.[^\"']*)[\"']")
 
-def patterns(symbol: str) -> Dict[str, "re.Pattern[str]"]:
+
+def imported(named: str, sep: str) -> List[str]:
+    """The names a brace list takes from the module: `a as b` and `a: b` take `a`, never the local `b`."""
+    names = []
+    for item in named.split(","):
+        item = re.sub(r"^\s*type\s+", "", item).strip()
+        if not item or item.startswith("..."):
+            continue
+        item = item.split(sep, 1)[0] if sep == ":" else re.split(r"\s+as\s+", item, 1)[0]
+        names.append(item.split("=", 1)[0].strip())
+    return names
+
+
+def uses(patterns, text: str, symbol: str):
+    """The first match in text whose imported names (or default or namespace name) include symbol."""
+    for pattern, sep in patterns:
+        for match in pattern.finditer(text):
+            groups = match.groupdict()
+            if symbol in (groups.get("default"), groups.get("ns")):
+                return match
+            if groups.get("named") is not None and symbol in imported(groups["named"], sep):
+                return match
+    return None
+
+
+def defines(symbol: str) -> "re.Pattern[str]":
     s = r"(?<![\w$])%s(?![\w$])" % re.escape(symbol)
-    braces = r"\{[^{}]*%s[^{}]*\}" % s
-    return {
-        "defines": re.compile(
-            r"\b(?:function\*?|class|const|let|var|interface|type|enum)\s+%s" % s),
-        "imports": re.compile(
-            r"\bimport\s+(?:type\s+)?(?:%s|%s|\*\s+as\s+%s|[\w$]+\s*,\s*%s)\s*from\b"
-            r"|\b(?:const|let|var)\s+(?:%s|%s)\s*=\s*require\(" % (braces, s, s, braces, braces, s)),
-        "re-exports": re.compile(
-            r"\bexport\s+(?:type\s+)?%s\s*from\b|\bexport\s+\*\s+as\s+%s\s+from\b" % (braces, s)),
-        "dynamic imports": re.compile(
-            r"%s\s*=\s*(?:await\s+)?import\(|\bimport\([^)]*\)\s*\.then\(\s*\(?\s*%s" % (braces, braces)),
-        "mentions": re.compile(s),
-    }
+    return re.compile(r"\b(?:function\*?|class|interface|type|enum)\s+%s"
+                      r"|\b(?:const|let|var)\s+%s(?!\s*=\s*(?:require\(|(?:await\s+)?import\())" % (s, s))
 
 
 def files(root: Path):
     for folder, dirs, names in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP)
+        here = Path(folder)
+        builds = here == root or (here / "package.json").is_file()
+        dirs[:] = sorted(d for d in dirs if d not in ALWAYS_SKIP and not (builds and d in OUTPUT))
         for name in sorted(names):
-            path = Path(folder) / name
+            path = here / name
             if path.suffix in SUFFIXES:
                 yield path
+
+
+def resolve(importer: Path, spec: str):
+    """The source file a relative specifier points at, trying TypeScript's extension rules."""
+    base = importer.parent / spec
+    stem, suffix = os.path.splitext(str(base))
+    candidates = [str(base)] if suffix in SUFFIXES else []
+    if suffix in (".js", ".jsx", ".mjs", ".cjs"):
+        candidates += [stem + alt for alt in {".js": (".ts", ".tsx"), ".jsx": (".tsx",),
+                                              ".mjs": (".mts",), ".cjs": (".cts",)}[suffix]]
+    candidates += [str(base) + ext for ext in sorted(SUFFIXES)]
+    candidates += [str(base / ("index" + ext)) for ext in sorted(SUFFIXES)]
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return os.path.normcase(os.path.normpath(candidate))
+    return None
 
 
 def line_of(text: str, index: int) -> int:
@@ -68,25 +122,45 @@ def line_of(text: str, index: int) -> int:
 
 
 def find(symbol: str, root: Path) -> Dict[str, List[Dict]]:
-    found: Dict[str, List[Dict]] = {}
-    checks = patterns(symbol)
+    found: Dict[str, Dict[str, int]] = {kind: {} for kind in KINDS}
+    mention = re.compile(r"(?<![\w$])%s(?![\w$])" % re.escape(symbol))
+    definition = defines(symbol)
+    stars = []  # (file, relative path, line, the file it re-exports everything from)
     for path in files(root):
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if not checks["mentions"].search(text):
-            continue
         rel = path.relative_to(root).as_posix()
-        strong = False
-        for kind in KINDS:
-            if kind == "mentions" and strong:
-                break
-            match = checks[kind].search(text)
+        for match in STAR.finditer(text):
+            stars.append((rel, line_of(text, match.start()), resolve(path, match.group("spec"))))
+        if not mention.search(text):
+            continue
+        strong = {
+            "defines": definition.search(text),
+            "imports": uses(IMPORTS, text, symbol),
+            "re-exports": uses(REEXPORTS, text, symbol),
+            "dynamic imports": uses(DYNAMIC, text, symbol),
+        }
+        for kind, match in strong.items():
             if match:
-                strong = strong or kind != "mentions"
-                found.setdefault(kind, []).append({"path": rel, "line": line_of(text, match.start())})
-    return {kind: found[kind] for kind in KINDS if kind in found}
+                found[kind][rel] = line_of(text, match.start())
+        if not any(strong.values()):
+            found["mentions"][rel] = line_of(text, mention.search(text).start())
+
+    # `export * from "./cart"` re-exports the symbol without naming it; follow barrels of barrels
+    sources = {os.path.normcase(os.path.normpath(str(root / rel))) for rel in found["defines"]}
+    changed = True
+    while changed:
+        changed = False
+        for rel, line, target in stars:
+            if target in sources and rel not in found["re-exports"]:
+                found["re-exports"][rel] = line
+                found["mentions"].pop(rel, None)
+                sources.add(os.path.normcase(os.path.normpath(str(root / rel))))
+                changed = True
+    return {kind: [{"path": rel, "line": found[kind][rel]} for rel in sorted(found[kind])]
+            for kind in KINDS if found[kind]}
 
 
 def main() -> int:

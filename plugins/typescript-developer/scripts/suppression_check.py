@@ -2,12 +2,17 @@
 """PostToolUse hook: report the suppressions an edit added to a TypeScript or JavaScript file.
 
 Reads the hook event JSON on stdin, re-reads the file the tool touched, and
-compares it with the same file at HEAD (an untracked file, or a repository
-with no commit yet, counts from empty). Only a pattern whose count grew is
+compares it with the same file at HEAD, or with its staged copy when HEAD
+doesn't have it (a file moved with `git mv` and not committed yet). An
+untracked file, or a repository with no commit yet, counts from empty. Only a pattern whose count grew is
 reported, so a file that already had an `eslint-disable` stays quiet when an
 unrelated line changes.
 
 The patterns live in the typescript-debugging skill's `suppression.py`.
+
+The report goes out as JSON `hookSpecificOutput.additionalContext`: for a
+PostToolUse hook that is what reaches the model; plain stdout only shows in
+the transcript.
 
 It never blocks: the exit status is always 0, and an unreadable event, a
 non-code file, a file outside a git repository or a git failure is ignored. A
@@ -48,14 +53,15 @@ def git(folder: Path, *args: str):
 
 
 def at_head(path: Path):
-    """The file's text at HEAD, "" when it isn't there, None outside a git repository."""
+    """The file's text at HEAD, else its staged copy, "" when neither has it, None outside a git repository."""
     inside = git(path.parent, "rev-parse", "--is-inside-work-tree")
     if inside is None or inside.returncode != 0:
         return None
-    shown = git(path.parent, "show", "HEAD:./" + path.name)
-    if shown is None or shown.returncode != 0:
-        return ""
-    return shown.stdout.decode("utf-8", errors="replace")
+    for ref in ("HEAD:./", ":./"):
+        shown = git(path.parent, "show", ref + path.name)
+        if shown is not None and shown.returncode == 0:
+            return shown.stdout.decode("utf-8", errors="replace")
+    return ""
 
 
 def main() -> int:
@@ -83,8 +89,9 @@ def main() -> int:
         return 0
     hits = added(before, after)
     if hits:
-        print("typescript-developer: this edit added to %s: %s." % (path.name, "; ".join(hits)))
-        print("If this is the fix, check it removes the cause rather than the evidence.")
+        message = ("typescript-developer: this edit added to %s: %s. If this is the fix, check it removes "
+                   "the cause rather than the evidence." % (path.name, "; ".join(hits)))
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": message}}))
     return 0
 
 

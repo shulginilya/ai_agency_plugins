@@ -27,7 +27,7 @@ CODE_SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"}
 
 PATTERNS: List[Tuple["re.Pattern[str]", str]] = [
     (
-        re.compile(r"\bas\s+any\b|:\s*any\b(?!\s*[:=])|<any>|\bas\s+unknown\s+as\b"),
+        re.compile(r"\bas\s+any\b|:\s*any\b(?!\s*:)|[<,]\s*any\s*(?=[>,\[])|\bas\s+unknown\s+as\b"),
         "an `any` (or `as unknown as`) that hides the value's real type",
     ),
     (
@@ -47,11 +47,11 @@ PATTERNS: List[Tuple["re.Pattern[str]", str]] = [
         "a rejection handler that does nothing",
     ),
     (
-        re.compile(r"\b(?:it|test|describe)\.(?:skip|only)\(|\bx(?:it|test|describe)\(|\bf(?:it|describe)\("),
+        re.compile(r"(?<![\w$.])(?:it|test|describe)\.(?:skip|only)\(|(?<![\w$.])(?:x(?:it|test|describe)|f(?:it|describe))\("),
         "a skipped or focused test: if it caught the bug, skipping it is not the fix",
     ),
     (
-        re.compile(r"(?<=[\w)\]])!(?=[.\[)\];,])"),
+        re.compile(r"(?m)(?<=[\w)\]])!(?=[.\[)\];,]|[ \t]*$|\s+as\b)"),
         "a non-null assertion (`!`) that tells the compiler a value can't be missing",
     ),
     (

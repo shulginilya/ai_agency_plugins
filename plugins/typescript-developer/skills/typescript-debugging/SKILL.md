@@ -47,8 +47,10 @@ In four parts, before reading code:
 
 Turn the symptom into one command: the test command `stack.py` printed,
 narrowed to one test (`vitest run <file> -t "<name>"`, `jest -t "<name>"`,
-`node --test --test-name-pattern "<name>"`). If there is no test that shows it,
-write one that does, through the public interface.
+`node --test --test-name-pattern "<name>"`). If no test shows it, reproduce
+it with a scratch script in a folder outside the repository (the system temp
+folder) that calls the public interface; the regression test in the repository
+is written by the fix (step 6).
 
 Then run it more than once:
 
@@ -58,8 +60,11 @@ python scripts/repro.py --cmd "pnpm vitest run src/cart.test.ts" --times 10
 
 Exit 1 is a deterministic failure. Exit 3 is intermittent: look first at
 shared module state, test order (`--sequence.shuffle`, `--runInBand`), timers
-and dates, unawaited promises and network calls. Exit 0 means the command
-doesn't reproduce it yet: you don't have a reproduction.
+and dates, unawaited promises and network calls. Exit 4 means a run hung past
+`--timeout` (it is killed with everything it started): a hang is its own
+symptom, often an open handle, an unresolved promise or a missing timeout.
+Exit 2 means the shell couldn't run the command: fix the command. Exit 0 means
+the command doesn't reproduce it yet: you don't have a reproduction.
 
 ## 4. Narrow with the bug classes
 
@@ -83,6 +88,12 @@ Two tests, both needed:
    failure from a clean state.
 2. **Make it stop:** remove only that mechanism and the failure goes away;
    restore it and it comes back.
+
+While diagnosing, change no file in the repository: prove both with inputs,
+state and configuration (a crafted input, an environment variable, a forced
+order). When the only way to make it stop is a code change, that proof is the
+fix's two-way proof (step 6): report a leading hypothesis with that as the next
+probe.
 
 Without both you have a hypothesis. Report it as one. Where subagents are
 available, test each competing hypothesis in its own fresh run.
