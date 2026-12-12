@@ -74,11 +74,13 @@ them where they differ from this list.
 ## Connections, subagents and sandbox
 
 - **Reach external services through connections, with credentials the model
-  never sees.** One file per service in `agent/connections/`, with `auth` and a
-  stable, non-secret `instanceKey` per account or tenant. Why: the connection
-  holds the token outside the conversation, and a shared `instanceKey` mixes
-  tenants' tokens. Check: no API key appears in a tool's code, instructions or
-  output; each authenticated connection sets `instanceKey`.
+  never sees.** One file per service in `agent/connections/` with its `auth`;
+  a dynamic connection with `auth` also sets a stable, non-secret
+  `instanceKey` per account or tenant. Why: the connection holds the token
+  outside the conversation, and dynamic connections that share an
+  `instanceKey` mix tenants' tokens. Check: no API key appears in a tool's
+  code, instructions or output; each authenticated dynamic connection sets a
+  distinct `instanceKey`.
 - **Give a subagent everything it needs in its `message`, and nothing
   sensitive it doesn't.** A declared subagent inherits nothing from the root:
   it has only its own folder's tools, connections and instructions. Why: the

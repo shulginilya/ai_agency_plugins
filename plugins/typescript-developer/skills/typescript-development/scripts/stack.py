@@ -25,9 +25,11 @@ reports:
   script is skipped; a missing script is reported, never invented;
 * Next.js: its version, the router the app uses (`app/`, `pages/` or both,
   also under `src/`) and its config file; Vercel: what shows it deploys there
-  (`vercel.json`, `vercel.ts` or a linked `.vercel/project.json` in the package
+  (`vercel.json`, `vercel.ts` and its .mts/.mjs/.js/.cjs forms, or a linked
+  `.vercel/project.json` in the package
   or its workspace root, or a `vercel` dependency); eve: its version and each
-  agent folder (`agent/` holding its instructions, or `agents/<name>/agent/`);
+  agent folder (`agent/` holding its instructions, agent files flat in the
+  package, or `agents/<name>/`, as eve discovers them);
 * the install command when node_modules is missing;
 * which of the skill's references apply (`references`).
 
@@ -55,7 +57,8 @@ NPM_PLACEHOLDER_TEST = "no test specified"
 DEP_KEYS = ("dependencies", "devDependencies", "peerDependencies")
 NODE_FILES = (".nvmrc", ".node-version")
 NEXT_CONFIGS = ("next.config.ts", "next.config.mts", "next.config.mjs", "next.config.js", "next.config.cjs")
-VERCEL_FILES = ("vercel.json", "vercel.ts", ".vercel/project.json")
+VERCEL_FILES = ("vercel.json", "vercel.ts", "vercel.mts", "vercel.mjs", "vercel.js", "vercel.cjs",
+                ".vercel/project.json")
 EVE_INSTRUCTIONS = ("instructions.md", "instructions.ts", "instructions")
 
 
@@ -122,13 +125,47 @@ def workspace_patterns(folder: Path, manifest: Dict[str, Any]) -> List[str]:
             lines = []
         in_packages = False
         for line in lines:
-            if not line.strip() or line.lstrip().startswith("#"):
+            text = line.strip()
+            if not text or text.startswith("#"):
                 continue
-            if not line[0].isspace():
-                in_packages = line.split(":")[0].strip() == "packages"
-            elif in_packages and line.strip().startswith("-"):
-                patterns.append(line.strip()[1:].strip().strip("'\""))
-    return patterns
+            if text.startswith("-"):  # a list item, indented or at column 0
+                if in_packages:
+                    patterns.append(yaml_scalar(text[1:]))
+            elif not line[0].isspace():  # a top-level key ends the previous list
+                key, _, rest = text.partition(":")
+                in_packages = key.strip() == "packages"
+                rest = rest.strip()
+                if in_packages and rest.startswith("["):  # flow form: packages: [a, b]
+                    inner = rest[1:].split("]")[0]
+                    patterns += [yaml_scalar(item) for item in inner.split(",") if item.strip()]
+    return [p for p in patterns if p]
+
+
+def yaml_scalar(text: str) -> str:
+    """A one-line YAML scalar: the text inside its quotes, or the plain text before a ` #` comment."""
+    text = text.strip()
+    if text[:1] in ("'", '"'):
+        end = text.find(text[0], 1)
+        return text[1:end] if end > 0 else text[1:]
+    return text.split(" #")[0].strip()
+
+
+def glob_segments(parts: List[str], patterns: List[str]) -> bool:
+    """Workspace globs: each `*` stays inside one folder name; `**` spans any number of folders."""
+    if not patterns:
+        return not parts
+    if patterns[0] == "**":
+        return any(glob_segments(parts[i:], patterns[1:]) for i in range(len(parts) + 1))
+    return bool(parts) and fnmatch.fnmatchcase(parts[0], patterns[0]) and \
+        glob_segments(parts[1:], patterns[1:])
+
+
+def workspace_match(member: str, pattern: str) -> bool:
+    pattern = pattern.strip()
+    while pattern.startswith("./"):
+        pattern = pattern[2:]
+    pattern = pattern.rstrip("/") or "."
+    return glob_segments(member.split("/"), pattern.split("/"))
 
 
 def workspace_root(directory: Path) -> Optional[Tuple[Path, Dict[str, Any]]]:
@@ -142,10 +179,8 @@ def workspace_root(directory: Path) -> Optional[Tuple[Path, Dict[str, Any]]]:
         if not patterns:
             continue
         member = posix_rel(directory, folder)
-        def matches(pattern: str) -> bool:
-            return fnmatch.fnmatchcase(member, pattern.strip().rstrip("/").lstrip("./") or ".")
-        if any(matches(p) for p in patterns if not p.startswith("!")) and \
-                not any(matches(p[1:]) for p in patterns if p.startswith("!")):
+        if any(workspace_match(member, p) for p in patterns if not p.startswith("!")) and \
+                not any(workspace_match(member, p[1:]) for p in patterns if p.startswith("!")):
             return folder, manifest
     return None
 
@@ -273,8 +308,9 @@ def nextjs(directory: Path, scoped: List[Dict[str, Any]]) -> Optional[Dict[str, 
     version = dependency(scoped, "next")
     if version is None:
         return None
-    routers = [name for name in ("app", "pages")
-               if (directory / name).is_dir() or (directory / "src" / name).is_dir()]
+    # Next.js ignores src/app and src/pages when app or pages exists at the root.
+    routers = [name for name in ("app", "pages") if (directory / name).is_dir()] or \
+        [name for name in ("app", "pages") if (directory / "src" / name).is_dir()]
     config = next((name for name in NEXT_CONFIGS if (directory / name).is_file()), None)
     return {"version": version, "router": "+".join(routers) or None, "config": config}
 
@@ -288,17 +324,29 @@ def vercel(directory: Path, root: Optional[Path], scoped: List[Dict[str, Any]]) 
     return found or None
 
 
-def eve_agents(directory: Path) -> List[str]:
-    """Agent folders eve discovers: a root `agent/`, or each `agents/<name>/agent/`, holding instructions."""
+def eve_agents(directory: Path, eve_declared: bool) -> List[str]:
+    """Agent folders eve discovers, by its rules: a root `agent/` (which makes the project
+    single-agent), else agent files flat in the app root (counted only with eve declared, since
+    an instructions.md alone says little), else each `agents/<name>/` without a package.json of its
+    own, holding its files in `agent/` or flat."""
     def has_instructions(folder: Path) -> bool:
         return any((folder / name).exists() for name in EVE_INSTRUCTIONS)
     if has_instructions(directory / "agent"):
-        return ["agent"]  # a root agent/ makes the project single-agent
+        return ["agent"]
+    if eve_declared and has_instructions(directory):
+        return ["."]
     members = directory / "agents"
     if not members.is_dir():
         return []
-    return sorted("agents/%s/agent" % child.name for child in members.iterdir()
-                  if child.is_dir() and has_instructions(child / "agent"))
+    found = []
+    for child in sorted(members.iterdir()):
+        if not child.is_dir() or (child / "package.json").is_file():
+            continue
+        if has_instructions(child / "agent"):
+            found.append("agents/%s/agent" % child.name)
+        elif has_instructions(child):
+            found.append("agents/%s" % child.name)
+    return found
 
 
 def install_command(manager: str, lockfile: Optional[Path]) -> str:
@@ -379,7 +427,7 @@ def stack(directory: Path) -> Dict[str, Any]:
         notes.append("the lint script runs `next lint`, which Next.js 16 removed: run ESLint or Biome directly")
     vercel_facts = vercel(directory, root[0] if root else None, scoped)
     eve_version = dependency(scoped, "eve")
-    agents = eve_agents(directory)
+    agents = eve_agents(directory, eve_version is not None)
     eve_facts = {"version": eve_version, "agents": agents} if eve_version or agents else None
     if eve_version is None and agents:
         notes.append("eve agent files exist but eve is not in package.json")

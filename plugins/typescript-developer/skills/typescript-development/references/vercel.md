@@ -44,7 +44,8 @@ unless the task says so.
 
 - **Keep project config in `vercel.json` or `vercel.ts`, in the repo.** Prefer
   `vercel.ts` with `@vercel/config` for typed config where the repo uses
-  TypeScript; never both. Why: config in the repo is reviewed and versioned;
+  TypeScript (`vercel.mts`, `.mjs`, `.js` and `.cjs` also work); use only
+  one config file. Why: config in the repo is reviewed and versioned;
   dashboard-only settings drift between environments. Check: new rewrites,
   headers, crons or function settings are in the config file the repo already
   has.

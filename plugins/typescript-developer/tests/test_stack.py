@@ -204,7 +204,8 @@ class AreasTest(StackTestCase):
 
     def test_areas_declared_at_the_workspace_root(self):
         manifest(self.root, name="root", private=True, workspaces=["packages/*"],
-                 devDependencies={"typescript": "^5.6.0"})
+                 dependencies={"next": "16.5.1", "eve": "^1.11.0"},
+                 devDependencies={"typescript": "^5.6.0", "vercel": "^69.0.0"})
         write(self.root, "yarn.lock", "")
         web = self.root / "packages" / "web"
         manifest(web, name="web", dependencies={"react": "^19.1.0"})
@@ -212,7 +213,11 @@ class AreasTest(StackTestCase):
         data = facts(web)
         self.assertEqual(data["typescript"], "^5.6.0")
         self.assertEqual(data["react"], "^19.1.0")
-        self.assertEqual(data["references"], ["node.md", "typescript.md", "react.md"])
+        self.assertEqual(data["nextjs"]["version"], "16.5.1")
+        self.assertEqual(data["eve"]["version"], "^1.11.0")
+        self.assertEqual(data["vercel"], ["vercel (dependency)"])
+        self.assertEqual(data["references"],
+                         ["node.md", "typescript.md", "react.md", "nextjs.md", "vercel.md", "eve.md"])
         self.assertEqual(data["checks"]["typecheck"], "yarn tsc --noEmit")
 
     def test_plain_js_package_in_a_typescript_workspace(self):
@@ -253,19 +258,26 @@ class AreasTest(StackTestCase):
         self.assertIsNone(data["typescript"])
         self.assertIsNone(data["checks"]["typecheck"])  # tsc --noEmit there finds no files and always passes
         self.assertEqual(data["references"], ["node.md"])
+        self.assertTrue(any("../../tsconfig.json" in n and "does not cover" in n for n in data["notes"]),
+                        data["notes"])
         api = facts(self.root / "packages" / "api")  # its own tsconfig still counts the root's typescript
         self.assertEqual(api["typescript"], "^5.6.0")
         self.assertEqual(api["checks"]["typecheck"], "npx --no tsc --noEmit")
 
     def test_package_outside_the_root_workspaces(self):
         manifest(self.root, name="backend", workspaces=["packages/*"],
-                 dependencies={"react": "^19.1.0"}, devDependencies={"typescript": "^5.6.0"})
+                 dependencies={"react": "^19.1.0", "next": "16.5.1", "eve": "^1.11.0"},
+                 devDependencies={"typescript": "^5.6.0", "vercel": "^69.0.0"})
         write(self.root, "tsconfig.json", '{"include": ["src"]}')
         tools = self.root / "tools"
         manifest(tools, name="tools")
         data = facts(tools)
         self.assertIsNone(data["typescript"])
         self.assertIsNone(data["react"])
+        self.assertIsNone(data["nextjs"])
+        self.assertIsNone(data["eve"])
+        self.assertIsNone(data["vercel"])
+        self.assertEqual(data["references"], ["node.md"])
         self.assertIsNone(data["checks"]["typecheck"])  # the root's tsc would check the backend, not tools/
 
     def test_root_without_workspaces_is_not_a_workspace_root(self):
@@ -293,6 +305,63 @@ class AreasTest(StackTestCase):
                     skip = root / "apps" / "skip"
                     manifest(skip, name="skip")
                     self.assertIsNone(facts(skip)["typescript"])  # excluded by the ! pattern
+
+    def test_tsconfig_between_the_package_and_its_workspace_root(self):
+        manifest(self.root, name="root", private=True, workspaces=["apps/*"],
+                 devDependencies={"typescript": "^5.6.0"})
+        write(self.root, "apps/tsconfig.json", '{"include": ["other/src"]}')
+        web = self.root / "apps" / "web"
+        manifest(web, name="web")
+        data = facts(web)
+        self.assertIsNone(data["typescript"])
+        self.assertIsNone(data["checks"]["typecheck"])
+        self.assertTrue(any("../tsconfig.json" in n and "does not cover" in n for n in data["notes"]),
+                        data["notes"])
+
+    def test_workspace_patterns_are_normalised(self):
+        for pattern in ("./apps/*", "apps/*/"):
+            with self.subTest(pattern=pattern), tempfile.TemporaryDirectory() as tmp:
+                root = fixture_root(tmp)
+                manifest(root, name="root", workspaces=[pattern], dependencies={"react": "^19.1.0"})
+                web = root / "apps" / "web"
+                manifest(web, name="web")
+                self.assertEqual(facts(web)["react"], "^19.1.0")
+
+    def test_star_matches_one_folder_only(self):
+        manifest(self.root, name="root", workspaces=["packages/*"], dependencies={"react": "^19.1.0"})
+        fixture = self.root / "packages" / "web" / "fixtures" / "app"
+        manifest(fixture, name="fixture-app")
+        self.assertIsNone(facts(fixture)["react"])
+        manifest(self.root, name="root", workspaces=["packages/**"], dependencies={"react": "^19.1.0"})
+        self.assertEqual(facts(fixture)["react"], "^19.1.0")  # ** spans folders
+
+    def test_pnpm_workspace_yaml_forms(self):
+        forms = {"column 0": 'packages:\n- "apps/*"\n',
+                 "comment": "packages:\n  - 'apps/*' # the apps\n",
+                 "flow": "packages: [apps/*, 'libs/*']\n",
+                 "later key": "packages:\n  - apps/*\nonlyBuiltDependencies:\n  - tools\n"}
+        for label, body in forms.items():
+            with self.subTest(form=label), tempfile.TemporaryDirectory() as tmp:
+                root = fixture_root(tmp)
+                manifest(root, name="root", dependencies={"react": "^19.1.0"})
+                write(root, "pnpm-workspace.yaml", body)
+                web = root / "apps" / "web"
+                manifest(web, name="web")
+                self.assertEqual(facts(web)["react"], "^19.1.0")
+                tools = root / "tools"
+                manifest(tools, name="tools")
+                self.assertIsNone(facts(tools)["react"])  # listed under another key, not packages
+
+    def test_nearest_workspace_root_wins(self):
+        manifest(self.root, name="outer", workspaces=["sub/**"], dependencies={"react": "^18.3.0"})
+        write(self.root, "vercel.json", "{}")
+        sub = self.root / "sub"
+        manifest(sub, name="inner", workspaces=["packages/*"], dependencies={"react": "^19.1.0"})
+        a = sub / "packages" / "a"
+        manifest(a, name="a")
+        data = facts(a)
+        self.assertEqual(data["react"], "^19.1.0")
+        self.assertIsNone(data["vercel"])  # the outer root's vercel.json is not this workspace's
 
     def test_typescript_without_a_tsconfig_gets_no_tsc_fallback(self):
         manifest(self.root, name="app", devDependencies={"typescript": "5.8.2"})
@@ -419,7 +488,7 @@ class FrameworkTest(StackTestCase):
     def test_nextjs_version_router_and_config(self):
         cases = {"app": (["app/page.tsx"], "app"), "pages": (["pages/index.tsx"], "pages"),
                  "both": (["app/page.tsx", "pages/legacy.tsx"], "app+pages"), "src": (["src/app/page.tsx"], "app"),
-                 "neither": ([], None)}
+                 "neither": ([], None), "root wins over src": (["pages/index.tsx", "src/app/page.tsx"], "pages")}
         for label, (files, router) in cases.items():
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
                 root = fixture_root(tmp)
@@ -442,15 +511,19 @@ class FrameworkTest(StackTestCase):
         self.assertIsNone(facts(self.root)["nextjs"])
 
     def test_next_lint_script_on_next_16_is_flagged(self):
-        manifest(self.root, name="web", dependencies={"next": "^16.0.0"}, scripts={"lint": "next lint"})
-        data = facts(self.root)
-        self.assertTrue(any("next lint" in note and "16" in note for note in data["notes"]), data["notes"])
+        for version in ("^16.0.0", "~16.1.0", ">=16", "16.5.1"):
+            with self.subTest(version=version):
+                manifest(self.root, name="web", dependencies={"next": version}, scripts={"lint": "next lint"})
+                data = facts(self.root)
+                self.assertTrue(any("next lint" in note and "16" in note for note in data["notes"]), data["notes"])
         manifest(self.root, name="web", dependencies={"next": "^15.3.0"}, scripts={"lint": "next lint"})
         self.assertFalse(any("next lint" in note for note in facts(self.root)["notes"]))
 
     def test_vercel_signals(self):
         cases = {"vercel.json": "{}", "vercel.ts": "export const config = {};\n",
                  ".vercel/project.json": '{"projectId": "prj_1"}'}
+        for name in ("vercel.mts", "vercel.mjs", "vercel.js", "vercel.cjs"):
+            cases[name] = "export default {};\n"
         for name, body in cases.items():
             with self.subTest(signal=name), tempfile.TemporaryDirectory() as tmp:
                 root = fixture_root(tmp)
@@ -492,6 +565,25 @@ class FrameworkTest(StackTestCase):
         data = facts(self.root)
         self.assertEqual(data["eve"], {"version": None, "agents": ["agent"]})
         self.assertTrue(any("eve" in note and "package.json" in note for note in data["notes"]), data["notes"])
+
+    def test_eve_flat_layouts(self):
+        manifest(self.root, name="support", dependencies={"eve": "1.11.0"})
+        write(self.root, "instructions.md", "Help.\n")
+        write(self.root, "agent.ts", "export default {};\n")
+        self.assertEqual(facts(self.root)["eve"]["agents"], ["."])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = fixture_root(tmp)
+            manifest(root, name="crew", dependencies={"eve": "1.11.0"})
+            write(root, "agents/research/instructions.md", "Research.\n")
+            write(root, "agents/writer/agent/instructions.md", "Write.\n")
+            self.assertEqual(facts(root)["eve"]["agents"], ["agents/research", "agents/writer/agent"])
+
+    def test_eve_skips_members_with_their_own_package_json(self):
+        manifest(self.root, name="crew", dependencies={"eve": "1.11.0"})
+        write(self.root, "agents/web/agent/instructions.md", "Web.\n")
+        manifest(self.root / "agents" / "web", name="web")
+        write(self.root, "agents/research/agent/instructions.md", "Research.\n")
+        self.assertEqual(facts(self.root)["eve"]["agents"], ["agents/research/agent"])
 
     def test_agent_folder_without_instructions_is_not_eve(self):
         manifest(self.root, name="tool")
@@ -542,6 +634,16 @@ class OutputTest(StackTestCase):
         self.assertIn("  next.js: 16.5.1 (app router; next.config.ts)", text)
         self.assertIn("  vercel: %s" % ", ".join(data["vercel"]), text)
         self.assertIn("  eve: ^1.11.0 (agents: agent)", text)
+
+    def test_framework_lines_for_missing_parts(self):
+        manifest(self.root, name="app", dependencies={"next": "16.5.1"})
+        write(self.root, "agent/instructions.md", "Help.\n")
+        text = run(self.root).stdout
+        self.assertIn("  next.js: 16.5.1 (no app/ or pages/; no next.config)", text)
+        self.assertIn("  eve: not in package.json (agents: agent)", text)
+        manifest(self.root, name="app", dependencies={"eve": "1.11.0"})
+        (self.root / "agent" / "instructions.md").unlink()
+        self.assertIn("  eve: 1.11.0 (no agent folder)", run(self.root).stdout)
 
     def test_no_package_json_exits_2(self):
         for extra in ((), ("--json",)):
