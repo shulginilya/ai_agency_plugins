@@ -415,6 +415,103 @@ class ChecksTest(StackTestCase):
         self.assertNotIn("install first", run(self.root).stdout)
 
 
+class FrameworkTest(StackTestCase):
+    def test_nextjs_version_router_and_config(self):
+        cases = {"app": (["app/page.tsx"], "app"), "pages": (["pages/index.tsx"], "pages"),
+                 "both": (["app/page.tsx", "pages/legacy.tsx"], "app+pages"), "src": (["src/app/page.tsx"], "app"),
+                 "neither": ([], None)}
+        for label, (files, router) in cases.items():
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = fixture_root(tmp)
+                manifest(root, name="web", dependencies={"next": "16.5.1", "react": "19.2.0"})
+                for name in files:
+                    write(root, name, "export default function Page() { return null; }\n")
+                write(root, "next.config.ts", "export default {};\n")
+                nextjs = facts(root)["nextjs"]
+                self.assertEqual(nextjs, {"version": "16.5.1", "router": router, "config": "next.config.ts"})
+
+    def test_nextjs_config_names_and_absent(self):
+        for config in ("next.config.mjs", "next.config.js", None):
+            with self.subTest(config=config), tempfile.TemporaryDirectory() as tmp:
+                root = fixture_root(tmp)
+                manifest(root, name="web", dependencies={"next": "^15.3.0"})
+                if config:
+                    write(root, config, "export default {};\n")
+                self.assertEqual(facts(root)["nextjs"]["config"], config)
+        manifest(self.root, name="api", dependencies={"express": "^5.1.0"})
+        self.assertIsNone(facts(self.root)["nextjs"])
+
+    def test_next_lint_script_on_next_16_is_flagged(self):
+        manifest(self.root, name="web", dependencies={"next": "^16.0.0"}, scripts={"lint": "next lint"})
+        data = facts(self.root)
+        self.assertTrue(any("next lint" in note and "16" in note for note in data["notes"]), data["notes"])
+        manifest(self.root, name="web", dependencies={"next": "^15.3.0"}, scripts={"lint": "next lint"})
+        self.assertFalse(any("next lint" in note for note in facts(self.root)["notes"]))
+
+    def test_vercel_signals(self):
+        cases = {"vercel.json": "{}", "vercel.ts": "export const config = {};\n",
+                 ".vercel/project.json": '{"projectId": "prj_1"}'}
+        for name, body in cases.items():
+            with self.subTest(signal=name), tempfile.TemporaryDirectory() as tmp:
+                root = fixture_root(tmp)
+                manifest(root, name="web")
+                write(root, name, body)
+                self.assertEqual(facts(root)["vercel"], [name])
+        manifest(self.root, name="web", devDependencies={"vercel": "^69.0.0"})
+        self.assertEqual(facts(self.root)["vercel"], ["vercel (dependency)"])
+        write(self.root, ".vercel/README.txt", "not linked")  # .vercel without project.json is not a link
+        self.assertEqual(facts(self.root)["vercel"], ["vercel (dependency)"])
+
+    def test_vercel_config_at_the_workspace_root(self):
+        manifest(self.root, name="root", private=True, workspaces=["apps/*"])
+        write(self.root, "vercel.json", "{}")
+        web = self.root / "apps" / "web"
+        manifest(web, name="web")
+        self.assertEqual(facts(web)["vercel"], ["vercel.json (workspace root)"])
+
+    def test_no_vercel(self):
+        manifest(self.root, name="api")
+        self.assertIsNone(facts(self.root)["vercel"])
+
+    def test_eve_agents(self):
+        manifest(self.root, name="support", dependencies={"eve": "^1.11.0", "ai": "^6.0.0", "zod": "^4.1.0"})
+        write(self.root, "agent/instructions.md", "You answer support questions.\n")
+        write(self.root, "agent/agent.ts", "export default {};\n")
+        self.assertEqual(facts(self.root)["eve"], {"version": "^1.11.0", "agents": ["agent"]})
+
+    def test_eve_workspace_members_and_instruction_forms(self):
+        manifest(self.root, name="crew", dependencies={"eve": "1.11.0"})
+        write(self.root, "agents/research/agent/instructions.ts", "export default 'Research.';\n")
+        write(self.root, "agents/writer/agent/instructions/base.md", "Write.\n")
+        write(self.root, "agents/empty/agent/tools/noop.ts", "export {};\n")  # no instructions: not an agent
+        self.assertEqual(facts(self.root)["eve"]["agents"], ["agents/research/agent", "agents/writer/agent"])
+
+    def test_eve_files_without_the_dependency_say_so(self):
+        manifest(self.root, name="support")
+        write(self.root, "agent/instructions.md", "You answer support questions.\n")
+        data = facts(self.root)
+        self.assertEqual(data["eve"], {"version": None, "agents": ["agent"]})
+        self.assertTrue(any("eve" in note and "package.json" in note for note in data["notes"]), data["notes"])
+
+    def test_agent_folder_without_instructions_is_not_eve(self):
+        manifest(self.root, name="tool")
+        write(self.root, "agent/index.ts", "export {};\n")
+        self.assertIsNone(facts(self.root)["eve"])
+
+    def test_references_for_each_area(self):
+        manifest(self.root, name="app", dependencies={"next": "16.5.1", "react": "19.2.0", "eve": "^1.11.0"},
+                 devDependencies={"typescript": "^5.9.0"})
+        write(self.root, "tsconfig.json", "{}")
+        write(self.root, "vercel.json", "{}")
+        write(self.root, "agent/instructions.md", "Help.\n")
+        self.assertEqual(facts(self.root)["references"],
+                         ["node.md", "typescript.md", "react.md", "nextjs.md", "vercel.md", "eve.md"])
+        manifest(self.root, name="app", dependencies={"express": "^5.1.0"})
+        for name in ("tsconfig.json", "vercel.json", "agent/instructions.md"):
+            (self.root / name).unlink()
+        self.assertEqual(facts(self.root)["references"], ["node.md"])
+
+
 class OutputTest(StackTestCase):
     def test_json_matches_the_text(self):
         manifest(self.root, name="app", engines={"node": ">=20"}, dependencies={"react": "^19.1.0"},
@@ -431,6 +528,20 @@ class OutputTest(StackTestCase):
             self.assertIn("  %s: %s" % (name, command or "missing (no %s script)" % name), text)
         self.assertIn("install first: %s" % data["install"], text)
         self.assertIn("references: %s" % ", ".join(data["references"]), text)
+        for name in ("next.js", "vercel", "eve"):
+            self.assertIn("  %s: not used" % name, text)
+
+    def test_framework_lines_match_the_json(self):
+        manifest(self.root, name="app", dependencies={"next": "16.5.1", "eve": "^1.11.0"})
+        write(self.root, "app/page.tsx", "export default function Page() { return null; }\n")
+        write(self.root, "next.config.ts", "export default {};\n")
+        write(self.root, "vercel.json", "{}")
+        write(self.root, "agent/instructions.md", "Help.\n")
+        data = facts(self.root)
+        text = run(self.root).stdout
+        self.assertIn("  next.js: 16.5.1 (app router; next.config.ts)", text)
+        self.assertIn("  vercel: %s" % ", ".join(data["vercel"]), text)
+        self.assertIn("  eve: ^1.11.0 (agents: agent)", text)
 
     def test_no_package_json_exits_2(self):
         for extra in ((), ("--json",)):

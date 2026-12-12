@@ -1,5 +1,5 @@
 ---
-description: Implement a feature or fix in a Node.js, TypeScript or React codebase with the TypeScript Developer — read the stack, load its best practices, build test-first, verify with the repo's own checks, self-review.
+description: Implement a feature or fix in a Node.js, TypeScript, React, Next.js, Vercel or eve codebase with the TypeScript Developer — read the stack, load its best practices, build test-first, verify with the repo's own checks, self-review.
 argument_hint: "[what to build, a ticket reference, or a path] [--dir <package>]"
 model: claude-opus-5-5
 effort: high

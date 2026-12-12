@@ -10,7 +10,7 @@ from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
 SKILL_DIR = PLUGIN / "skills" / "typescript-development"
-REFERENCES = ("typescript.md", "node.md", "react.md")
+REFERENCES = ("typescript.md", "node.md", "react.md", "nextjs.md", "vercel.md", "eve.md")
 ITEM = re.compile(r"^- \*\*(.+?)\*\*")
 
 

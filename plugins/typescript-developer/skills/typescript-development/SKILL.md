@@ -1,6 +1,6 @@
 ---
 name: typescript-development
-description: Builds features and fixes in Node.js, TypeScript and React codebases to their current best practices, test-first. Reads the project first (package manager, declared Node.js version, TypeScript and React versions, and the repo's own typecheck, lint, test and build commands), loads only the practice checklists that apply, builds in red-green-refactor slices, verifies with the repo's checks, and self-reviews against the checklists before handing off. Use when asked to implement, build, add or fix something in a Node.js service, a TypeScript library or a React app, to work a ticket in such a repo, or to write TypeScript or React code that follows best practices.
+description: Builds features and fixes in Node.js, TypeScript, React, Next.js, Vercel and eve codebases to their current best practices, test-first. Reads the project first (package manager, Node.js, TypeScript, React, Next.js and eve versions, Vercel config, and the repo's own typecheck, lint, test and build commands), loads only the practice checklists that apply, builds in red-green-refactor slices, verifies with the repo's checks, and self-reviews against the checklists before handing off. Use when asked to implement, build, add or fix something in a Node.js service, a TypeScript library, a React or Next.js app, a Vercel deployment or an eve agent, or to work a ticket in such a repo.
 license: MIT
 metadata:
   author: ilya-shulgin
@@ -9,7 +9,8 @@ metadata:
 
 # TypeScript development
 
-Build the change the way a senior Node.js, TypeScript and React engineer
+Build the change the way a senior Node.js, TypeScript, React, Next.js,
+Vercel and eve engineer
 would: read the project before writing, follow its conventions, prove each
 behaviour with a test that failed first, and leave the code passing the
 repo's own checks and the practices in `references/`.
@@ -24,7 +25,9 @@ python scripts/stack.py --dir apps/web   # one package of a workspace
 
 Run `scripts/stack.py` in the package you are changing (`--dir` for one
 package of a workspace). It prints the package manager, the Node.js version
-the repo declares, the TypeScript and React versions or "not used", the
+the repo declares, the TypeScript and React versions, the Next.js version and
+router, what shows Vercel, the eve version and agent folders, or "not used"
+for each, the
 typecheck, lint, test and build commands, the install command when
 `node_modules` is missing, and a `references:` line.
 
@@ -45,12 +48,21 @@ writing code:
   types that tell the truth, modelling, generics, type tests.
 - `references/react.md`: when React is used. Purity, state, effects, React 19
   actions and `use`, performance, accessibility, Testing Library.
+- `references/nextjs.md`: when Next.js is used. Server and Client Components,
+  data and caching, Server Actions and Route Handlers, routing files, assets,
+  metadata and configuration.
+- `references/vercel.md`: when the project deploys to Vercel. Functions on
+  Fluid compute, configuration, environment and secrets, cron jobs,
+  deployments.
+- `references/eve.md`: when the project builds eve agents. Project files,
+  instructions and skills, tools and approval, connections, subagents and
+  sandbox, security, evals and deployment.
 
 Load only the references for the areas `stack.py` reports. Don't load a
 React checklist for an API, or the other way round.
 
-Use the versions it reports. Use the APIs of the React and TypeScript versions
-declared, and the built-ins of the declared Node.js version. When a practice
+Use the versions it reports. Use the APIs of the React, TypeScript, Next.js
+and eve versions declared, and the built-ins of the declared Node.js version. When a practice
 needs a newer version than the repo has, follow the repo and say so in the
 report; never upgrade a runtime or a framework as a side effect.
 

@@ -23,6 +23,11 @@ reports:
   to the repository root, as tsc finds it), a local `tsc --noEmit` (`tsc -b`
   when tsconfig.json only references other projects); npm's placeholder test
   script is skipped; a missing script is reported, never invented;
+* Next.js: its version, the router the app uses (`app/`, `pages/` or both,
+  also under `src/`) and its config file; Vercel: what shows it deploys there
+  (`vercel.json`, `vercel.ts` or a linked `.vercel/project.json` in the package
+  or its workspace root, or a `vercel` dependency); eve: its version and each
+  agent folder (`agent/` holding its instructions, or `agents/<name>/agent/`);
 * the install command when node_modules is missing;
 * which of the skill's references apply (`references`).
 
@@ -49,6 +54,9 @@ TYPECHECK_SCRIPTS = ("typecheck", "type-check", "check-types", "types", "tsc")
 NPM_PLACEHOLDER_TEST = "no test specified"
 DEP_KEYS = ("dependencies", "devDependencies", "peerDependencies")
 NODE_FILES = (".nvmrc", ".node-version")
+NEXT_CONFIGS = ("next.config.ts", "next.config.mts", "next.config.mjs", "next.config.js", "next.config.cjs")
+VERCEL_FILES = ("vercel.json", "vercel.ts", ".vercel/project.json")
+EVE_INSTRUCTIONS = ("instructions.md", "instructions.ts", "instructions")
 
 
 class StackError(Exception):
@@ -251,6 +259,48 @@ def solution_config(directory: Path) -> bool:
     return config.get("files") == [] or (config.get("include") == [] and not config.get("files"))
 
 
+def leading_major(version: str) -> Optional[int]:
+    """The major version a range starts at: "^16.1.0" and ">=16" give 16; "latest" gives None."""
+    digits = ""
+    for char in version.lstrip("^~>=v <"):
+        if not char.isdigit():
+            break
+        digits += char
+    return int(digits) if digits else None
+
+
+def nextjs(directory: Path, scoped: List[Dict[str, Any]]) -> Optional[Dict[str, Optional[str]]]:
+    version = dependency(scoped, "next")
+    if version is None:
+        return None
+    routers = [name for name in ("app", "pages")
+               if (directory / name).is_dir() or (directory / "src" / name).is_dir()]
+    config = next((name for name in NEXT_CONFIGS if (directory / name).is_file()), None)
+    return {"version": version, "router": "+".join(routers) or None, "config": config}
+
+
+def vercel(directory: Path, root: Optional[Path], scoped: List[Dict[str, Any]]) -> Optional[List[str]]:
+    found = [name for name in VERCEL_FILES if (directory / name).is_file()]
+    if root is not None:
+        found += ["%s (workspace root)" % name for name in VERCEL_FILES if (root / name).is_file()]
+    if dependency(scoped, "vercel") is not None:
+        found.append("vercel (dependency)")
+    return found or None
+
+
+def eve_agents(directory: Path) -> List[str]:
+    """Agent folders eve discovers: a root `agent/`, or each `agents/<name>/agent/`, holding instructions."""
+    def has_instructions(folder: Path) -> bool:
+        return any((folder / name).exists() for name in EVE_INSTRUCTIONS)
+    if has_instructions(directory / "agent"):
+        return ["agent"]  # a root agent/ makes the project single-agent
+    members = directory / "agents"
+    if not members.is_dir():
+        return []
+    return sorted("agents/%s/agent" % child.name for child in members.iterdir()
+                  if child.is_dir() and has_instructions(child / "agent"))
+
+
 def install_command(manager: str, lockfile: Optional[Path]) -> str:
     if lockfile is None:
         return "%s install" % manager  # a frozen install fails with no lockfile to freeze
@@ -322,18 +372,48 @@ def stack(directory: Path) -> Dict[str, Any]:
     install = None if installed else install_command(manager, lockfile)
     install_dir = posix_rel(lockfile.parent, directory) if (install and lockfile) else "."
 
+    next_facts = nextjs(directory, scoped)
+    lint = scripts.get("lint")
+    next_major = leading_major(next_facts["version"]) if next_facts else None
+    if isinstance(lint, str) and "next lint" in lint and (next_major or 0) >= 16:
+        notes.append("the lint script runs `next lint`, which Next.js 16 removed: run ESLint or Biome directly")
+    vercel_facts = vercel(directory, root[0] if root else None, scoped)
+    eve_version = dependency(scoped, "eve")
+    agents = eve_agents(directory)
+    eve_facts = {"version": eve_version, "agents": agents} if eve_version or agents else None
+    if eve_version is None and agents:
+        notes.append("eve agent files exist but eve is not in package.json")
+
     references = ["node.md"]
     if typescript is not None:
         references.append("typescript.md")
     if react is not None:
         references.append("react.md")
+    for area, name in ((next_facts, "nextjs.md"), (vercel_facts, "vercel.md"), (eve_facts, "eve.md")):
+        if area is not None:
+            references.append(name)
     return {
         "dir": str(directory), "name": manifest.get("name"), "manager": manager,
         "lockfile": posix_rel(lockfile, directory) if lockfile else None,
         "node": node_version(directory, manifest, notes), "typescript": typescript, "react": react,
+        "nextjs": next_facts, "vercel": vercel_facts, "eve": eve_facts,
         "install": install, "install_dir": install_dir, "checks": checks, "notes": notes,
         "references": references,
     }
+
+
+def render_next(nextjs_facts: Optional[Dict[str, Optional[str]]]) -> str:
+    if nextjs_facts is None:
+        return "not used"
+    router = "%s router" % nextjs_facts["router"] if nextjs_facts["router"] else "no app/ or pages/"
+    return "%s (%s; %s)" % (nextjs_facts["version"], router, nextjs_facts["config"] or "no next.config")
+
+
+def render_eve(eve_facts: Optional[Dict[str, Any]]) -> str:
+    if eve_facts is None:
+        return "not used"
+    agents = "agents: %s" % ", ".join(eve_facts["agents"]) if eve_facts["agents"] else "no agent folder"
+    return "%s (%s)" % (eve_facts["version"] or "not in package.json", agents)
 
 
 def render(facts: Dict[str, Any]) -> str:
@@ -344,6 +424,9 @@ def render(facts: Dict[str, Any]) -> str:
              "  node: %s" % ("%s (%s)" % (node["version"], node["source"]) if node["version"] else "not declared"),
              "  typescript: %s" % (facts["typescript"] or "not used"),
              "  react: %s" % (facts["react"] or "not used"),
+             "  next.js: %s" % render_next(facts["nextjs"]),
+             "  vercel: %s" % (", ".join(facts["vercel"]) if facts["vercel"] else "not used"),
+             "  eve: %s" % render_eve(facts["eve"]),
              "checks:"]
     if facts["install"]:
         where = "" if facts["install_dir"] == "." else "   (in %s)" % facts["install_dir"]
