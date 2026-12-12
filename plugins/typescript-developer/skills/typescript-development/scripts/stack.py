@@ -124,8 +124,15 @@ def workspace_patterns(folder: Path, manifest: Dict[str, Any]) -> List[str]:
         except (OSError, ValueError):
             lines = []
         in_packages = False
+        flow: Optional[str] = None  # a flow list still open across lines
         for line in lines:
             text = line.strip()
+            if flow is not None:
+                flow += " " + text
+                if "]" in text:
+                    patterns += flow_items(flow)
+                    flow = None
+                continue
             if not text or text.startswith("#"):
                 continue
             if text.startswith("-"):  # a list item, indented or at column 0
@@ -136,9 +143,17 @@ def workspace_patterns(folder: Path, manifest: Dict[str, Any]) -> List[str]:
                 in_packages = key.strip() == "packages"
                 rest = rest.strip()
                 if in_packages and rest.startswith("["):  # flow form: packages: [a, b]
-                    inner = rest[1:].split("]")[0]
-                    patterns += [yaml_scalar(item) for item in inner.split(",") if item.strip()]
+                    if "]" in rest:
+                        patterns += flow_items(rest)
+                    else:
+                        flow = rest
     return [p for p in patterns if p]
+
+
+def flow_items(text: str) -> List[str]:
+    """The items of a YAML flow list, `[a, 'b']`, which may have spanned lines."""
+    inner = text.strip()[1:].split("]")[0]
+    return [yaml_scalar(item) for item in inner.split(",") if item.strip()]
 
 
 def yaml_scalar(text: str) -> str:
@@ -147,7 +162,10 @@ def yaml_scalar(text: str) -> str:
     if text[:1] in ("'", '"'):
         end = text.find(text[0], 1)
         return text[1:end] if end > 0 else text[1:]
-    return text.split(" #")[0].strip()
+    for index, char in enumerate(text):  # a comment starts at # after whitespace
+        if char == "#" and index > 0 and text[index - 1].isspace():
+            return text[:index].strip()
+    return text
 
 
 def glob_segments(parts: List[str], patterns: List[str]) -> bool:
@@ -328,7 +346,7 @@ def eve_agents(directory: Path, eve_declared: bool) -> List[str]:
     """Agent folders eve discovers, by its rules: a root `agent/` (which makes the project
     single-agent), else agent files flat in the app root (counted only with eve declared, since
     an instructions.md alone says little), else each `agents/<name>/` without a package.json of its
-    own, holding its files in `agent/` or flat."""
+    own, holding its files in `agent/` or (with eve declared) flat."""
     def has_instructions(folder: Path) -> bool:
         return any((folder / name).exists() for name in EVE_INSTRUCTIONS)
     if has_instructions(directory / "agent"):
@@ -344,7 +362,7 @@ def eve_agents(directory: Path, eve_declared: bool) -> List[str]:
             continue
         if has_instructions(child / "agent"):
             found.append("agents/%s/agent" % child.name)
-        elif has_instructions(child):
+        elif eve_declared and has_instructions(child):  # flat, like the root's: only with eve
             found.append("agents/%s" % child.name)
     return found
 

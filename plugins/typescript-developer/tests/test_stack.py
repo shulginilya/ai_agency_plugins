@@ -339,6 +339,8 @@ class AreasTest(StackTestCase):
         forms = {"column 0": 'packages:\n- "apps/*"\n',
                  "comment": "packages:\n  - 'apps/*' # the apps\n",
                  "flow": "packages: [apps/*, 'libs/*']\n",
+                 "flow on lines": 'packages: [\n  "apps/*",\n  libs/*\n]\n',
+                 "tab comment": "packages:\n  - apps/*\t# the apps\n",
                  "later key": "packages:\n  - apps/*\nonlyBuiltDependencies:\n  - tools\n"}
         for label, body in forms.items():
             with self.subTest(form=label), tempfile.TemporaryDirectory() as tmp:
@@ -589,6 +591,13 @@ class FrameworkTest(StackTestCase):
         manifest(self.root, name="tool")
         write(self.root, "agent/index.ts", "export {};\n")
         self.assertIsNone(facts(self.root)["eve"])
+
+    def test_flat_agents_member_without_eve_is_not_eve(self):
+        manifest(self.root, name="bots", dependencies={"openai": "^5.0.0"})
+        write(self.root, "agents/reviewer/instructions.md", "Review.\n")
+        data = facts(self.root)
+        self.assertIsNone(data["eve"])
+        self.assertEqual(data["references"], ["node.md"])
 
     def test_references_for_each_area(self):
         manifest(self.root, name="app", dependencies={"next": "16.5.1", "react": "19.2.0", "eve": "^1.11.0"},
