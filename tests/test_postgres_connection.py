@@ -192,6 +192,11 @@ class SetupCommandTests(Temp):
         self.assertNotIn("settings.json", result.stdout + result.stderr)
         self.assertFalse(pgconfig.config_path(self.env).exists())
 
+    def test_the_null_device_is_not_a_terminal_on_any_platform(self):
+        # Windows' NUL says isatty(); a prompt there would wait on the console for ever
+        with open(os.devnull, "r") as null:
+            self.assertFalse(pg_setup.interactive(null))
+
     def test_a_refused_login_saves_nothing_and_prints_no_password(self):
         tool = pg_setup.PgSetup(self.env, check=lambda uri: "auth", log=lambda *_: None)
         with self.assertRaises(pg_setup.SetupError) as caught:

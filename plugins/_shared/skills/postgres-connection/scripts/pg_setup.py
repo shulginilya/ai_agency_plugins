@@ -116,11 +116,28 @@ def _hidden(prompt: str) -> str:
             raise SetupError("this terminal cannot hide what you type, so nothing was asked. Run it in another terminal")
 
 
+def interactive(stream=None) -> bool:
+    """Whether stream (stdin by default) is a terminal someone can type into. On Windows the null device
+    says isatty() too, and a prompt there waits on the console for ever, so only a real console counts."""
+    stream = sys.stdin if stream is None else stream
+    try:
+        if stream is None or not stream.isatty():
+            return False
+        if os.name != "nt":
+            return True
+        import ctypes
+        import msvcrt
+        mode = ctypes.c_uint32()
+        return bool(ctypes.windll.kernel32.GetConsoleMode(msvcrt.get_osfhandle(stream.fileno()), ctypes.byref(mode)))
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
 def asker(script: Path, who: str = "this plugin", args: str = "") -> Callable[[], str]:
     """The prompt for a string: hidden, in the user's own terminal. Without a terminal it stops with the
     commands to run there; it never asks for the string any other way."""
     def ask() -> str:
-        if not sys.stdin.isatty():
+        if not interactive():
             command = ('python "%s"%s' % (script, " " + args if args else ""))
             raise SetupError("%s needs your Neon connection string, which is asked for at a hidden prompt in your "
                              "own terminal. Run it yourself in a terminal outside Claude Code: `%s` (or `! %s` in "
