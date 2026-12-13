@@ -1,0 +1,84 @@
+"""A JSON Schema validator for the part of draft 2020-12 that plugin schemas use, with no package.
+
+It covers type (object, array, string, integer, boolean), required, properties,
+additionalProperties: false, items, enum, pattern, minLength and maxLength. A keyword it does not
+know is an error, never a silent pass. Patterns follow ECMA-262, as JSON Schema does: a closing $
+is the end of the string, so a trailing newline does not slip through. Each problem names its
+field as a JSON pointer: "/roles/0/member: required".
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any, Dict, List
+
+
+KNOWN = {"$schema", "$id", "title", "description", "type", "required", "properties",
+         "additionalProperties", "items", "enum", "pattern", "minLength", "maxLength"}
+TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool}
+
+
+class Invalid(Exception):
+    """A record does not match its schema. The message names each field path."""
+
+
+def load(path) -> Dict[str, Any]:
+    """A JSON Schema file."""
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def _ecma(pattern: str) -> str:
+    """The pattern with a closing $ meaning the end of the string, as in ECMA-262 (JSON Schema's regex
+    dialect): Python's $ also matches before a final newline."""
+    if pattern.endswith("$") and not pattern.endswith("\\$"):
+        return pattern[:-1] + r"\Z"
+    return pattern
+
+
+def _check(schema: Dict[str, Any], value: Any, path: str, out: List[str]) -> None:
+    unknown = set(schema) - KNOWN
+    if unknown:
+        raise ValueError("schema keyword not supported here: %s" % ", ".join(sorted(unknown)))
+    expected = schema.get("type")
+    if expected:
+        python = TYPES[expected]
+        if not isinstance(value, python) or (isinstance(value, bool) and expected != "boolean"):
+            out.append("%s: expected %s %s" % (path, "an" if expected[0] in "aeiou" else "a", expected))
+            return
+    if "enum" in schema and value not in schema["enum"]:
+        out.append("%s: not one of %s" % (path, ", ".join(json.dumps(v) for v in schema["enum"])))
+    if isinstance(value, str):
+        if "minLength" in schema and len(value) < schema["minLength"]:
+            out.append("%s: shorter than %d characters" % (path, schema["minLength"]))
+        elif "maxLength" in schema and len(value) > schema["maxLength"]:
+            out.append("%s: longer than %d characters" % (path, schema["maxLength"]))
+        elif "pattern" in schema and not re.search(_ecma(schema["pattern"]), value):
+            out.append("%s: does not match %s" % (path, schema["pattern"]))
+    if isinstance(value, dict):
+        properties = schema.get("properties", {})
+        for field in schema.get("required", []):
+            if field not in value:
+                out.append("%s/%s: required" % (path, field))
+        for field, item in value.items():
+            if field in properties:
+                _check(properties[field], item, "%s/%s" % (path, field), out)
+            elif schema.get("additionalProperties") is False:
+                out.append("%s/%s: not allowed" % (path, field))
+    if isinstance(value, list) and "items" in schema:
+        for index, item in enumerate(value):
+            _check(schema["items"], item, "%s/%d" % (path, index), out)
+
+
+def errors(schema: Dict[str, Any], record: Any) -> List[str]:
+    """Every way the record fails the schema, each as '<JSON pointer>: <problem>'; [] when it is valid."""
+    out: List[str] = []
+    _check(schema, record, "", out)
+    return out
+
+
+def validate(schema: Dict[str, Any], record: Any) -> None:
+    problems = errors(schema, record)
+    if problems:
+        raise Invalid("%s: %s" % (schema.get("title", "record"), "; ".join(problems)))

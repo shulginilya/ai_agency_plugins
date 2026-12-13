@@ -1,0 +1,26 @@
+---
+description: Set up the PostgreSQL layer - its own Postgres driver and your Neon connection string. Safe to run again.
+argument_hint: "[--connect]"
+model: sonnet
+allowed_tools: Bash(python:*) Read
+---
+
+Set up the PostgreSQL layer: {{ARGS}}
+
+Run `python "{{PLUGIN_ROOT}}/skills/postgres-layer/scripts/pg_setup.py" {{ARGS}}` with a timeout of 10
+minutes: the first run installs the Postgres driver.
+
+Follow the `postgres-layer` skill:
+
+- Exit 0: report what it printed.
+- When it stops because it needs the connection string, do not run it again yourself. The string
+  is asked for at a hidden prompt, which needs the user's own terminal. Tell the user to run
+  `python "{{PLUGIN_ROOT}}/skills/postgres-layer/scripts/pg_setup.py" {{ARGS}}` in a terminal outside
+  Claude Code (or `! python "{{PLUGIN_ROOT}}/skills/postgres-layer/scripts/pg_setup.py" {{ARGS}}` in
+  Claude Code, where that can prompt), and that the string is the one the Neon console shows under
+  Connect (`postgresql://...`).
+- Any other exit 1: report the message as it is and stop.
+
+Never ask the user to paste the connection string into the conversation, and never read, print or
+copy the config file. Those two commands are the only routes to give: never suggest creating or
+editing a Claude settings file.
