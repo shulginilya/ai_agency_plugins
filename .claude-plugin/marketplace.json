@@ -39,7 +39,7 @@
         "ref": "dist"
       },
       "description": "The crew's workflow, owned by no role: in a GitHub repository with a crew board it points every session at the crew-workflow skill (each step through its crew command, no asking until In approval, stops at In approval, starts QA when the Captain moves a card to QA, stops at Ready for Merge, moves merged tickets to Done); in one without, the session offers to create the board. Also creates crew boards. Use when asked to do, work or ship a ticket, pick up the next issue, or create a project board.",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -130,7 +130,7 @@
         "ref": "dist"
       },
       "description": "Memory that survives across sessions, kept in a hosted Neon (Postgres) database. Facts are proposed and saved only when you ask or confirm, for one role, the project or the crew; search, change, confirm, share, delete, export and import it. Old facts are marked unverified; a cleanup archives or deletes only what you approve. Likely secrets are refused. Use when the user asks to remember, share, archive or forget something, what was saved earlier, to clean up memory, or to set it up.",
-      "version": "0.14.0",
+      "version": "0.14.1",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -289,8 +289,8 @@
         "path": "claude-code/typescript-developer",
         "ref": "dist"
       },
-      "description": "A developer for Node.js, TypeScript, React, Next.js, Vercel and eve: reads the project's stack and its own check commands first, loads the best-practice checklists that apply, builds test-first, verifies with the repo's checks and self-reviews. Use when asked to implement, build or fix something in a Node.js service, a TypeScript library, a React or Next.js app, a Vercel deployment or an eve agent.",
-      "version": "0.1.0",
+      "description": "A developer for Node.js, TypeScript, React, Next.js, Vercel and eve: reads the project's stack and checks first, builds test-first to the best-practice checklists that apply, diagnoses bugs against the stack's bug classes and fixes them test-first, refactors in compiler-checked steps, and flags suppressions an edit adds. Use when asked to implement, fix, debug or refactor in a Node.js service, a TypeScript library, a React or Next.js app, a Vercel deployment or an eve agent.",
+      "version": "0.2.0",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -301,6 +301,8 @@
         "react",
         "nodejs",
         "tdd",
+        "debugging",
+        "refactoring",
         "best-practices"
       ]
     }
