@@ -1,0 +1,18 @@
+{
+  "name": "registry",
+  "displayName": "Registry",
+  "version": "0.1.0",
+  "description": "A PostgreSQL layer for the crew's own resources, kept in the memory plugin's Neon database: versioned tables and JSON Schemas for skills, agents, roles and crews, so they can be shared between projects and read by other plugins. Use when the user asks to set up the registry, create or migrate its tables, or check that a skill, agent, role or crew record is valid.",
+  "author": {
+    "name": "Ilya Shulgin",
+    "email": "ishulgin8@gmail.com"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/shulginilya/ai_agency_plugins",
+  "repository": "https://github.com/shulginilya/ai_agency_plugins",
+  "keywords": ["registry", "postgres", "neon", "schema", "crew", "skills", "agents"],
+  "targets": {
+    "exclude": [],
+    "overrides": {}
+  }
+}

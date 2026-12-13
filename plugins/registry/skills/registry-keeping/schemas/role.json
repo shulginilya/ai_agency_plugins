@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/shulginilya/ai_agency_plugins/schemas/registry/role.json",
+  "title": "Role",
+  "description": "A crew role, and the skills and agents it works with.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "title"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "plugin",
+          "name"
+        ],
+        "properties": {
+          "plugin": {
+            "type": "string",
+            "pattern": "^_?[a-z0-9]+(-[a-z0-9]+)*$",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "The plugin that owns it; _shared for a skill several plugins share."
+          },
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "description": "A skill this role uses."
+      }
+    },
+    "agents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "plugin",
+          "name"
+        ],
+        "properties": {
+          "plugin": {
+            "type": "string",
+            "pattern": "^_?[a-z0-9]+(-[a-z0-9]+)*$",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "The plugin that owns it; _shared for a skill several plugins share."
+          },
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "description": "An agent this role uses."
+      }
+    }
+  }
+}
