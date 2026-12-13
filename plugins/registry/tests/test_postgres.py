@@ -23,6 +23,7 @@ from helpers import MIGRATIONS, SCRIPTS, isolated_env
 
 SERVER_URI = os.environ.get("AI_AGENCY_REGISTRY_TEST_URI")
 REQUIRED = bool(os.environ.get("AI_AGENCY_REGISTRY_TEST_REQUIRED"))
+SECRET = "s3cr3t-pa55"
 TABLES = ["agent", "crew", "crew_role", "role", "role_agent", "role_skill", "schema_migrations", "skill"]
 
 
@@ -68,6 +69,10 @@ class SetupTests(unittest.TestCase):
             env["AI_AGENCY_REGISTRY_MIGRATIONS"] = str(migrations)
         return subprocess.run([sys.executable, str(SCRIPTS / "setup_db.py"), *args], capture_output=True,
                               text=True, env=env, stdin=subprocess.DEVNULL, timeout=120)
+
+    def run_with(self, env):
+        return subprocess.run([sys.executable, str(SCRIPTS / "setup_db.py")], capture_output=True, text=True,
+                              env=env, stdin=subprocess.DEVNULL, timeout=120)
 
     def query(self, sql, *params):
         return self.db.execute(sql, params).fetchall()
@@ -129,6 +134,35 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("already exists", result.stdout)
         self.assertEqual(self.tables("registry"), [])  # rolled back whole, its bookkeeping included
+
+    def test_a_migration_with_a_dollar_quoted_body_is_applied_whole(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        for path in MIGRATIONS.glob("*.sql"):
+            shutil.copy(path, folder)
+        number = len(list(folder.glob("*.sql"))) + 1
+        (folder / ("%04d_touch.sql" % number)).write_text(
+            "CREATE FUNCTION registry.touch() RETURNS trigger LANGUAGE plpgsql AS $$\n"
+            "BEGIN\n    NEW.updated_at = now();\n    RETURN NEW;\nEND\n$$;\n"
+            "CREATE TABLE registry.after_touch (id integer); -- a trailing note\n", encoding="utf-8")
+        result = self.setup(migrations=folder)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("after_touch", self.tables("registry"))
+
+    def test_an_unreachable_database_is_reported_as_such(self):
+        env = dict(self.env, AI_AGENCY_MEMORY_URI="postgresql://me:%s@127.0.0.1:1/db" % SECRET)
+        result = self.run_with(env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertTrue(result.stdout.startswith("Not done:"), result.stdout)
+        self.assertNotIn("driver is not installed", result.stdout)
+        self.assertNotIn(SECRET, result.stdout + result.stderr)
+
+    def test_a_password_the_driver_quotes_in_its_error_is_not_printed(self):
+        env = dict(self.env, AI_AGENCY_MEMORY_URI="postgresql://me:ab%%zz%s@127.0.0.1:1/db" % SECRET)
+        result = self.run_with(env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertTrue(result.stdout.startswith("Not done:"), result.stdout)
+        self.assertNotIn(SECRET, result.stdout + result.stderr)
 
     def test_memorys_tables_are_untouched(self):
         self.db.execute("CREATE TABLE public.memories (id text PRIMARY KEY, title text)")

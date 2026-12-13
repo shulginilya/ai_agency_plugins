@@ -59,6 +59,16 @@ class ValidationTests(unittest.TestCase):
         record = dict(VALID["crew"], roles=[{"role": "developer"}])
         self.assertEqual(schemas.errors("crew", record), ["/roles/0/member: required"])
 
+    def test_a_trailing_newline_is_refused_as_standard_json_schema_refuses_it(self):
+        self.assertEqual(schemas.errors("skill", dict(VALID["skill"], version="0.7.0\n")),
+                         ["/version: does not match %s" % schemas.load("skill")["properties"]["version"]["pattern"]])
+        self.assertTrue(schemas.errors("crew", dict(VALID["crew"], roles=[{"role": "qa", "member": "qa\n"}])))
+
+    def test_a_wrong_type_on_a_role_or_a_crew_is_named(self):
+        self.assertEqual(schemas.errors("role", dict(VALID["role"], title=3)), ["/title: expected a string"])
+        self.assertEqual(schemas.errors("role", dict(VALID["role"], skills="x")), ["/skills: expected an array"])
+        self.assertEqual(schemas.errors("crew", dict(VALID["crew"], roles="x")), ["/roles: expected an array"])
+
     def test_an_unknown_field_is_refused(self):
         self.assertEqual(schemas.errors("role", dict(VALID["role"], colour="red")),
                          ["/colour: not allowed"])
@@ -66,7 +76,7 @@ class ValidationTests(unittest.TestCase):
     def test_a_skill_name_follows_the_agent_skills_spec(self):
         ok = "a" * 64
         self.assertEqual(schemas.errors("skill", dict(VALID["skill"], name=ok)), [])
-        for bad in ("a" * 65, "Crew-Workflow", "crew_workflow", "-crew", "crew--workflow", ""):
+        for bad in ("a" * 65, "Crew-Workflow", "crew_workflow", "-crew", "crew--workflow", "", "crew-workflow\n"):
             self.assertTrue(schemas.errors("skill", dict(VALID["skill"], name=bad)), bad)
 
     def test_a_description_over_1024_characters_is_refused(self):

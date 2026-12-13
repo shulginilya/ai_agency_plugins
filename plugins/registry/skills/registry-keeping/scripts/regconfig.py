@@ -12,17 +12,23 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import List, Mapping, Optional
+from typing import Any, List, Mapping, Optional, Tuple
+from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
 ENV_URI = "AI_AGENCY_MEMORY_URI"
+SCHEMES = ("postgresql", "postgres")
+SERVICE = "a service"  # stands for the host a pg_service.conf entry names, which may be anywhere
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")  # a database on this machine is not sent TLS it may not speak
+
+
+class ConfigError(Exception):
+    """The connection string cannot be used. The message never quotes it."""
 
 
 def _base(env: Mapping[str, str], variable: str, *fallback: str) -> Path:
+    """As memory's memconfig._base, so both look in the same place on every platform."""
     value = env.get(variable)
-    if value:
-        return Path(value)
-    home = env.get("HOME") or env.get("USERPROFILE")
-    return (Path(home) if home else Path.home()).joinpath(*fallback)
+    return Path(value) if value else Path.home().joinpath(*fallback)
 
 
 def memory_config(env: Mapping[str, str] = os.environ) -> Path:
@@ -55,15 +61,73 @@ def add_driver_path(env: Mapping[str, str] = os.environ) -> None:
             sys.path.append(str(path))
 
 
-def redact(text: str) -> str:
-    """The text with any connection-string password, and any password= setting, removed."""
+def _hosts(parts: Any, query: List[Tuple[str, str]], env: Mapping[str, str]) -> List[str]:
+    """Every host libpq may connect to, as memconfig._hosts reads them. An empty list means a local socket."""
+    hosts = []
+    for entry in parts.netloc.rsplit("@", 1)[-1].split(","):
+        entry = entry.strip()
+        if entry.startswith("["):
+            hosts.append(entry[1:].split("]", 1)[0])
+        elif entry:
+            hosts.append(entry.split(":", 1)[0])
+    given = [host for key, value in query if key in ("host", "hostaddr") for host in value.split(",") if host]
+    hosts = [unquote(host) for host in (given or hosts)]
+    if not hosts:
+        hosts = [host for name in ("PGHOST", "PGHOSTADDR") for host in env.get(name, "").split(",") if host]
+    if any(key == "service" and value for key, value in query) or env.get("PGSERVICE"):
+        hosts.append(SERVICE)
+    return hosts
+
+
+def _local(host: str) -> bool:
+    return host in LOCAL_HOSTS or host.startswith("/")  # a Unix socket directory
+
+
+def connection(uri: str, env: Mapping[str, str] = os.environ) -> str:
+    """The string to connect with, hardened exactly as memory's memconfig.connection hardens it: a host off this
+    machine, with no TLS settings named, gets sslmode=require and channel_binding=require. A string that names its
+    sslmode is kept. One that Python and libpq would read differently is refused, without quoting it."""
+    try:
+        parts = urlsplit(uri)
+        scheme = parts.scheme
+    except ValueError:
+        raise ConfigError("the connection string cannot be read")
+    if scheme not in SCHEMES:
+        raise ConfigError("that is not a Postgres connection string (postgresql://user:password@host/database)")
+    if parts.fragment or "@" in parts.query or "#" in uri:
+        raise ConfigError("a ?, # or @ in the user name or password must be percent-encoded (%3F, %23, %40): "
+                          "copy the string from the Neon console as it is")
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    hosts = _hosts(parts, query, env)
+    if not hosts or all(_local(host) for host in hosts):
+        return uri
+    named = {key for key, value in query if value}
+    if "sslmode" in named:
+        return uri
+    added = [key for key in ("sslmode", "channel_binding") if key not in named]
+    kept = [item for item in parts.query.split("&") if item and item.split("=", 1)[0] not in added]
+    return urlunsplit(parts._replace(query="&".join(kept + ["%s=require" % key for key in added])))
+
+
+def redact(text: str, connection: Optional[str] = None) -> str:
+    """The text with connection-string passwords removed: the connection's own password wherever it is quoted,
+    as written and decoded, and any user:password@ or password= in the text."""
+    if connection:
+        try:
+            parts = urlsplit(connection)
+            passwords = [parts.password] + re.findall(r"(?:^|&)password=([^&]*)", parts.query)
+        except ValueError:
+            passwords = []
+        for password in filter(None, passwords):
+            for form in sorted({password, unquote(password)}, key=len, reverse=True):
+                text = text.replace(form, "***")
     text = re.sub(r"(://[^\s/:@]*:)[^\s/@]*@", r"\1***@", text)
     return re.sub(r"(?i)(password=)[^\s&]*", r"\1***", text)
 
 
 def statements(text: str) -> List[str]:
-    """A migration file's statements: each ends with a semicolon at the end of a line. Comment lines are
-    dropped, so a semicolon inside one never splits a statement."""
+    """A migration file's statements, for the tests' static check of what a migration touches: each ends with a
+    semicolon at the end of a line, and comment lines are dropped. Setup runs each file whole, not these."""
     lines = [line for line in text.splitlines() if not line.lstrip().startswith("--")]
     out, current = [], []
     for line in lines:

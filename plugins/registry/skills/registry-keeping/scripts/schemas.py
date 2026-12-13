@@ -30,6 +30,14 @@ def load(kind: str) -> Dict[str, Any]:
     return json.loads((SCHEMA_DIR / ("%s.json" % kind)).read_text(encoding="utf-8"))
 
 
+def _ecma(pattern: str) -> str:
+    """The pattern with a closing $ meaning the end of the string, as in ECMA-262 (JSON Schema's regex
+    dialect): Python's $ also matches before a final newline."""
+    if pattern.endswith("$") and not pattern.endswith("\\$"):
+        return pattern[:-1] + r"\Z"
+    return pattern
+
+
 def _check(schema: Dict[str, Any], value: Any, path: str, out: List[str]) -> None:
     unknown = set(schema) - KNOWN
     if unknown:
@@ -45,7 +53,7 @@ def _check(schema: Dict[str, Any], value: Any, path: str, out: List[str]) -> Non
             out.append("%s: shorter than %d characters" % (path, schema["minLength"]))
         elif "maxLength" in schema and len(value) > schema["maxLength"]:
             out.append("%s: longer than %d characters" % (path, schema["maxLength"]))
-        elif "pattern" in schema and not re.search(schema["pattern"], value):
+        elif "pattern" in schema and not re.search(_ecma(schema["pattern"]), value):
             out.append("%s: does not match %s" % (path, schema["pattern"]))
     if isinstance(value, dict):
         properties = schema.get("properties", {})

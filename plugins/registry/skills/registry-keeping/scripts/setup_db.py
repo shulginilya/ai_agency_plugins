@@ -62,8 +62,7 @@ def apply(connection, folder: Path) -> List[str]:
                     raise Refused("migration %s changed after it was applied: put the change in a new "
                                   "numbered file instead" % name)
                 continue
-            for statement in regconfig.statements(text):
-                connection.execute(statement)
+            connection.execute(text)  # whole: with no parameters psycopg sends it as one simple query
             connection.execute("INSERT INTO registry.schema_migrations (version, name, checksum) "
                                "VALUES (%s, %s, %s)", (version, name, checksum))
             applied.append(name)
@@ -74,6 +73,11 @@ def main(argv: Optional[List[str]] = None, env: Mapping[str, str] = os.environ) 
     uri = regconfig.uri(env)
     if not uri:
         print(NO_CONNECTION)
+        return 1
+    try:
+        uri = regconfig.connection(uri, env)
+    except regconfig.ConfigError as exc:
+        print("Not done: %s" % exc)
         return 1
     regconfig.add_driver_path(env)
     try:
@@ -90,7 +94,7 @@ def main(argv: Optional[List[str]] = None, env: Mapping[str, str] = os.environ) 
         return 1
     except psycopg.Error as exc:
         first = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
-        print("Not done: %s" % regconfig.redact(first))
+        print("Not done: %s" % regconfig.redact(first, uri))
         return 1
     if applied:
         print("Registry: applied %s." % ", ".join(applied))
