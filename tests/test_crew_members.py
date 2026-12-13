@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Crew members: each plugin's "crew" declaration in plugin.json, compiled into members.json (#229)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import _helpers  # noqa: F401
+
+ROOT = Path(__file__).resolve().parent.parent
+CREW = ROOT / "integrations" / "crew"
+SCRIPT = CREW / "members.py"
+MEMBERS = ROOT / "plugins" / "_shared" / "skills" / "crew-workflow" / "scripts" / "members.json"
+sys.path.insert(0, str(CREW))
+import members  # noqa: E402
+
+ROLES = ["developer", "designer", "scrum-master", "qa", "devops", "code-reviewer"]
+
+
+def _plugin(root: Path, name: str, crew=None, commands=()):
+    d = root / name
+    (d / "commands").mkdir(parents=True)
+    manifest = {"name": name, "version": "0.1.0"}
+    if crew is not None:
+        manifest["crew"] = crew
+    (d / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+    for c in commands:
+        (d / "commands" / (c + ".md")).write_text("---\ndescription: x\n---\n", encoding="utf-8")
+
+
+class RepoMembersTest(unittest.TestCase):
+    def test_members_json_is_up_to_date(self):
+        result = subprocess.run([sys.executable, str(SCRIPT), "--check"], capture_output=True, text=True,
+                                check=False)
+        self.assertEqual(result.returncode, 0, "run python integrations/crew/members.py:\n" + result.stderr)
+
+    def test_every_role_has_its_default_member_and_team_json_agrees(self):
+        data = json.loads(MEMBERS.read_text(encoding="utf-8"))
+        self.assertEqual(list(data["roles"]), ROLES)
+        for role in ROLES:
+            self.assertEqual(data["roles"][role]["default"], role)
+        team = json.loads((CREW / "team.json").read_text(encoding="utf-8"))
+        self.assertEqual([k for k in team["crew"] if k != "crew"], ROLES)
+        self.assertEqual(data["roles"]["code-reviewer"]["title"], team["crew"]["code-reviewer"]["role"])
+
+    def test_default_steps_are_the_role_plugins_own_commands(self):
+        data = json.loads(MEMBERS.read_text(encoding="utf-8"))
+        self.assertEqual(data["roles"]["code-reviewer"]["steps"], {"review": "/code-reviewer:review"})
+        self.assertEqual(data["roles"]["qa"]["steps"]["verify"], "/qa:verify")
+        self.assertIn("implement", data["roles"]["developer"]["steps"])
+
+    def test_typescript_code_reviewer_can_replace_the_code_reviewer(self):
+        data = json.loads(MEMBERS.read_text(encoding="utf-8"))
+        ts = data["plugins"]["typescript-code-reviewer"]
+        self.assertEqual(ts["role"], "code-reviewer")
+        self.assertEqual(ts["steps"], {"review": "/typescript-code-reviewer:review <PR> --post"})
+        self.assertFalse(ts["moves_cards"])
+        self.assertNotIn("crew", data["plugins"])  # the workflow itself is no role
+
+
+class BuildTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        _plugin(self.root, "reviewer", {"role": "reviewer"}, ["review", "explain"])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _team(self, *names):
+        path = self.root / "team.json"
+        path.write_text(json.dumps({"crew": {n: {"role": n.title()} for n in names}}), encoding="utf-8")
+        return path
+
+    def test_a_replacement_maps_some_of_the_roles_steps(self):
+        _plugin(self.root, "alt", {"role": "reviewer", "steps": {"review": "/alt:check"}, "moves_cards": False},
+                ["check"])
+        data, errors = members.build(self.root, self._team("crew", "reviewer"))
+        self.assertEqual(errors, [])
+        self.assertEqual(data["roles"]["reviewer"],
+                         {"title": "Reviewer", "default": "reviewer",
+                          "steps": {"explain": "/reviewer:explain", "review": "/reviewer:review"}})
+        self.assertEqual(data["plugins"]["alt"], {"role": "reviewer", "steps": {"review": "/alt:check"},
+                                                  "moves_cards": False})
+
+    def test_bad_declarations_are_named(self):
+        _plugin(self.root, "a", {"role": "nobody"})
+        _plugin(self.root, "b", {"role": "reviewer", "steps": {"deploy": "/b:deploy"}}, ["deploy"])
+        _plugin(self.root, "c", {"role": "reviewer", "steps": {"review": "/c:missing"}})
+        _plugin(self.root, "d", {"role": "reviewer", "steps": {}})
+        _, errors = members.build(self.root, self._team("crew", "reviewer"))
+        text = "\n".join(errors)
+        self.assertIn("a: role 'nobody'", text)
+        self.assertIn("b: step 'deploy'", text)
+        self.assertIn("c: /c:missing", text)
+        self.assertIn("d: a replacement needs at least one step", text)
+
+    def test_team_json_must_list_exactly_the_default_members(self):
+        _, errors = members.build(self.root, self._team("crew", "reviewer", "ghost"))
+        self.assertTrue(any("ghost" in e for e in errors), errors)
+        _plugin(self.root, "extra", {"role": "extra"}, ["go"])
+        _, errors = members.build(self.root, self._team("crew", "reviewer"))
+        self.assertTrue(any("extra" in e and "team.json" in e for e in errors), errors)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

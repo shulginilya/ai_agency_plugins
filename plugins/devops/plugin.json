@@ -8,6 +8,7 @@
     "email": "ishulgin8@gmail.com"
   },
   "license": "MIT",
+  "crew": {"role": "devops"},
   "shared_skills": ["preview-link"],
   "repository": "https://github.com/shulginilya/ai_agency_plugins",
   "keywords": ["devops", "ci", "cd", "github-actions", "preview", "deploy"],

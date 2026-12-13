@@ -4,7 +4,9 @@ The crew's workflow, owned by no role. The role plugins (developer, scrum-master
 designer, qa, devops, code-reviewer) each do their own step; this plugin holds
 what connects them: the order of the steps, the Captain's gates, and the board
 the tickets move on. Removing a role plugin removes only that role's commands,
-never the workflow.
+never the workflow, and each repository can take a role off its crew or give it
+to another plugin without uninstalling anything (see
+[This repository's crew](#this-repositorys-crew)).
 
 ## What it does
 
@@ -14,6 +16,9 @@ never the workflow.
 | Skill (shared) | `board-setup` | Create a GitHub Projects board with the crew's columns and the `skip_approval` label, linked to the repo. Only crew lists it. Source: `plugins/_shared/skills/` |
 | Skill (shared) | `ticket-management` | The board scripts `board-setup` relies on (`board.py boards`). Source: `plugins/_shared/skills/` |
 | Command | `/create-board` | Create the board a new project's tickets go on |
+| Command | `/roster` | Show this repository's crew: each role's member, or off, and the commands its steps run |
+| Command | `/add-member` | Put a plugin on this repository's crew: a role's default back, or a replacement for a role |
+| Command | `/remove-member` | Take a role off this repository's crew; its steps are skipped |
 | Hook | `SessionStart`, `UserPromptSubmit` | See below |
 
 ## The session-start hook
@@ -79,6 +84,35 @@ Captain reopens and moves on after its merge stays where they put it.
 The last check time and the cards handed to the session are kept in
 `crew_done.json`. Moving is idempotent, so two sessions checking at once do no
 harm.
+
+## This repository's crew
+
+Every role (developer, designer, scrum-master, qa, devops, code-reviewer) can be
+taken off a repository's crew or given to another plugin. The roster is the
+repository's checked-in `.claude/crew.json`; a role it doesn't name keeps its
+default member, so without the file the whole default crew applies.
+
+```json
+{"roles": {"designer": "off", "code-reviewer": "typescript-code-reviewer"}}
+```
+
+| Command | What it does |
+| --- | --- |
+| `/crew:roster` | Shows the crew, as `roster.py show` prints it |
+| `/crew:remove-member designer` | Takes the role off: `"designer": "off"` |
+| `/crew:add-member typescript-code-reviewer` | Gives the code-reviewer role to typescript-code-reviewer |
+| `/crew:add-member code-reviewer` | Puts the role's default member back and drops the role from the file |
+
+The commands change only `.claude/crew.json` and leave it uncommitted; no plugin
+is installed or uninstalled. On a crew board, the session-start line names every
+role that is off or replaced, with the replacement's commands, and the
+`crew-workflow` skill's Roster section says what happens to each step. With QA
+off the hook starts no `/qa:verify`. A file that can't be read is reported, and
+the default crew applies until it is fixed.
+
+Which plugins can fill which role is `members.json` in the `crew-workflow`
+skill, compiled from each plugin's `crew` declaration (see
+`integrations/crew/README.md`).
 
 ## Harnesses
 
