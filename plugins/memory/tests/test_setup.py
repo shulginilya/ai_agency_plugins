@@ -326,6 +326,7 @@ class PromptTests(SetupCase):
         self.assertIn("! python", output)
         self.assertIn(str(Path(setup_db.__file__).resolve()), output)
         self.assertIn("own terminal", output)
+        self.assertIn("outside Claude Code", output)  # #242: `!` may have no terminal, so a separate one is named
         self.assertNotIn("settings.json", output)  # #242: the only route is the user's own terminal
         self.assertFalse(memconfig.config_path(self.env).exists())
 

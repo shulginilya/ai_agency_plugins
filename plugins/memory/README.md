@@ -22,8 +22,9 @@ Setup installs the pinned Postgres driver (`psycopg`) into
 `~/.local/share/ai-agency/memory/venv`. The first time, it asks for the
 connection string the Neon console shows under **Connect**
 (`postgresql://user:password@ep-....neon.tech/neondb?sslmode=require`) at a
-hidden prompt in your own terminal, so the session tells you to run it as
-`! python <plugin>/skills/memory-keeping/scripts/setup_db.py`. It tests the
+hidden prompt in your own terminal, so the session tells you to run
+`python <plugin>/skills/memory-keeping/scripts/setup_db.py` in a terminal outside Claude Code
+(or as `! python ...` in Claude Code, where that can prompt). It tests the
 login, creates the tables and saves the string to
 `~/.config/ai-agency/memory.json`, readable by you only. The string is never an
 argument and is never printed, and nothing is saved if the test fails. From
