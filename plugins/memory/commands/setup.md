@@ -22,3 +22,9 @@ minutes: the first run installs the Postgres driver.
 
 Never ask the user to paste the connection string into the conversation, and never read, print or
 copy the config file: it holds the database password.
+
+The `!` command above is the only route to give: never invent another. Never suggest creating,
+replacing or overwriting a Claude settings file (`~/.claude/settings.json` or a project's), and
+never edit a settings file yourself: it holds the user's hooks, permissions and plugins, and a file
+that looks empty rarely is. If the user would rather set `AI_AGENCY_MEMORY_URI`, point them to the
+memory README, which says to back the file up and add the one key to its existing `env` block.

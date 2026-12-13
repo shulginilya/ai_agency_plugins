@@ -325,6 +325,8 @@ class PromptTests(SetupCase):
         ask.assert_not_called()
         self.assertIn("! python", output)
         self.assertIn(str(Path(setup_db.__file__).resolve()), output)
+        self.assertIn("own terminal", output)
+        self.assertNotIn("settings.json", output)  # #242: the only route is the user's own terminal
         self.assertFalse(memconfig.config_path(self.env).exists())
 
     def test_without_a_terminal_a_saved_string_is_still_checked(self):

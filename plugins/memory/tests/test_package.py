@@ -66,7 +66,7 @@ class SkillTests(unittest.TestCase):
         self.assertIn("Facts are proposed and saved only when you ask or confirm", manifest["description"])
         self.assertIn("proposes one it thinks is worth keeping and saves it only when you confirm", readme)
         self.assertNotIn("explicit saves", readme)
-        self.assertEqual(manifest["version"], "0.14.0")
+        self.assertEqual(manifest["version"], "0.14.1")
 
     def test_changing_and_sharing_need_an_explicit_request(self):
         self.assertIn("Call `update`, `confirm`, `share`, `archive`, `restore` and `forget` only on an explicit "
