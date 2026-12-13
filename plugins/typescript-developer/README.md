@@ -1,14 +1,17 @@
 # typescript-developer
 
-The TypeScript Developer. It builds features and fixes in Node.js, TypeScript,
-React, Next.js, Vercel and eve codebases to their current best practices: it reads the project
-before writing, loads only the practice checklists that apply, builds each
-behaviour test-first, verifies with the repository's own checks and
-self-reviews its diff against the checklists.
+The TypeScript Developer. It builds, debugs and refactors Node.js, TypeScript,
+React, Next.js, Vercel and eve codebases to their current best practices: it
+reads the project before writing, loads only the practice checklists that
+apply, builds each behaviour test-first, diagnoses bugs against the stack's own
+bug classes before fixing them test-first, refactors in compiler-checked steps,
+verifies with the repository's own checks and flags suppressions an edit adds.
 
 It is the counterpart of the TypeScript Code Reviewer, and like it a Captain
-plugin, not a crew role: the crew's `developer` stays the developer in the
-ticket flow. It never commits, pushes, opens pull requests, files tickets or
+plugin, not a crew role. When it is installed, the crew-workflow skill uses its
+implement, diagnose, fix and refactor commands for a Node.js package in place
+of `developer`'s; `developer` keeps tdd, verify, bisect, ship and
+resolve-conflicts. It never pushes, opens pull requests, files tickets or
 moves board cards; shipping is a separate step.
 
 ## What it does
@@ -17,7 +20,15 @@ moves board cards; shipping is a separate step.
 | --- | --- | --- |
 | Agent | `typescript-developer` | The TypeScript Developer: implements one agreed slice in a fresh context, test-first, and reports the files changed, the red-green cycles and the checks it ran |
 | Skill | `typescript-development` | Read the stack, load the practices that apply, orient and plan, build test-first, verify, self-review, report |
-| Command | `/typescript-developer:implement` | Run the skill on the current branch; refuses to start on the default branch |
+| Skill | `typescript-debugging` | Read the stack, reproduce (`repro.py`, pass/fail over N runs), match the stack's bug classes, prove the cause, fix test-first, check for suppressions, sweep |
+| Skill | `typescript-refactoring` | Name the reason, get to green, pin behaviour, find every caller (`callers.py` and the compiler), one move at a time, report |
+| Command | `/typescript-developer:implement` | Run the development skill on the current branch; refuses to start on the default branch |
+| Command | `/typescript-developer:diagnose` | Prove a bug's root cause; edits nothing |
+| Command | `/typescript-developer:fix` | Fix a proved cause: regression test red first, the smallest change, two-way proof, the checks, no suppressions |
+| Command | `/typescript-developer:refactor` | Restructure without changing behaviour; refuses the default branch |
+| Hook | `suppression_check.py` (after Write and Edit) | Reports the suppressions an edit added to a TS/JS file compared with `HEAD`: `any`, `@ts-` directives, lint disables, empty catches, skipped or focused tests, non-null `!`, `suppressHydrationWarning`. Never blocks |
+| Script | `repro.py`, `suppression.py` | Run a reproduction N times; list the suppressions in a file |
+| Script | `callers.py` | Files that define, import, re-export, dynamically import or mention a symbol |
 | Script | `stack.py` | Package manager, declared Node.js version, TypeScript and React versions, Next.js version and router, Vercel config, eve version and agent folders, check commands, install command, references to load |
 
 **The practices.** One checklist per area in
@@ -62,6 +73,9 @@ current docs (Next.js 16.5, eve 1.11, the Vercel docs as of December 2026).
 ```bash
 /typescript-developer:implement add a /health endpoint that reports the database status
 /typescript-developer:implement #42 --dir apps/web
+/typescript-developer:diagnose "checkout total is NaN when the cart has a coupon"
+/typescript-developer:fix
+/typescript-developer:refactor extract the coupon logic from CartSummary into a hook
 ```
 
 `stack.py` on its own:

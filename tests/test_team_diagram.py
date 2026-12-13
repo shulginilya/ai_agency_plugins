@@ -98,5 +98,39 @@ class RoutingTest(unittest.TestCase):
             self.assertTrue(routes.get(name), f"crew-workflow routes no work to {name}")
 
 
+class CaptainPluginRoutingTest(unittest.TestCase):
+    """A Captain plugin the crew uses when installed (typescript-developer, #240)."""
+
+    def setUp(self):
+        td.warnings.clear()
+
+    def test_the_real_skill_routes_the_typescript_stack(self):
+        routes = td.routing(td.CREW_SKILL)
+        self.assertEqual(routes.get("typescript-developer"), ["TypeScript stack"])
+        self.assertNotIn("TypeScript stack", routes["developer"])
+
+    def test_the_model_marks_routed_captain_plugins(self):
+        model = td.load(CREW / "team.json")
+        self.assertIn("typescript-developer", model["captain_only"])
+        self.assertEqual(model["captain_routed"], {"typescript-developer": ["TypeScript stack"]})
+        self.assertEqual(td.warnings, [])
+
+    def test_the_diagram_no_longer_says_no_work_goes_to_it(self):
+        result, drawio = generate("--strict")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("routes no ticket work to them.", drawio)
+        self.assertIn("typescript-developer (when installed: TypeScript stack)", drawio)
+
+    def test_a_routed_command_the_captain_plugin_lacks_is_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skill = Path(tmp) / "SKILL.md"
+            skill.write_text(RoutingTest.SKILL.replace(
+                "## Who moves", "- TypeScript stack: `/typescript-developer:nowhere`.\n\n## Who moves"),
+                encoding="utf-8")
+            with mock.patch.object(td, "CREW_SKILL", skill):
+                td.load(CREW / "team.json")
+        self.assertTrue(any("/typescript-developer:nowhere" in w for w in td.warnings), td.warnings)
+
+
 if __name__ == "__main__":
     unittest.main()

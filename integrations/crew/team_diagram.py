@@ -188,6 +188,13 @@ def load(team_path: Path) -> Dict:
         d.name for d in (REPO / "plugins").iterdir()
         if d.is_dir() and not d.name.startswith("_") and (d / "plugin.json").is_file() and d.name not in crew_names
     )
+    # a Captain plugin the skill routes to stands in for a crew command when it is installed
+    captain_routed = {n: routes[n] for n in captain_only if routes.get(n)}
+    for n in captain_routed:
+        commands = read_plugin(n)["commands"]
+        for c in re.findall(rf"`(/{n}:[a-z-]+)", route_text):
+            if c not in commands:
+                warn(f"the crew-workflow skill routes to {c}, which plugins/{n}/commands/ does not have")
     gaps = list(team.get("gaps", []))
     roles = {l["id"]: l["role"] for l in team.get("leads", [])}
     roles.update({p["name"]: p["role"] for p in crew})
@@ -201,8 +208,8 @@ def load(team_path: Path) -> Dict:
     rules = session_rules(CREW_SKILL)
     if not rules:
         warn("the crew-workflow skill has no '## Rules for every session' with numbered **bold** rules")
-    return {"team": team, "crew": crew, "captain_only": captain_only, "gaps": gaps, "roles": roles,
-            "rules": rules}
+    return {"team": team, "crew": crew, "captain_only": captain_only, "captain_routed": captain_routed,
+            "gaps": gaps, "roles": roles, "rules": rules}
 
 
 # ------------------------------------------------------------------- primitives
@@ -374,8 +381,11 @@ def page_team(m: Dict) -> Tuple[str, List, float, float]:
     # bottom row: captain-only plugins + gaps
     by = cy + crew_h + 40
     cap_lines = [Line("Captain-only plugins", 13, True),
-                 Line("Installed for your own sessions; the crew-workflow skill routes no ticket work to them.", 10, color="#555555")]
-    cap_lines += section("Plugins", m["captain_only"], mono=True)
+                 Line("Installed for your own sessions. The crew-workflow skill routes ticket work only to those "
+                      "marked, in place of a crew command, when they are installed.", 10, color="#555555")]
+    routed = m.get("captain_routed", {})
+    cap_lines += section("Plugins", [f"{n} (when installed: {', '.join(routed[n])})" if n in routed else n
+                                     for n in m["captain_only"]], mono=True)
     cap = fit_box("captain_only", W, by, 420, cap_lines, "captain", pad=12, dashed=True)
     gap_lines = [Line("Known gaps", 13, True)] + section("", m["gaps"])
     gap_lines[1:2] = [Line(gap_lines[1].text, 10.5, gap=6)] if len(gap_lines) > 1 else []

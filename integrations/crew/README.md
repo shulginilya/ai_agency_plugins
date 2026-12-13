@@ -52,4 +52,6 @@ done
 
 Install Captain-only plugins (every other plugin under `plugins/`) the same way when
 you want them in your own sessions. They are not part of the crew, and the
-crew-workflow skill routes no ticket work to them.
+crew-workflow skill routes no ticket work to them, with one exception: when
+`typescript-developer` is installed, its implement, diagnose, fix and refactor
+commands take the place of the developer's on a Node.js package.

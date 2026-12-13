@@ -1,8 +1,8 @@
 {
   "name": "typescript-developer",
   "displayName": "TypeScript Developer",
-  "version": "0.1.0",
-  "description": "A developer for Node.js, TypeScript, React, Next.js, Vercel and eve: reads the project's stack and its own check commands first, loads the best-practice checklists that apply, builds test-first, verifies with the repo's checks and self-reviews. Use when asked to implement, build or fix something in a Node.js service, a TypeScript library, a React or Next.js app, a Vercel deployment or an eve agent.",
+  "version": "0.2.0",
+  "description": "A developer for Node.js, TypeScript, React, Next.js, Vercel and eve: reads the project's stack and checks first, builds test-first to the best-practice checklists that apply, diagnoses bugs against the stack's bug classes and fixes them test-first, refactors in compiler-checked steps, and flags suppressions an edit adds. Use when asked to implement, fix, debug or refactor in a Node.js service, a TypeScript library, a React or Next.js app, a Vercel deployment or an eve agent.",
   "author": {
     "name": "Ilya Shulgin",
     "email": "ishulgin8@gmail.com"
@@ -11,7 +11,7 @@
   "shared_skills": ["test-driven-development"],
   "homepage": "https://github.com/shulginilya/ai_agency_plugins",
   "repository": "https://github.com/shulginilya/ai_agency_plugins",
-  "keywords": ["development", "typescript", "react", "nodejs", "tdd", "best-practices"],
+  "keywords": ["development", "typescript", "react", "nodejs", "tdd", "debugging", "refactoring", "best-practices"],
   "targets": {
     "exclude": [],
     "overrides": {}
