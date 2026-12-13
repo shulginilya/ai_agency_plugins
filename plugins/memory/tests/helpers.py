@@ -16,7 +16,7 @@ import store as store_module  # noqa: E402
 
 def isolated_env(root: Path, **extra) -> dict:
     """A copy of the environment whose config and data directories are under root."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("AI_AGENCY_MEMORY") and k != "CLAUDE_PROJECT_DIR"}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AI_AGENCY_MEMORY", "AI_AGENCY_PG")) and k != "CLAUDE_PROJECT_DIR"}
     env["XDG_CONFIG_HOME"] = str(root / "config")
     env["XDG_DATA_HOME"] = str(root / "data")
     env.update(extra)

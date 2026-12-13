@@ -23,48 +23,29 @@ import argparse
 import contextlib
 import errno
 import functools
-import getpass
 import os
-import subprocess
 import sys
-import warnings
 from pathlib import Path
-from typing import Callable, Iterator, List, Mapping, Optional, Tuple
+from typing import Callable, Iterator, List, Mapping, Optional
 from urllib.parse import urlsplit
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 
-import memconfig  # noqa: E402
+import memconfig  # noqa: E402  (puts the shared postgres-connection scripts on the path)
+import pg_setup  # noqa: E402
 import store as store_module  # noqa: E402
 
-REQUIREMENTS = SCRIPTS / "requirements.txt"
-DRIVER = "psycopg[binary]"
+# The driver, its install and the hidden prompt are the shared postgres-connection skill's.
+REQUIREMENTS = pg_setup.REQUIREMENTS
+DRIVER = pg_setup.DRIVER
+SetupError = pg_setup.SetupError
+pinned_driver = pg_setup.pinned_driver
+run_command = pg_setup.run_command
 LOCK_HELD = (errno.EACCES, errno.EAGAIN, errno.EDEADLK)  # a lock someone else holds, on POSIX and Windows
-TIMED_OUT = 124  # run_command's exit status for a command it gave up on
 EXAMPLE = "postgresql://user:password@ep-....neon.tech/neondb"
 
 
-class SetupError(Exception):
-    pass
-
-
-def pinned_driver() -> str:
-    for line in REQUIREMENTS.read_text(encoding="utf-8").splitlines():
-        if line.startswith(DRIVER + "=="):
-            return line.split("==", 1)[1].strip()
-    raise SetupError("%s does not pin %s" % (REQUIREMENTS, DRIVER))
-
-
-def run_command(cmd: List[str], input: Optional[str] = None, timeout: int = 60) -> Tuple[int, str]:
-    try:
-        done = subprocess.run(cmd, input=input, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=timeout, check=False)
-    except subprocess.TimeoutExpired:
-        return TIMED_OUT, "timed out after %d s" % timeout
-    # only stdout is ever parsed: tools warn on stderr while succeeding
-    out = done.stdout if done.returncode == 0 else done.stdout + done.stderr
-    return done.returncode, out.strip()
 
 
 def check_database(uri: str) -> str:
@@ -83,9 +64,6 @@ def create_tables(uri: str) -> bool:
     with contextlib.closing(store_module.PostgresStore(uri)) as database:
         return database.ensure_indexes()
 
-
-def _last(text: str) -> str:
-    return text.strip().splitlines()[-1][:300] if text.strip() else "no output"
 
 
 def _lock(handle: int, hold: bool) -> None:
@@ -148,15 +126,16 @@ class Setup:
     @one_at_a_time
     def run(self, ask: Callable[[], str], connect: bool = False) -> bool:
         """Make memory ready; True when anything had to change. ask() is called only when a string is needed."""
-        given = self.env.get(memconfig.ENV_URI)
+        found = memconfig.given(self.env)
+        variable, given = found if found else (None, None)
         if given and connect:
-            raise SetupError("%s is set and would win over a saved string: unset it first" % memconfig.ENV_URI)
+            raise SetupError("%s is set and would win over a saved string: unset it first" % variable)
         config = self._config()
         changed = self._environment()
         memconfig.add_driver_path(self.env)
         if given:
-            self.log("Using the database in %s." % memconfig.ENV_URI)
-            changed = self._ready(_connection(given, self.env), "the database in %s" % memconfig.ENV_URI) or changed
+            self.log("Using the database in %s." % variable)
+            changed = self._ready(_connection(given, self.env), "the database in %s" % variable) or changed
         else:
             saved = config.get("uri") or ""
             if saved and urlsplit(saved).scheme in memconfig.SCHEMES and not connect:
@@ -232,44 +211,13 @@ class Setup:
             raise SetupError("%s. Fix it or move it away. Nothing was deleted" % exc)
 
     def _environment(self) -> bool:
-        """The private Python environment holding the pinned driver."""
-        directory = memconfig.venv_dir(self.env)
-        python = memconfig.python_in(directory)
-        wanted = pinned_driver()
-        probe = [str(python), "-c", "import psycopg; print(psycopg.__version__)"]
-        if python.exists() and self._run(probe) == (0, wanted):
-            return False
-        self.log("Installing psycopg %s into %s" % (wanted, directory))
-        code, out = self._run([sys.executable, "-m", "venv", "--clear", str(directory)], timeout=120)
-        if code != 0:
-            if "ensurepip" in out:
-                raise SetupError("this Python cannot create environments. On Debian or Ubuntu run "
-                                 "`sudo apt install python3-venv`, then run setup again")
-            raise SetupError("could not create %s: %s" % (directory, _last(out)))
-        code, out = self._run([str(python), "-m", "pip", "install", "--disable-pip-version-check",
-                               "-r", str(REQUIREMENTS)], timeout=300)
-        if code != 0 or self._run(probe) != (0, wanted):
-            raise SetupError("could not install psycopg %s: %s" % (wanted, _last(memconfig.redact(out))))
-        return True
+        """The shared Python environment holding the pinned driver."""
+        return pg_setup.ensure_driver(self.env, self._run, self.log)
 
-
-def _hidden(prompt: str) -> str:
-    """Ask without showing the answer; where the terminal cannot hide it, stop rather than echo it."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", getpass.GetPassWarning)
-        try:
-            return getpass.getpass(prompt).strip()
-        except getpass.GetPassWarning:
-            raise SetupError("this terminal cannot hide what you type, so nothing was asked. Run it in another terminal")
 
 
 def _ask() -> str:
-    if not sys.stdin.isatty():
-        script = Path(__file__).resolve()
-        raise SetupError("memory needs your Neon connection string, which is asked for at a hidden prompt in your "
-                         "own terminal. Run it yourself in a terminal outside Claude Code: `python \"%s\"` (or "
-                         "`! python \"%s\"` in Claude Code, where that can prompt)" % (script, script))
-    return _hidden("Neon connection string (it is not shown): ")
+    return pg_setup.asker(Path(__file__).resolve(), "memory")()
 
 
 def main(argv: Optional[List[str]] = None) -> int:

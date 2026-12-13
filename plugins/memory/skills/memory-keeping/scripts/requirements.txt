@@ -1,2 +1,0 @@
-# The memory plugin's only dependency, installed by /memory:setup into its own environment.
-psycopg[binary]==3.2.13

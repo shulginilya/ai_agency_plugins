@@ -104,10 +104,11 @@ class ConfigTests(unittest.TestCase):
 
     def test_paths_are_under_the_user_directories_never_the_repository(self):
         path = memconfig.config_path(self.env)
-        self.assertEqual(path, Path(self.tmp.name) / "config" / "ai-agency" / "memory.json")
-        self.assertEqual(memconfig.venv_dir(self.env), Path(self.tmp.name) / "data" / "ai-agency" / "memory" / "venv")
+        # the shared postgres-connection layer's files (#250): one string and one driver for every plugin
+        self.assertEqual(path, Path(self.tmp.name) / "config" / "ai-agency" / "postgres.json")
+        self.assertEqual(memconfig.venv_dir(self.env), Path(self.tmp.name) / "data" / "ai-agency" / "postgres" / "venv")
         home = {k: v for k, v in self.env.items() if not k.startswith("XDG_")}
-        self.assertEqual(memconfig.config_path(home), Path.home() / ".config" / "ai-agency" / "memory.json")
+        self.assertEqual(memconfig.config_path(home), Path.home() / ".config" / "ai-agency" / "postgres.json")
 
     def test_save_and_load_and_the_file_is_the_users_only(self):
         self.assertEqual(memconfig.load(self.env), {})
@@ -116,7 +117,19 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(memconfig.uri(self.env), self.URI)
         if os.name == "posix":
             self.assertEqual(stat.S_IMODE(memconfig.config_path(self.env).stat().st_mode), 0o600)
-        self.assertEqual([p.name for p in memconfig.config_path(self.env).parent.iterdir()], ["memory.json"])
+        self.assertEqual([p.name for p in memconfig.config_path(self.env).parent.iterdir()], ["postgres.json"])
+
+    def test_a_string_memory_saved_before_the_shared_layer_still_works(self):
+        old = Path(self.tmp.name) / "config" / "ai-agency" / "memory.json"
+        old.parent.mkdir(parents=True)
+        old.write_text(json.dumps({"uri": self.URI}), encoding="utf-8")
+        self.assertEqual(memconfig.uri(self.env), self.URI)
+        self.assertEqual(memconfig.source(self.env), str(old))
+        self.assertFalse(memconfig.config_path(self.env).exists())  # read where it is, never moved
+
+    def test_the_shared_variable_wins_over_memorys(self):
+        env = dict(self.env, AI_AGENCY_PG_URI="postgresql://shared/db", AI_AGENCY_MEMORY_URI="postgresql://old/db")
+        self.assertEqual(memconfig.uri(env), "postgresql://shared/db")
 
     def test_the_environment_variable_wins(self):
         memconfig.save({"uri": self.URI}, self.env)

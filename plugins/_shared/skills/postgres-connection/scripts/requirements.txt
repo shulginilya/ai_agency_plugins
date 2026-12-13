@@ -1,0 +1,2 @@
+# The Postgres driver every plugin that borrows postgres-connection uses, installed by pg_setup.py into one shared environment.
+psycopg[binary]==3.2.13

@@ -19,14 +19,16 @@ environments (on Debian or Ubuntu: `sudo apt install python3-venv`).
 ```
 
 Setup installs the pinned Postgres driver (`psycopg`) into
-`~/.local/share/ai-agency/memory/venv`. The first time, it asks for the
+`~/.local/share/ai-agency/postgres/venv`, shared with every plugin that borrows the
+`postgres-connection` skill (an older `~/.local/share/ai-agency/memory/venv` is still used). The first time, it asks for the
 connection string the Neon console shows under **Connect**
 (`postgresql://user:password@ep-....neon.tech/neondb?sslmode=require`) at a
 hidden prompt in your own terminal, so the session tells you to run
 `python <plugin>/skills/memory-keeping/scripts/setup_db.py` in a terminal outside Claude Code
 (or as `! python ...` in Claude Code, where that can prompt). It tests the
 login, creates the tables and saves the string to
-`~/.config/ai-agency/memory.json`, readable by you only. The string is never an
+`~/.config/ai-agency/postgres.json`, readable by you only, where the other Postgres plugins
+find it too (a string saved earlier in `~/.config/ai-agency/memory.json` keeps working). The string is never an
 argument and is never printed, and nothing is saved if the test fails. From
 then on `/memory:setup` only checks the login and the tables; run it again after
 updating the plugin. `--connect` replaces the saved string, the same way.
@@ -41,8 +43,8 @@ one whose every host is local (a string with no host counts as remote when
 memory's short connections; memory sends no startup options, which the pooler
 would refuse. A Neon database that scaled to zero takes a moment to wake: memory
 waits up to 7 seconds in all for it, however many addresses the host has.
-`AI_AGENCY_MEMORY_URI`, when set to a Postgres string, is used instead of the
-file, and nothing is asked or saved.
+`AI_AGENCY_PG_URI`, or else `AI_AGENCY_MEMORY_URI`, when set to a Postgres string, is used
+instead of the file, and nothing is asked or saved.
 
 To set `AI_AGENCY_MEMORY_URI` for Claude Code, use `settings.json` in your Claude config
 directory (`$CLAUDE_CONFIG_DIR`, or `~/.claude` by default). First back up the file

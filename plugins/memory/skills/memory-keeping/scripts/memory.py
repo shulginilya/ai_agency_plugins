@@ -597,7 +597,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         service = open_memory(Path(args.dir))
         if args.command == "status":
             count = service.count()
-            source = memconfig.ENV_URI if os.environ.get(memconfig.ENV_URI) else memconfig.config_path()
+            source = memconfig.source() or memconfig.config_path()
             print("database: answers\nproject: %s\nmemories: %d\nconnection string: from %s"
                   % (service.project, count, source))
         elif args.command == "index":
