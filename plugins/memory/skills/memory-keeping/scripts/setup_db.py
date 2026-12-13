@@ -265,8 +265,10 @@ def _hidden(prompt: str) -> str:
 
 def _ask() -> str:
     if not sys.stdin.isatty():
+        script = Path(__file__).resolve()
         raise SetupError("memory needs your Neon connection string, which is asked for at a hidden prompt in your "
-                         "own terminal. Run it yourself: `! python \"%s\"`" % Path(__file__).resolve())
+                         "own terminal. Run it yourself in a terminal outside Claude Code: `python \"%s\"` (or "
+                         "`! python \"%s\"` in Claude Code, where that can prompt)" % (script, script))
     return _hidden("Neon connection string (it is not shown): ")
 
 

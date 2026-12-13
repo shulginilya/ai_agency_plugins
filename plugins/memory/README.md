@@ -22,8 +22,9 @@ Setup installs the pinned Postgres driver (`psycopg`) into
 `~/.local/share/ai-agency/memory/venv`. The first time, it asks for the
 connection string the Neon console shows under **Connect**
 (`postgresql://user:password@ep-....neon.tech/neondb?sslmode=require`) at a
-hidden prompt in your own terminal, so the session tells you to run it as
-`! python <plugin>/skills/memory-keeping/scripts/setup_db.py`. It tests the
+hidden prompt in your own terminal, so the session tells you to run
+`python <plugin>/skills/memory-keeping/scripts/setup_db.py` in a terminal outside Claude Code
+(or as `! python ...` in Claude Code, where that can prompt). It tests the
 login, creates the tables and saves the string to
 `~/.config/ai-agency/memory.json`, readable by you only. The string is never an
 argument and is never printed, and nothing is saved if the test fails. From
@@ -42,6 +43,15 @@ would refuse. A Neon database that scaled to zero takes a moment to wake: memory
 waits up to 7 seconds in all for it, however many addresses the host has.
 `AI_AGENCY_MEMORY_URI`, when set to a Postgres string, is used instead of the
 file, and nothing is asked or saved.
+
+To set `AI_AGENCY_MEMORY_URI` for Claude Code, use `settings.json` in your Claude config
+directory (`$CLAUDE_CONFIG_DIR`, or `~/.claude` by default). First back up the file
+(`cp ~/.claude/settings.json ~/.claude/settings.json.bak`), then add the one key to the existing
+`env` block, creating only that block if the file has none, and keep everything else as it is. Do not
+replace the file: it holds your hooks, permissions and plugins, and one that looks empty rarely is.
+The file then holds the password, so keep it private: `chmod 600 ~/.claude/settings.json` on macOS
+and Linux, `icacls "$HOME\.claude\settings.json" /inheritance:r /grant:r "${env:USERNAME}:F"` in
+Windows PowerShell.
 
 To use a second machine, install the plugin there and give setup the same
 string.
