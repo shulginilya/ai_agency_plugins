@@ -30,11 +30,49 @@ def load(path) -> Dict[str, Any]:
 
 
 def _ecma(pattern: str) -> str:
-    """The pattern with a closing $ meaning the end of the string, as in ECMA-262 (JSON Schema's regex
-    dialect): Python's $ also matches before a final newline."""
-    if pattern.endswith("$") and not pattern.endswith("\\$"):
-        return pattern[:-1] + r"\Z"
-    return pattern
+    """The pattern as ECMA-262 (JSON Schema's regex dialect) reads it: every $ outside a character class is
+    the end of the string (Python's also matches before a final newline)."""
+    out, escaped, in_class = [], False, False
+    for char in pattern:
+        if escaped:
+            out.append(char)
+            escaped = False
+        elif char == "\\":
+            out.append(char)
+            escaped = True
+        elif in_class:
+            out.append(char)
+            in_class = char != "]"
+        elif char == "[":
+            out.append(char)
+            in_class = True
+        elif char == "$":
+            out.append(r"\Z")
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+def _supported(schema: Any, path: str = "") -> None:
+    """Refuse, before any record is checked, a schema this validator would not fully enforce."""
+    where = path or "/"
+    if not isinstance(schema, dict):
+        raise ValueError("schema at %s is not an object" % where)
+    unknown = set(schema) - KNOWN
+    if unknown:
+        raise ValueError("schema keyword not supported here at %s: %s" % (where, ", ".join(sorted(unknown))))
+    if "type" in schema and (not isinstance(schema["type"], str) or schema["type"] not in TYPES):
+        raise ValueError("schema type not supported here at %s: %r" % (where, schema["type"]))
+    if "additionalProperties" in schema and schema["additionalProperties"] is not False:
+        raise ValueError("only additionalProperties: false is supported here, at %s" % where)
+    for name, sub_schema in schema.get("properties", {}).items():
+        _supported(sub_schema, "%s/properties/%s" % (path, name))
+    if "items" in schema:
+        _supported(schema["items"], "%s/items" % path)
+
+
+def _same(value: Any, choice: Any) -> bool:
+    return type(value) is type(choice) and value == choice
 
 
 def _check(schema: Dict[str, Any], value: Any, path: str, out: List[str]) -> None:
@@ -47,14 +85,14 @@ def _check(schema: Dict[str, Any], value: Any, path: str, out: List[str]) -> Non
         if not isinstance(value, python) or (isinstance(value, bool) and expected != "boolean"):
             out.append("%s: expected %s %s" % (path, "an" if expected[0] in "aeiou" else "a", expected))
             return
-    if "enum" in schema and value not in schema["enum"]:
+    if "enum" in schema and not any(_same(value, choice) for choice in schema["enum"]):
         out.append("%s: not one of %s" % (path, ", ".join(json.dumps(v) for v in schema["enum"])))
     if isinstance(value, str):
         if "minLength" in schema and len(value) < schema["minLength"]:
             out.append("%s: shorter than %d characters" % (path, schema["minLength"]))
         elif "maxLength" in schema and len(value) > schema["maxLength"]:
             out.append("%s: longer than %d characters" % (path, schema["maxLength"]))
-        elif "pattern" in schema and not re.search(_ecma(schema["pattern"]), value):
+        elif "pattern" in schema and not re.search(_ecma(schema["pattern"]), value, re.ASCII):
             out.append("%s: does not match %s" % (path, schema["pattern"]))
     if isinstance(value, dict):
         properties = schema.get("properties", {})
@@ -73,6 +111,7 @@ def _check(schema: Dict[str, Any], value: Any, path: str, out: List[str]) -> Non
 
 def errors(schema: Dict[str, Any], record: Any) -> List[str]:
     """Every way the record fails the schema, each as '<JSON pointer>: <problem>'; [] when it is valid."""
+    _supported(schema)
     out: List[str] = []
     _check(schema, record, "", out)
     return out

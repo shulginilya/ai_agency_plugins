@@ -141,6 +141,17 @@ class LayerTests(unittest.TestCase):
         self.assertTrue(result.stdout.startswith("Not done:"), result.stdout)
         self.assertNotIn(SECRET, result.stdout + result.stderr)
 
+    def test_the_login_check_never_returns_a_password_the_driver_quotes(self):
+        state = pg_setup.check_login("postgresql://me:ab%%zz%s@127.0.0.1:1/db" % SECRET)
+        self.assertNotEqual(state, "ok")
+        self.assertNotIn(SECRET, state)
+
+    def test_a_reserved_word_is_a_schema_name_a_plugin_may_use(self):
+        self.migration("0001_a.sql", 'CREATE TABLE IF NOT EXISTS "user".a (id text);\n')
+        result = self.migrate("user")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.tables("user"), ["a", "schema_migrations"])
+
     def test_the_login_check_tells_a_refused_login_from_a_working_one(self):
         self.assertEqual(pg_setup.check_login(self.uri), "ok")
         parts = urlsplit(self.uri)

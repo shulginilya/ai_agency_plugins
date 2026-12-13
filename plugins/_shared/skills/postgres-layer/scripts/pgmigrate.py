@@ -28,8 +28,8 @@ if str(SCRIPTS) not in sys.path:
 
 import pgconfig  # noqa: E402
 
-NAME = re.compile(r"^[a-z][a-z0-9_]{0,62}$")  # a schema name used unquoted in SQL: lowercase, no surprises
-FILE = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
+NAME = re.compile(r"^[a-z][a-z0-9_]{0,62}\Z")  # lowercase, digits and _: always quoted in SQL
+FILE = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql\Z")
 NO_CONNECTION = ("No database: set %s, or run the plugin's setup command first, then run this again."
                  % pgconfig.ENV_URI)
 NO_DRIVER = "The Postgres driver is not installed: run the plugin's setup command first, then run this again."
@@ -40,7 +40,7 @@ class Refused(Exception):
 
 
 def schema_name(name: str) -> str:
-    if not NAME.match(name or "") or name in ("public", "pg_catalog", "information_schema"):
+    if not NAME.match(name or "") or name.startswith("pg_") or name in ("public", "information_schema"):
         raise Refused("%r is not a schema name a plugin may own: lowercase letters, digits and _, "
                       "starting with a letter, and not public" % name)
     return name
@@ -48,12 +48,17 @@ def schema_name(name: str) -> str:
 
 def migrations(folder: Path) -> List[Tuple[str, str, str, str]]:
     """(version, file name, checksum, text) for each numbered .sql file, in order. Any other .sql name is refused."""
+    if not folder.is_dir():
+        raise Refused("there is no migrations folder at %s" % folder)
     out = []
     for path in sorted(folder.glob("*.sql")):
         match = FILE.match(path.name)
         if not match:
             raise Refused("%s is not named NNNN_<what>.sql" % path.name)
-        raw = path.read_bytes()
+        # one checksum however the file was checked out: CRLF on Windows, a byte order mark
+        raw = path.read_bytes().replace(b"\r\n", b"\n")
+        if raw.startswith(b"\xef\xbb\xbf"):
+            raw = raw[3:]
         out.append((match.group(1), path.name, hashlib.sha256(raw).hexdigest(), raw.decode("utf-8")))
     return out
 
@@ -76,23 +81,31 @@ def statements(text: str) -> List[str]:
     return out
 
 
-_TARGET = re.compile(r"\b(?:SCHEMA(?:\s+IF\s+NOT\s+EXISTS)?|TABLE(?:\s+IF\s+NOT\s+EXISTS)?|REFERENCES|"
-                     r"FUNCTION|TRIGGER\s+\w+\s+\w+\s+\w+\s+ON|"
-                     r"INDEX(?:\s+IF\s+NOT\s+EXISTS)?\s+\w+\s+ON)\s+([\w.\"]+)", re.IGNORECASE)
+_KINDS = re.compile(r"(?i)^(CREATE|ALTER\s+TABLE|COMMENT\s+ON|INSERT\s+INTO|UPDATE)\b")
+_NAME = r"(?!ON\b|CASCADE\b|NULL\b)([\w.\"]+)"
+_TARGETS = [re.compile(pattern, re.IGNORECASE) for pattern in (
+    r"\b(?:SCHEMA|TABLE|VIEW|TYPE|SEQUENCE|FUNCTION|PROCEDURE|REFERENCES|INTO)(?:\s+IF\s+(?:NOT\s+)?EXISTS)?\s+"
+    + _NAME,
+    r"^\s*UPDATE\s+(?:ONLY\s+)?" + _NAME,
+    r"\bON\s+(?!DELETE\b|UPDATE\b|COMMIT\b)(?:TABLE\s+|COLUMN\s+)?" + _NAME,
+)]
 
 
 def outside(text: str, schema: str) -> List[str]:
-    """The statements of a migration that reach outside schema: an unqualified or foreign name, a DROP,
-    TRUNCATE, DELETE or a search_path change. A plugin's tests assert this is []."""
+    """The statements of a migration that reach outside schema, or that it cannot vouch for: a name not
+    qualified with the schema, a DROP, TRUNCATE, DELETE, GRANT or search_path change, or any statement other
+    than CREATE, ALTER TABLE, COMMENT ON, INSERT INTO and UPDATE. A plugin's tests assert this is []."""
     found = []
+    quoted = '"%s"' % schema
     for statement in statements(text):
-        if re.search(r"(?i)\b(DROP|TRUNCATE|(?<!ON )DELETE|search_path)\b", statement):
+        if (not _KINDS.match(statement)
+                or re.search(r"(?i)\b(DROP|TRUNCATE|(?<!ON )DELETE|GRANT|REVOKE|search_path)\b", statement)):
             found.append(statement)
             continue
-        for target in _TARGET.findall(statement):
-            if target != schema and not target.startswith(schema + "."):
-                found.append(statement)
-                break
+        names = [name for pattern in _TARGETS for name in pattern.findall(statement)]
+        if not names or any(name not in (schema, quoted) and not name.startswith((schema + ".", quoted + "."))
+                            for name in names):
+            found.append(statement)
     return found
 
 
@@ -108,11 +121,12 @@ def apply(connection, schema: str, folder: Path) -> List[str]:
     applied: List[str] = []
     with connection.transaction():
         connection.execute("SELECT pg_advisory_xact_lock(%s)", (_lock(schema),))
-        connection.execute("CREATE SCHEMA IF NOT EXISTS %s" % schema)
+        ident = '"%s"' % schema  # quoted: a reserved word (user, order) is a name a plugin may use
+        connection.execute("CREATE SCHEMA IF NOT EXISTS %s" % ident)
         connection.execute("CREATE TABLE IF NOT EXISTS %s.schema_migrations (version text PRIMARY KEY, "
                            "name text NOT NULL, checksum text NOT NULL, "
-                           "applied_at timestamptz NOT NULL DEFAULT now())" % schema)
-        done = dict(connection.execute("SELECT version, checksum FROM %s.schema_migrations" % schema).fetchall())
+                           "applied_at timestamptz NOT NULL DEFAULT now())" % ident)
+        done = dict(connection.execute("SELECT version, checksum FROM %s.schema_migrations" % ident).fetchall())
         for version, name, checksum, text in files:
             if version in done:
                 if done[version] != checksum:
@@ -121,7 +135,7 @@ def apply(connection, schema: str, folder: Path) -> List[str]:
                 continue
             connection.execute(text)  # whole: with no parameters psycopg sends it as one simple query
             connection.execute("INSERT INTO %s.schema_migrations (version, name, checksum) VALUES (%%s, %%s, %%s)"
-                               % schema, (version, name, checksum))
+                               % ident, (version, name, checksum))
             applied.append(name)
     return applied
 

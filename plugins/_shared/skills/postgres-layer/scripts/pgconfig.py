@@ -136,7 +136,7 @@ def _hosts(parts: Any, query: List[Tuple[str, str]], env: Mapping[str, str]) -> 
 
 
 def _local(host: str) -> bool:
-    return host in LOCAL_HOSTS or host.startswith("/")  # a Unix socket directory
+    return host.lower() in LOCAL_HOSTS or host.startswith("/")  # a Unix socket directory
 
 
 def connection(uri: str, env: Mapping[str, str] = os.environ) -> str:
@@ -152,9 +152,13 @@ def connection(uri: str, env: Mapping[str, str] = os.environ) -> str:
         raise ConfigError("the connection string cannot be read")
     if scheme not in SCHEMES:
         raise ConfigError("that is not a Postgres connection string (postgresql://user:password@host/database)")
-    if parts.fragment or "@" in parts.query or "#" in uri:
-        # Python ends the user part at a ? or #, libpq at the last @: the two would read different strings
-        raise ConfigError("a ?, # or @ in the user name or password must be percent-encoded (%3F, %23, %40): "
+    authority = uri.split("://", 1)[1].split("?", 1)[0] if "://" in uri else ""
+    userinfo = authority.rsplit("@", 1)[0] if "@" in authority else ""
+    if parts.fragment or "@" in parts.query or "#" in uri or "@" in userinfo or "/" in userinfo:
+        # Python splits the user part at the last @ and ends the host at the first /; libpq stops at the first
+        # @ or /: a raw one in the password would let the two read different strings, and libpq would then
+        # quote part of the password back as a host
+        raise ConfigError("a ?, #, @ or / in the user name or password must be percent-encoded (%3F, %23, %40, %2F): "
                           "copy the string from the Neon console as it is")
     query = parse_qsl(parts.query, keep_blank_values=True)
     hosts = _hosts(parts, query, env)

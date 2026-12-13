@@ -115,7 +115,8 @@ class DriverTests(Temp):
         def run(cmd, input=None, timeout=60):
             calls.append(cmd)
             if "-c" in cmd:
-                return (0, wanted) if state["installed"] else (1, "No module named psycopg")
+                current = "%s %d.%d" % ((wanted,) + sys.version_info[:2])
+                return (0, current) if state["installed"] else (1, "No module named psycopg")
             if "pip" in cmd:
                 state["installed"] = True
             return 0, ""
@@ -129,6 +130,28 @@ class DriverTests(Temp):
         calls.clear()
         self.assertFalse(pg_setup.ensure_driver(self.env, run=run, log=lambda *_: None))
         self.assertEqual(len(calls), 1)  # the probe only
+
+    def test_a_driver_built_for_another_python_is_rebuilt(self):
+        python = pgconfig.python_in(pgconfig.venv_dir(self.env))
+        python.parent.mkdir(parents=True, exist_ok=True)
+        python.write_text("", encoding="utf-8")
+        here = "%d.%d" % sys.version_info[:2]
+        other = "3.8" if here != "3.8" else "3.7"
+        wanted, calls, state = pg_setup.pinned_driver(), [], {"python": other}
+
+        def run(cmd, input=None, timeout=60):
+            calls.append(cmd)
+            if "-c" in cmd:
+                return 0, "%s %s" % (wanted, state["python"])
+            if "pip" in cmd:
+                state["python"] = here
+            return 0, ""
+
+        self.assertTrue(pg_setup.ensure_driver(self.env, run=run, log=lambda *_: None))
+        self.assertTrue(any("venv" in c for c in calls), calls)
+        calls.clear()
+        self.assertFalse(pg_setup.ensure_driver(self.env, run=run, log=lambda *_: None))
+        self.assertEqual(len(calls), 1)
 
 
 class TerminalTests(unittest.TestCase):
@@ -174,6 +197,18 @@ class HardeningTests(unittest.TestCase):
                 pgconfig.connection(bad, {})
             self.assertNotIn(SECRET, str(caught.exception))
 
+    def test_a_raw_at_or_slash_in_the_password_is_refused_without_quoting_it(self):
+        for bad in ("postgresql://u:pX@ssw0rd%s@ep-x.neon.tech/db" % SECRET,
+                    "postgresql://u:ab/%s@ep-x.neon.tech/db" % SECRET, "postgresql://u@x:%s@localhost/db" % SECRET):
+            with self.assertRaises(pgconfig.ConfigError, msg=bad) as caught:
+                pgconfig.connection(bad, {})
+            self.assertNotIn(SECRET, str(caught.exception))
+        self.assertTrue(pgconfig.connection("postgresql://u:p%40ss%2Fw@ep-x.neon.tech/db", {}))  # encoded: fine
+
+    def test_a_local_host_in_capitals_is_still_local(self):
+        for local in ("postgresql://u:p@LOCALHOST/db", "postgresql://u:p@LocalHost:5432/db"):
+            self.assertEqual(pgconfig.connection(local, {}), local)
+
     def test_redact_removes_the_password_wherever_it_is_quoted(self):
         uri = "postgresql://me:ab%%zz%s@host/db" % SECRET
         self.assertNotIn(SECRET, pgconfig.redact('invalid percent-encoded token: "ab%%zz%s"' % SECRET, uri))
@@ -188,7 +223,9 @@ class SetupTests(Temp):
         return done, time.monotonic() - started
 
     def test_without_a_terminal_it_stops_at_once_with_the_route_and_never_prompts(self):
-        result, took = self.run_setup(self.env, "--no-driver")
+        result, took = self.run_setup(self.env)  # as /postgres:setup runs it: no driver installed yet
+        self.assertNotIn("Installing", result.stdout + result.stderr)
+        self.assertFalse(pgconfig.venv_dir(self.env).exists())
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertLess(took, 30)
         self.assertNotIn("Traceback", result.stderr)
@@ -213,11 +250,23 @@ class SetupTests(Temp):
 
     def test_a_string_already_found_is_tested_and_nothing_is_asked(self):
         env = dict(self.env, AI_AGENCY_PG_URI=URI)
-        asked = []
-        tool = pg_setup.PgSetup(env, check=lambda uri: "ok", log=lambda *_: None)
+        asked, seen = [], []
+        tool = pg_setup.PgSetup(env, check=lambda uri: seen.append(uri) or "ok", log=lambda *_: None)
         self.assertFalse(tool.run(ask=lambda: asked.append(1) or URI, driver=False))
         self.assertEqual(asked, [])
+        self.assertEqual(seen, [URI + "?sslmode=require&channel_binding=require"])
         self.assertFalse(pgconfig.config_path(env).exists())
+        refused = pg_setup.PgSetup(env, check=lambda uri: "auth", log=lambda *_: None)
+        with self.assertRaises(pg_setup.SetupError) as caught:
+            refused.run(ask=lambda: URI, driver=False)
+        self.assertNotIn(SECRET, str(caught.exception))
+
+    def test_a_driver_error_quoting_the_password_is_redacted_on_the_setup_path(self):
+        quoted = 'invalid percent-encoded token: "ab%%zz%s"' % SECRET
+        tool = pg_setup.PgSetup(self.env, check=lambda uri: quoted, log=lambda *_: None)
+        with self.assertRaises(pg_setup.SetupError) as caught:
+            tool.connect("postgresql://me:ab%%zz%s@ep-x.neon.tech/db" % SECRET)
+        self.assertNotIn(SECRET, str(caught.exception))
 
     def test_migrate_without_a_string_names_the_variable(self):
         lines = []
@@ -227,7 +276,7 @@ class SetupTests(Temp):
 
 class MigrationFileTests(Temp):
     def test_a_schema_name_a_plugin_may_not_own_is_refused(self):
-        for bad in ("public", "Registry", "1x", "a-b", "x; DROP", "", "pg_catalog"):
+        for bad in ("public", "Registry", "1x", "a-b", "x; DROP", "", "pg_catalog", "pg_x", "registry\n"):
             with self.assertRaises(pgmigrate.Refused):
                 pgmigrate.schema_name(bad)
         self.assertEqual(pgmigrate.schema_name("registry"), "registry")
@@ -239,14 +288,38 @@ class MigrationFileTests(Temp):
         with self.assertRaises(pgmigrate.Refused):
             pgmigrate.migrations(self.root)
 
+    def test_line_endings_and_a_bom_do_not_change_a_checksum(self):
+        text = "CREATE TABLE IF NOT EXISTS registry.a (id text);\n-- note\n"
+        sums = []
+        for i, raw in enumerate((text.encode(), text.replace("\n", "\r\n").encode(), b"\xef\xbb\xbf" + text.encode())):
+            folder = self.root / str(i)
+            folder.mkdir()
+            (folder / "0001_a.sql").write_bytes(raw)
+            sums.append(pgmigrate.migrations(folder)[0][2])
+        self.assertEqual(len(set(sums)), 1, sums)
+
+    def test_a_missing_migrations_folder_is_refused(self):
+        with self.assertRaises(pgmigrate.Refused) as caught:
+            pgmigrate.migrations(self.root / "nowhere")
+        self.assertIn("nowhere", str(caught.exception))
+
     def test_outside_lists_what_reaches_beyond_the_schema(self):
         good = ("CREATE TABLE IF NOT EXISTS registry.a (id text PRIMARY KEY,\n"
                 "  b text REFERENCES registry.b (id) ON DELETE CASCADE);\n"
                 "CREATE INDEX IF NOT EXISTS a_b ON registry.a (b);\n")
+        good += ("CREATE TYPE registry.status AS ENUM ('a');\nCREATE VIEW registry.v AS SELECT id FROM registry.a;\n"
+                 "INSERT INTO registry.a (id) VALUES ('x');\nUPDATE registry.a SET b = NULL;\n"
+                 "ALTER TABLE registry.a ADD COLUMN c text;\nCOMMENT ON TABLE registry.a IS 'x';\n"
+                 "CREATE TRIGGER t BEFORE INSERT OR UPDATE ON registry.a FOR EACH ROW "
+                 "EXECUTE FUNCTION registry.touch();\n")
         self.assertEqual(pgmigrate.outside(good, "registry"), [])
         for bad in ("CREATE TABLE memories (id text);", "CREATE TABLE public.x (id text);",
                     "DROP TABLE registry.a;", "SET search_path TO registry;", "DELETE FROM registry.a;",
-                    "CREATE INDEX i ON other.a (b);"):
+                    "CREATE INDEX i ON other.a (b);", "CREATE TYPE status AS ENUM ('a');",
+                    "INSERT INTO public.users VALUES (1);", "CREATE VIEW v AS SELECT 1;", "UPDATE other.t SET x = 1;",
+                    "CREATE SEQUENCE s;", "ALTER TABLE public.x ADD COLUMN y text;",
+                    "CREATE TRIGGER t BEFORE INSERT OR UPDATE ON public.x FOR EACH ROW EXECUTE FUNCTION registry.f();",
+                    "GRANT ALL ON registry.a TO PUBLIC;"):
             self.assertTrue(pgmigrate.outside(bad, "registry"), bad)
 
 
@@ -276,12 +349,31 @@ class ValidatorTests(unittest.TestCase):
         self.assertEqual(jsonschema_lite.errors(self.SCHEMA, ["x"]), [": expected an object"])
 
     def test_patterns_end_at_the_end_of_the_string_as_in_ecma_262(self):
-        self.assertTrue(jsonschema_lite.errors(self.SCHEMA, {"name": "ab\n", "roles": []}))
+        self.assertEqual(jsonschema_lite.errors(self.SCHEMA, {"name": "ab\n", "roles": []}),
+                         ["/name: does not match ^[a-z]+(-[a-z]+)*$"])
+        for pattern in ("^a$|^b$", "^(a$|b)", "^a$"):
+            self.assertEqual(jsonschema_lite.errors({"type": "string", "pattern": pattern}, "a\n"),
+                             [": does not match %s" % pattern], pattern)
+            self.assertEqual(jsonschema_lite.errors({"type": "string", "pattern": pattern}, "a"), [], pattern)
+        self.assertEqual(jsonschema_lite.errors({"type": "string", "pattern": "^[$]x$"}, "$x"), [])
+        self.assertEqual(jsonschema_lite.errors({"type": "string", "pattern": "^a\\$$"}, "a$"), [])
+
+    def test_classes_are_ascii_as_in_ecma_262(self):
+        self.assertTrue(jsonschema_lite.errors({"type": "string", "pattern": "^\\d{4}$"}, "\u0661\u0662\u0663\u0664"))
+        self.assertEqual(jsonschema_lite.errors({"type": "string", "pattern": "^\\d{4}$"}, "2026"), [])
         self.assertTrue(jsonschema_lite.errors(self.SCHEMA, {"name": "abcdefghi", "roles": []}))
 
     def test_an_unknown_keyword_is_an_error_not_a_pass(self):
-        with self.assertRaises(ValueError):
-            jsonschema_lite.errors({"type": "string", "format": "email"}, "x")
+        for schema, record in (({"type": "string", "format": "email"}, "x"),
+                               ({"type": "object", "properties": {"x": {"typo": 1}}}, {}),
+                               ({"type": "object", "additionalProperties": {"type": "string"}}, {"a": 1}),
+                               ({"type": "number"}, 1), ({"type": ["string", "null"]}, "x")):
+            with self.subTest(schema=schema), self.assertRaises(ValueError):
+                jsonschema_lite.errors(schema, record)
+
+    def test_enum_compares_types_too(self):
+        self.assertEqual(jsonschema_lite.errors({"enum": [1]}, True), [": not one of 1"])
+        self.assertEqual(jsonschema_lite.errors({"enum": [1]}, 1), [])
 
     def test_validate_raises_with_every_problem(self):
         with self.assertRaises(jsonschema_lite.Invalid) as caught:

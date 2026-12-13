@@ -70,11 +70,13 @@ def ensure_driver(env: Mapping[str, str], run: Callable = run_command, log: Call
     """The shared Python environment holding the pinned driver; True when it had to be (re)made."""
     directory = pgconfig.venv_dir(env)
     python = pgconfig.python_in(directory)
-    wanted = pinned_driver()
-    probe = [str(python), "-c", "import psycopg; print(psycopg.__version__)"]
+    # the driver is imported into the Python that runs the scripts, so the environment must be that Python's:
+    # psycopg[binary] is compiled for one version
+    wanted = "%s %d.%d" % ((pinned_driver(),) + sys.version_info[:2])
+    probe = [str(python), "-c", "import sys, psycopg; print(psycopg.__version__, '%d.%d' % sys.version_info[:2])"]
     if python.exists() and run(probe) == (0, wanted):
         return False
-    log("Installing psycopg %s into %s" % (wanted, directory))
+    log("Installing psycopg %s into %s" % (pinned_driver(), directory))
     code, out = run([sys.executable, "-m", "venv", "--clear", str(directory)], timeout=120)
     if code != 0:
         if "ensurepip" in out:
@@ -84,7 +86,7 @@ def ensure_driver(env: Mapping[str, str], run: Callable = run_command, log: Call
     code, out = run([str(python), "-m", "pip", "install", "--disable-pip-version-check",
                      "-r", str(REQUIREMENTS)], timeout=300)
     if code != 0 or run(probe) != (0, wanted):
-        raise SetupError("could not install psycopg %s: %s" % (wanted, _last(pgconfig.redact(out))))
+        raise SetupError("could not install psycopg %s: %s" % (pinned_driver(), _last(pgconfig.redact(out))))
     return True
 
 
@@ -136,14 +138,6 @@ def interactive(stream=None) -> bool:
         return True if os.name != "nt" else _console(stream)
     except Exception:  # a stream without a real handle, or no console API: not a terminal
         return False
-        if os.name != "nt":
-            return True
-        import ctypes
-        import msvcrt
-        mode = ctypes.c_uint32()
-        return bool(ctypes.windll.kernel32.GetConsoleMode(msvcrt.get_osfhandle(stream.fileno()), ctypes.byref(mode)))
-    except (AttributeError, OSError, ValueError):
-        return False
 
 
 def asker(script: Path, who: str = "this plugin", args: str = "") -> Callable[[], str]:
@@ -178,15 +172,17 @@ class PgSetup:
         """The driver, and a working string; True when anything changed."""
         if pgconfig.given(self.env) and connect:
             raise SetupError("%s is set and would win over a saved string: unset it first" % pgconfig.ENV_URI)
-        changed = ensure_driver(self.env, self._run, self.log) if driver else False
         try:
             saved = pgconfig.uri(self.env)
         except pgconfig.ConfigError as exc:
             raise SetupError("%s. Fix it or move it away. Nothing was deleted" % exc)
-        if saved and not connect:
+        # ask before installing anything: without a terminal setup stops at once, not after a download
+        typed = ask() if connect or not saved else None
+        changed = ensure_driver(self.env, self._run, self.log) if driver else False
+        if typed is None:
             self.login(hardened(saved, self.env), "the database in %s" % pgconfig.source(self.env))
             return changed
-        return self.connect(ask()) or changed
+        return self.connect(typed) or changed
 
     def login(self, uri: str, what: str) -> None:
         state = self.check(uri)
