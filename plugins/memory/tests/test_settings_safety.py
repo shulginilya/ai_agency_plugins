@@ -16,12 +16,16 @@ from helpers import PLUGIN, SCRIPTS
 ENV_URI = "AI_AGENCY_MEMORY_URI"
 SETTINGS = re.compile(r"settings(\.local)?\.json")
 # a verb that throws contents away, followed within three words by the file or what is in it
-UNSAFE = re.compile(r"\b(replac\w*|overwr\w*|empt\w*|clear\w*|wip\w*)\s+([^\s.;:!?]+\s+){0,3}?"
-                    r"(it|its|everything|contents?|(the |that |this )?file|\S*settings\S*)\b", re.I)
+VERBS = r"replac\w*|overwr\w*|empt(y|ied|ies|ying)|clear(s|ed|ing)?|wip\w*|delet\w*|eras\w*|remov\w*"
+UNSAFE = re.compile(r"\b(" + VERBS + r")\s+([^\s.;:!?]+\s+){0,3}?"
+                    r"(it|its|everything|contents?|block|(the |that |this )?file|\S*settings\S*)\b", re.I)
 # calling a settings file empty, the way the #242 session did
-CALLED_EMPTY = re.compile(r"settings(\.local)?\.json`?\s+(is|looks|seems|appears)\s+(\w+\s+)?empty", re.I)
-# a negation that governs the verb: "never", "do not", "don't", with at most five plain words between
-NEGATED = re.compile(r"\b(never|not|no|\w+n't)\s+([\w,'`-]+\s+){0,5}$", re.I)
+CALLED_EMPTY = re.compile(r"settings(\.local)?\.json`?\s+(is|looks|seems|appears)\s+(\w+\s+){0,2}empty", re.I)
+# a negation that governs the verb: "never", "do not", "don't", with at most five plain words between;
+# a comma may only end a verb in a list ("never suggest creating, replacing or overwriting"), so a
+# negation in an earlier clause ("if you have not made one yet, replace ...") does not count
+NEGATED = re.compile(r"\b(never|not|no|\w+n't)\s+((\w[\w'`]*|(creat|add|edit|" + VERBS + r")\w*,)\s+){0,5}$",
+                     re.I)
 NEAR = 400  # characters around a settings file name that advice about it may sit in
 BACKUP = re.compile(r"\bback\s+((it|the file|\S*settings\S*)\s+)?up\b", re.I)
 MERGE = re.compile(r"\bexisting\s+`?env`?\s+block\b", re.I)
@@ -53,8 +57,11 @@ def unsafe_paragraphs(text):
 
 def missing_merge_wording(text):
     """Paragraphs that pair the variable with a settings file but do not say merge one key after a backup."""
+    def backed_up(part):
+        return any(not NEGATED.search(part[max(0, m.start() - 80):m.start()]) for m in BACKUP.finditer(part))
+
     return [part.strip() for part in paragraphs(text)
-            if ENV_URI in part and SETTINGS.search(part) and not (BACKUP.search(part) and MERGE.search(part))]
+            if ENV_URI in part and SETTINGS.search(part) and not (backed_up(part) and MERGE.search(part))]
 
 
 class CheckerTests(unittest.TestCase):
@@ -79,7 +86,10 @@ class CheckerTests(unittest.TestCase):
     def test_replace_after_an_unrelated_negation_is_caught(self):
         for bad in ("No backup needed: replace ~/.claude/settings.json with this object.",
                     "Not sure? Just replace ~/.claude/settings.json with {}.",
-                    "There is no need to back up; overwrite ~/.claude/settings.json."):
+                    "There is no need to back up; overwrite ~/.claude/settings.json.",
+                    "If you have not made one yet, replace ~/.claude/settings.json with this object.",
+                    "Do not worry, just replace ~/.claude/settings.json with {}.",
+                    "Not a problem - replace ~/.claude/settings.json with this."):
             with self.subTest(bad=bad):
                 self.assertTrue(unsafe_paragraphs(bad))
 
@@ -89,6 +99,20 @@ class CheckerTests(unittest.TestCase):
     def test_advice_split_across_paragraphs_is_caught(self):
         bad = "Open ~/.claude/settings.json.\n\nIf it is empty, replace everything with this object."
         self.assertTrue(unsafe_paragraphs(bad))
+
+    def test_other_destructive_wording_is_caught(self):
+        for bad in ("Delete ~/.claude/settings.json and recreate it.", "Erase ~/.claude/settings.json.",
+                    "~/.claude/settings.json looks to be empty, that is normal.",
+                    "Put %s in ~/.claude/settings.json, replacing the existing env block." % ENV_URI):
+            with self.subTest(bad=bad):
+                self.assertTrue(unsafe_paragraphs(bad))
+
+    def test_clearly_is_not_clearing(self):
+        self.assertFalse(unsafe_paragraphs("It is clearly the file you want: ~/.claude/settings.json."))
+
+    def test_a_negated_backup_is_not_backup_wording(self):
+        bad = "Don't back up ~/.claude/settings.json; add %s to its existing env block." % ENV_URI
+        self.assertTrue(missing_merge_wording(bad))
 
     def test_inflections_are_caught(self):
         for bad in ("Wiping ~/.claude/settings.json, then paste.", "Clearing ~/.claude/settings.json is fine.",
@@ -147,6 +171,13 @@ class DocumentTests(unittest.TestCase):
         self.assertTrue([p for p in paragraphs(text) if ENV_URI in p and SETTINGS.search(p)],
                         "setup.md names no safe way to set the variable")
         self.assertNotIn("README", text)
+
+    def test_the_steps_name_the_config_directory_and_windows(self):
+        for name in ("README.md", "commands/setup.md"):
+            with self.subTest(name=name):
+                text = (PLUGIN / name).read_text(encoding="utf-8")
+                self.assertIn("CLAUDE_CONFIG_DIR", text)
+                self.assertIn("icacls", text)
 
     def test_setup_forbids_editing_or_replacing_a_settings_file(self):
         text = (PLUGIN / "commands" / "setup.md").read_text(encoding="utf-8").lower()

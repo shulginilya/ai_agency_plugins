@@ -30,8 +30,10 @@ replacing or overwriting a Claude settings file (`~/.claude/settings.json` or a 
 never edit a settings file yourself: it holds the user's hooks, permissions and plugins, and a file
 that looks empty rarely is.
 
-If the user would rather set `AI_AGENCY_MEMORY_URI` in `~/.claude/settings.json`, give them these
-steps to do themselves: back the file up (`cp ~/.claude/settings.json ~/.claude/settings.json.bak`),
-add the one key to its existing `env` block (creating only that block if there is none) and keep
-everything else as it is, then `chmod 600 ~/.claude/settings.json`, restart Claude Code and run
-`/memory:setup` again.
+If the user would rather set `AI_AGENCY_MEMORY_URI` in `settings.json` in their Claude config
+directory (`$CLAUDE_CONFIG_DIR`, or `~/.claude` by default), give them these steps to do themselves:
+back the file up (`cp ~/.claude/settings.json ~/.claude/settings.json.bak`), add the one key to its
+existing `env` block (creating only that block if there is none) and keep everything else as it is,
+make the file private (`chmod 600 ~/.claude/settings.json` on macOS and Linux;
+`icacls "$HOME\.claude\settings.json" /inheritance:r /grant:r "${env:USERNAME}:F"` in Windows
+PowerShell), then restart Claude Code and run `/memory:setup` again.

@@ -44,11 +44,14 @@ waits up to 7 seconds in all for it, however many addresses the host has.
 `AI_AGENCY_MEMORY_URI`, when set to a Postgres string, is used instead of the
 file, and nothing is asked or saved.
 
-To set `AI_AGENCY_MEMORY_URI` for Claude Code, first back up `~/.claude/settings.json`
+To set `AI_AGENCY_MEMORY_URI` for Claude Code, use `settings.json` in your Claude config
+directory (`$CLAUDE_CONFIG_DIR`, or `~/.claude` by default). First back up the file
 (`cp ~/.claude/settings.json ~/.claude/settings.json.bak`), then add the one key to the existing
 `env` block, creating only that block if the file has none, and keep everything else as it is. Do not
 replace the file: it holds your hooks, permissions and plugins, and one that looks empty rarely is.
-The file then holds the password, so keep it private (`chmod 600 ~/.claude/settings.json`).
+The file then holds the password, so keep it private: `chmod 600 ~/.claude/settings.json` on macOS
+and Linux, `icacls "$HOME\.claude\settings.json" /inheritance:r /grant:r "${env:USERNAME}:F"` in
+Windows PowerShell.
 
 To use a second machine, install the plugin there and give setup the same
 string.
