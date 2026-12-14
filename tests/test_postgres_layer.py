@@ -338,7 +338,18 @@ class MigrationFileTests(Temp):
                  "  LEFT JOIN (SELECT id FROM registry.c) c ON true, registry.d AS d(x, y), (SELECT 1) s,\n"
                  "  LATERAL registry.f(a.id) l, registry.e TABLESAMPLE SYSTEM (10) REPEATABLE (1), registry.g;\n"
                  "CREATE VIEW registry.k AS SELECT trim('(') AS t FROM registry.a;\n"
-                 "CREATE FUNCTION registry.one() RETURNS int LANGUAGE sql AS 'SELECT count(*) FROM registry.a';\n")
+                 "CREATE FUNCTION registry.one() RETURNS int LANGUAGE sql AS 'SELECT count(*) FROM registry.a';\n"
+                 # ON in a string is text; a join's ON, however nested, is a condition
+                 "INSERT INTO registry.s (k, v) VALUES ('mode', 'log on startup'), ($$x$$, $$turned on$$);\n"
+                 "CREATE TABLE registry.h (id int, note text DEFAULT 'on hold');\n"
+                 "CREATE FUNCTION registry.two() RETURNS int LANGUAGE sql AS\n"
+                 "  'SELECT count(*) FROM registry.a a JOIN registry.b b ON a.id = b.id';\n"
+                 "INSERT INTO registry.a (id) VALUES ('y') ON CONFLICT ON CONSTRAINT a_pkey DO NOTHING;\n"
+                 "CREATE VIEW registry.m AS SELECT * FROM registry.a JOIN registry.b JOIN registry.c ON true ON true\n"
+                 "  JOIN registry.d * ON true;\n"
+                 "CREATE RULE r AS ON UPDATE TO registry.a DO ALSO INSERT INTO registry.log VALUES (1);\n"
+                 "CREATE FUNCTION registry.three() RETURNS int LANGUAGE plpgsql AS $$ BEGIN -- users' rows\n"
+                 "  RETURN (SELECT count(*) FROM registry.a); -- don't\nEND $$;\n")
         self.assertEqual(pgmigrate.outside(good, "registry"), [])
         self.assertEqual(pgmigrate.outside('CREATE TABLE IF NOT EXISTS "user".a (id text);', "user"), [])
         for bad in ("CREATE TABLE memories (id text);", "CREATE TABLE public.x (id text);",
@@ -380,7 +391,19 @@ class MigrationFileTests(Temp):
                     "CREATE VIEW registry.v AS SELECT * FROM generate_series(1, 2) g, public.u;",
                     "CREATE VIEW registry.v AS SELECT * FROM public.f(1);",
                     # a function body written as a quoted string is SQL too
-                    "CREATE FUNCTION registry.f() RETURNS int LANGUAGE sql AS 'SELECT 1 FROM public.u';"):
+                    "CREATE FUNCTION registry.f() RETURNS int LANGUAGE sql AS 'SELECT 1 FROM public.u';",
+                    # an apostrophe in a comment inside a body, or an E-string, hides nothing
+                    "CREATE FUNCTION registry.f() RETURNS int LANGUAGE sql AS $$ -- don't\n"
+                    " SELECT count(*) FROM public.u; -- it's\n$$;",
+                    "CREATE FUNCTION registry.f() RETURNS int LANGUAGE plpgsql AS $$ BEGIN -- users' rows\n"
+                    " RETURN (SELECT count(*) FROM public.u); -- don't\nEND $$;",
+                    "CREATE FUNCTION registry.f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN\n"
+                    " UPDATE public.x SET y = 1; END $$;",
+                    "INSERT INTO registry.t SELECT E'\\'', x FROM public.u WHERE y = 'z';",
+                    # a rule's table follows TO, whatever the event
+                    "CREATE RULE r AS ON UPDATE TO public.x DO ALSO INSERT INTO registry.log VALUES (1);",
+                    "CREATE RULE r AS ON DELETE TO public.x DO ALSO INSERT INTO registry.log VALUES (1);",
+                    "CREATE OR REPLACE RULE r AS ON SELECT TO public.x DO INSTEAD SELECT 1;"):
             self.assertTrue(pgmigrate.outside(bad, "registry"), bad)
 
 
