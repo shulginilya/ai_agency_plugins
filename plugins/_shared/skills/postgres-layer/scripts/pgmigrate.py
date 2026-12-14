@@ -124,43 +124,90 @@ _TARGETS = [re.compile(pattern, re.IGNORECASE) for pattern in (
     + _NAME,
     r"^\s*UPDATE\s+(?:ONLY\s+)?" + _NAME,
 )]
-# ON names a table only in an index, a trigger or a comment; a join's ON is a condition
-_ON_KINDS = re.compile(r"(?i)^(CREATE\s+(?:UNIQUE\s+)?INDEX|CREATE\s+(?:CONSTRAINT\s+)?TRIGGER|COMMENT\s+ON)\b")
-_ON = re.compile(r"\bON\s+(?!DELETE\b|UPDATE\b|COMMIT\b)(?:TABLE\s+|COLUMN\s+)?" + _NAME, re.IGNORECASE)
-_TOKEN = re.compile(r'"[^"]*"|[\w$]+|\S')
+_ON = re.compile(r"\bON\s+(?!DELETE\b|UPDATE\b|COMMIT\b|CONFLICT\b)(?:TABLE\s+|COLUMN\s+)?" + _NAME, re.IGNORECASE)
+_TOKEN = re.compile(r"""'(?:[^']|'')*'|"[^"]*"|[\w$]+|\S""")  # a quoted string or name is one token
 _NOT_TABLE = ("extract", "substring", "trim", "overlay", "position")  # FROM inside these is an argument
-_RELATION = re.compile(r'\s*(?:ONLY\s+)?([\w$."]+)(\s*\()?')
-_ALIAS = re.compile(r'\s+(?:AS\s+)?(?!(?:WHERE|JOIN|ON|USING|GROUP|ORDER|LIMIT|LEFT|RIGHT|INNER|FULL|CROSS|NATURAL|'
-                    r'UNION|EXCEPT|INTERSECT|HAVING|WINDOW|RETURNING|FOR|LATERAL)\b)[\w$]+', re.IGNORECASE)
+_CLAUSE = {"WHERE", "JOIN", "ON", "USING", "GROUP", "ORDER", "LIMIT", "OFFSET", "LEFT", "RIGHT", "INNER", "FULL",
+           "CROSS", "NATURAL", "UNION", "EXCEPT", "INTERSECT", "HAVING", "WINDOW", "RETURNING", "FOR", "LATERAL",
+           "TABLESAMPLE", "REPEATABLE", "SET", "VALUES", "SELECT", "DO", "WITH", "FETCH"}
 
 
-def _relations(statement: str) -> List[str]:
-    """The tables a statement reads after FROM or JOIN, each one of a comma list. Not a FROM in IS DISTINCT
-    FROM, nor one inside EXTRACT(), substring() and the like, nor a function such as generate_series()."""
-    found, opened, previous = [], [], ""
-    for token in _TOKEN.finditer(statement):
-        word = token.group(0)
-        if word == "(":
-            opened.append(previous.lower())
-        elif word == ")":
+def _word(token: str) -> bool:
+    return token[0] == '"' or token[0].isalnum() or token[0] in "_$"
+
+
+def _closing(tokens: List[str], at: int) -> int:
+    """The index just past the ) that closes the ( at tokens[at]."""
+    depth = 0
+    for index in range(at, len(tokens)):
+        depth += {"(": 1, ")": -1}.get(tokens[index], 0)
+        if depth == 0:
+            return index + 1
+    return len(tokens)
+
+
+def _relations(statement: str):
+    """The tables a statement reads after FROM or JOIN, every item of a comma list included, and the places
+    of the ON that is a join's condition. Not the FROM of IS DISTINCT FROM or inside EXTRACT() and the like;
+    a function after FROM counts as a table when it names a schema."""
+    matches = list(_TOKEN.finditer(statement))
+    tokens = [match.group(0) for match in matches]
+    found, join_on, opened = [], set(), []
+    for index, token in enumerate(tokens):
+        upper = token.upper()
+        if token.startswith("'") and index and tokens[index - 1].upper() == "AS":  # a function body
+            found.extend(_relations(token[1:-1].replace("''", "'"))[0])
+        elif token == "(":
+            opened.append(tokens[index - 1].lower() if index else "")
+        elif token == ")":
             opened = opened[:-1]
-        elif word.upper() in ("FROM", "JOIN") and previous.upper() != "DISTINCT" \
+        elif upper in ("FROM", "JOIN") and (index == 0 or tokens[index - 1].upper() != "DISTINCT") \
                 and not (opened and opened[-1] in _NOT_TABLE):
-            at = token.end()
-            while True:
-                relation = _RELATION.match(statement, at)
-                if not relation or relation.group(2):  # a subquery or a function call: no table here
+            at = index + 1
+            while at < len(tokens):
+                while at < len(tokens) and tokens[at].upper() in ("ONLY", "LATERAL"):
+                    at += 1
+                if at < len(tokens) and tokens[at] == "(":  # a subquery: the walk reads its own FROM
+                    at = _closing(tokens, at)
+                elif at < len(tokens) and _word(tokens[at]) and tokens[at].upper() not in _CLAUSE:
+                    name = tokens[at]
+                    at += 1
+                    while at + 1 < len(tokens) and tokens[at] == "." and _word(tokens[at + 1]):
+                        name += "." + tokens[at + 1]
+                        at += 2
+                    if at < len(tokens) and tokens[at] == "(":  # a function
+                        at = _closing(tokens, at)
+                        if "." in name:
+                            found.append(name)
+                    else:
+                        found.append(name)
+                else:
                     break
-                found.append(relation.group(1))
-                at = relation.end()
-                alias = _ALIAS.match(statement, at)
-                at = alias.end() if alias else at
-                comma = re.compile(r"\s*,").match(statement, at)
-                if not comma or word.upper() == "JOIN":
-                    break
-                at = comma.end()
-        previous = word
-    return found
+                if at < len(tokens) and tokens[at].upper() == "TABLESAMPLE":
+                    at += 2
+                    if at < len(tokens) and tokens[at] == "(":
+                        at = _closing(tokens, at)
+                    if at < len(tokens) and tokens[at].upper() == "REPEATABLE":
+                        at = _closing(tokens, at + 1)
+                if at < len(tokens) and tokens[at].upper() == "AS":
+                    at += 1
+                if at < len(tokens) and _word(tokens[at]) and tokens[at].upper() not in _CLAUSE:
+                    at += 1  # an alias
+                    if at < len(tokens) and tokens[at] == "(":
+                        at = _closing(tokens, at)  # its column names
+                if upper == "JOIN" and at < len(tokens) and tokens[at].upper() == "ON":
+                    join_on.add(matches[at].start())
+                    depth = 0  # the condition runs to the next comma or clause at this level
+                    at += 1
+                    while at < len(tokens) and not (depth == 0 and (tokens[at] in (",", ")") or tokens[at].upper()
+                                                                    in _CLAUSE - {"ON"})):
+                        depth += {"(": 1, ")": -1}.get(tokens[at], 0)
+                        at += 1
+                if at < len(tokens) and tokens[at] == ",":
+                    at += 1
+                    continue
+                break
+    return found, join_on
 
 
 def outside(text: str, schema: str) -> List[str]:
@@ -176,9 +223,9 @@ def outside(text: str, schema: str) -> List[str]:
             continue
         # the schema itself only where SCHEMA names it: anywhere else a bare name goes through search_path
         schemas = _SCHEMA.findall(statement)
-        names = [name for pattern in _TARGETS for name in pattern.findall(statement)] + _relations(statement)
-        if _ON_KINDS.match(statement):
-            names += _ON.findall(statement)
+        relations, join_on = _relations(statement)
+        names = [name for pattern in _TARGETS for name in pattern.findall(statement)] + relations
+        names += [match.group(1) for match in _ON.finditer(statement) if match.start() not in join_on]
         if (not (names or schemas) or any(name not in (schema, quoted) for name in schemas)
                 or any(not name.startswith((schema + ".", quoted + ".")) for name in names)):
             found.append(statement)

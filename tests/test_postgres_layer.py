@@ -330,7 +330,15 @@ class MigrationFileTests(Temp):
                  "INSERT INTO registry.n (i) SELECT g FROM generate_series(1, 10) g;\n"
                  "CREATE VIEW registry.z AS SELECT * FROM registry.a x, registry.b AS y, ONLY registry.c;\n"
                  "INSERT INTO registry.t (x) VALUES (E'it\\'s; fine');\n"
-                 "CREATE TABLE registry.d (a$b$ int, c text);\n")
+                 "CREATE TABLE registry.d (a$b$ int, c text);\n"
+                 "INSERT INTO registry.a (id) VALUES ('x') ON CONFLICT (id) DO NOTHING;\n"
+                 "CREATE OR REPLACE TRIGGER t2 AFTER INSERT ON registry.a FOR EACH ROW EXECUTE FUNCTION registry.f();\n"
+                 "CREATE POLICY p ON registry.a USING (true);\n"
+                 "CREATE VIEW registry.j AS SELECT * FROM registry.a a JOIN registry.b b ON a.b = b.id\n"
+                 "  LEFT JOIN (SELECT id FROM registry.c) c ON true, registry.d AS d(x, y), (SELECT 1) s,\n"
+                 "  LATERAL registry.f(a.id) l, registry.e TABLESAMPLE SYSTEM (10) REPEATABLE (1), registry.g;\n"
+                 "CREATE VIEW registry.k AS SELECT trim('(') AS t FROM registry.a;\n"
+                 "CREATE FUNCTION registry.one() RETURNS int LANGUAGE sql AS 'SELECT count(*) FROM registry.a';\n")
         self.assertEqual(pgmigrate.outside(good, "registry"), [])
         self.assertEqual(pgmigrate.outside('CREATE TABLE IF NOT EXISTS "user".a (id text);', "user"), [])
         for bad in ("CREATE TABLE memories (id text);", "CREATE TABLE public.x (id text);",
@@ -355,7 +363,24 @@ class MigrationFileTests(Temp):
                     "CREATE VIEW registry.v AS SELECT * FROM registry.a a, public.users u;",
                     # an escaped quote in an E-string, or a $ inside a name, must not hide the next statement
                     "INSERT INTO registry.t (x) VALUES (E'\\''); ALTER ROLE app SUPERUSER; -- '\n",
-                    "CREATE TABLE registry.t (a$b$ int); ALTER ROLE app SUPERUSER; -- $b$\n"):
+                    "CREATE TABLE registry.t (a$b$ int); ALTER ROLE app SUPERUSER; -- $b$\n",
+                    # ON names the table of a trigger, policy or rule; an event trigger is database-wide
+                    "CREATE OR REPLACE TRIGGER t AFTER INSERT ON public.x FOR EACH ROW EXECUTE FUNCTION registry.f();",
+                    "CREATE POLICY p ON public.x USING (EXISTS (SELECT 1 FROM registry.a));",
+                    "CREATE RULE r AS ON INSERT TO public.x DO INSTEAD INSERT INTO registry.log VALUES (1);",
+                    "CREATE EVENT TRIGGER e ON ddl_command_start EXECUTE FUNCTION registry.f();",
+                    # a ( inside a string, or any shape of FROM item before a comma, hides no table
+                    "CREATE VIEW registry.v AS SELECT trim('(') FROM public.u;",
+                    "CREATE VIEW registry.v AS SELECT substring(x, '^\\(') AS s FROM public.u;",
+                    "CREATE VIEW registry.v AS SELECT * FROM (SELECT 1) s, public.u;",
+                    "CREATE VIEW registry.v AS SELECT * FROM registry.a a, LATERAL (SELECT 1) s, public.users;",
+                    "CREATE VIEW registry.v AS SELECT * FROM registry.a AS a(x, y), public.u;",
+                    "CREATE VIEW registry.v AS SELECT * FROM registry.a TABLESAMPLE SYSTEM (10), public.u;",
+                    "CREATE VIEW registry.v AS SELECT * FROM registry.a JOIN registry.b ON true, public.u;",
+                    "CREATE VIEW registry.v AS SELECT * FROM generate_series(1, 2) g, public.u;",
+                    "CREATE VIEW registry.v AS SELECT * FROM public.f(1);",
+                    # a function body written as a quoted string is SQL too
+                    "CREATE FUNCTION registry.f() RETURNS int LANGUAGE sql AS 'SELECT 1 FROM public.u';"):
             self.assertTrue(pgmigrate.outside(bad, "registry"), bad)
 
 
