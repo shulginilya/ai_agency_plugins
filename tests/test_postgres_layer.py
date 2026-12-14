@@ -303,6 +303,13 @@ class MigrationFileTests(Temp):
             pgmigrate.migrations(self.root / "nowhere")
         self.assertIn("nowhere", str(caught.exception))
 
+    def test_statements_split_only_outside_quotes_and_comments(self):
+        text = ("CREATE TABLE registry.a (id text DEFAULT 'a;b'); CREATE TABLE \"x;y\".b (id text);\n"
+                "-- gone; really\n/* also ; gone */ CREATE FUNCTION registry.f() RETURNS int AS $f$ SELECT 1; $f$;")
+        self.assertEqual(pgmigrate.statements(text), [
+            "CREATE TABLE registry.a (id text DEFAULT 'a;b')", 'CREATE TABLE "x;y".b (id text)',
+            "CREATE FUNCTION registry.f() RETURNS int AS $f$ SELECT 1; $f$"])
+
     def test_outside_lists_what_reaches_beyond_the_schema(self):
         good = ("CREATE TABLE IF NOT EXISTS registry.a (id text PRIMARY KEY,\n"
                 "  b text REFERENCES registry.b (id) ON DELETE CASCADE);\n"
@@ -311,15 +318,29 @@ class MigrationFileTests(Temp):
                  "INSERT INTO registry.a (id) VALUES ('x');\nUPDATE registry.a SET b = NULL;\n"
                  "ALTER TABLE registry.a ADD COLUMN c text;\nCOMMENT ON TABLE registry.a IS 'x';\n"
                  "CREATE TRIGGER t BEFORE INSERT OR UPDATE ON registry.a FOR EACH ROW "
-                 "EXECUTE FUNCTION registry.touch();\n")
+                 "EXECUTE FUNCTION registry.touch();\n"
+                 "CREATE FUNCTION registry.touch() RETURNS trigger LANGUAGE plpgsql AS $$\n"
+                 "BEGIN NEW.b := 'x;y'; RETURN NEW; END $$;\n"
+                 "CREATE SCHEMA IF NOT EXISTS registry; /* a ; inside a comment */ -- and here;\n")
         self.assertEqual(pgmigrate.outside(good, "registry"), [])
+        self.assertEqual(pgmigrate.outside('CREATE TABLE IF NOT EXISTS "user".a (id text);', "user"), [])
         for bad in ("CREATE TABLE memories (id text);", "CREATE TABLE public.x (id text);",
                     "DROP TABLE registry.a;", "SET search_path TO registry;", "DELETE FROM registry.a;",
                     "CREATE INDEX i ON other.a (b);", "CREATE TYPE status AS ENUM ('a');",
                     "INSERT INTO public.users VALUES (1);", "CREATE VIEW v AS SELECT 1;", "UPDATE other.t SET x = 1;",
                     "CREATE SEQUENCE s;", "ALTER TABLE public.x ADD COLUMN y text;",
                     "CREATE TRIGGER t BEFORE INSERT OR UPDATE ON public.x FOR EACH ROW EXECUTE FUNCTION registry.f();",
-                    "GRANT ALL ON registry.a TO PUBLIC;"):
+                    "GRANT ALL ON registry.a TO PUBLIC;", "ALTER SCHEMA registry RENAME TO other;",
+                    "LOCK TABLE registry.a;",
+                    # a second statement on the same line, or after a trailing comment
+                    "CREATE TABLE registry.t (id int); ALTER ROLE app SUPERUSER;",
+                    "UPDATE registry.t SET x = 1; COPY registry.t TO PROGRAM 'id';",
+                    "CREATE TABLE registry.t (id int); -- x\nCREATE EXTENSION dblink;",
+                    # a bare name equal to the schema resolves through search_path, not into the schema
+                    "CREATE TABLE registry (id int);", "INSERT INTO registry VALUES (1);",
+                    # another schema's data read into this one
+                    "CREATE TABLE registry.t AS SELECT * FROM public.users;",
+                    "CREATE VIEW registry.v AS SELECT * FROM registry.a JOIN other.b USING (id);"):
             self.assertTrue(pgmigrate.outside(bad, "registry"), bad)
 
 
@@ -367,13 +388,17 @@ class ValidatorTests(unittest.TestCase):
         for schema, record in (({"type": "string", "format": "email"}, "x"),
                                ({"type": "object", "properties": {"x": {"typo": 1}}}, {}),
                                ({"type": "object", "additionalProperties": {"type": "string"}}, {"a": 1}),
-                               ({"type": "number"}, 1), ({"type": ["string", "null"]}, "x")):
+                               ({"type": "number"}, 1), ({"type": ["string", "null"]}, "x"),
+                               ({"type": "array", "items": {"format": "email"}}, [])):
             with self.subTest(schema=schema), self.assertRaises(ValueError):
                 jsonschema_lite.errors(schema, record)
 
     def test_enum_compares_types_too(self):
         self.assertEqual(jsonschema_lite.errors({"enum": [1]}, True), [": not one of 1"])
         self.assertEqual(jsonschema_lite.errors({"enum": [1]}, 1), [])
+        self.assertEqual(jsonschema_lite.errors({"enum": [[1]]}, [True]), [": not one of [1]"])
+        self.assertEqual(jsonschema_lite.errors({"enum": [{"a": 0}]}, {"a": False}), [': not one of {"a": 0}'])
+        self.assertEqual(jsonschema_lite.errors({"enum": [[1, {"a": "b"}]]}, [1, {"a": "b"}]), [])
 
     def test_validate_raises_with_every_problem(self):
         with self.assertRaises(jsonschema_lite.Invalid) as caught:

@@ -63,19 +63,45 @@ def migrations(folder: Path) -> List[Tuple[str, str, str, str]]:
     return out
 
 
+_DOLLAR = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
+
+
 def statements(text: str) -> List[str]:
-    """A migration file's statements, for a static check of what a migration touches: each ends with a
-    semicolon at the end of a line, and comment lines are dropped. The runner applies each file whole."""
-    lines = [line for line in text.splitlines() if not line.lstrip().startswith("--")]
-    out, current = [], []
-    for line in lines:
-        current.append(line)
-        if line.rstrip().endswith(";"):
-            statement = "\n".join(current).strip()[:-1].strip()
+    """A migration file's statements, for a static check of what a migration touches: split at each
+    semicolon outside quotes ('...', "...", $tag$...$tag$) and comments, with the comments dropped. The
+    runner applies each file whole."""
+    out, current, i = [], [], 0
+    while i < len(text):
+        char, pair = text[i], text[i:i + 2]
+        if pair == "--":
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+        elif pair == "/*":
+            end = text.find("*/", i + 2)
+            i = len(text) if end < 0 else end + 2
+            current.append(" ")
+        elif char in "'\"":
+            end = text.find(char, i + 1)
+            while end >= 0 and text[end + 1:end + 2] == char:  # a doubled quote stays inside
+                end = text.find(char, end + 2)
+            end = len(text) if end < 0 else end + 1
+            current.append(text[i:end])
+            i = end
+        elif char == "$" and _DOLLAR.match(text, i):
+            tag = _DOLLAR.match(text, i).group(0)
+            end = text.find(tag, i + len(tag))
+            end = len(text) if end < 0 else end + len(tag)
+            current.append(text[i:end])
+            i = end
+        elif char == ";":
+            statement = "".join(current).strip()
             if statement:
                 out.append(statement)
-            current = []
-    rest = "\n".join(current).strip()
+            current, i = [], i + 1
+        else:
+            current.append(char)
+            i += 1
+    rest = "".join(current).strip()
     if rest:
         out.append(rest)
     return out
@@ -83,11 +109,13 @@ def statements(text: str) -> List[str]:
 
 _KINDS = re.compile(r"(?i)^(CREATE|ALTER\s+TABLE|COMMENT\s+ON|INSERT\s+INTO|UPDATE)\b")
 _NAME = r"(?!ON\b|CASCADE\b|NULL\b)([\w.\"]+)"
+_SCHEMA = re.compile(r"\bSCHEMA(?:\s+IF\s+NOT\s+EXISTS)?\s+" + _NAME, re.IGNORECASE)
 _TARGETS = [re.compile(pattern, re.IGNORECASE) for pattern in (
-    r"\b(?:SCHEMA|TABLE|VIEW|TYPE|SEQUENCE|FUNCTION|PROCEDURE|REFERENCES|INTO)(?:\s+IF\s+(?:NOT\s+)?EXISTS)?\s+"
+    r"\b(?:TABLE|VIEW|TYPE|SEQUENCE|FUNCTION|PROCEDURE|REFERENCES|INTO)(?:\s+IF\s+(?:NOT\s+)?EXISTS)?\s+"
     + _NAME,
     r"^\s*UPDATE\s+(?:ONLY\s+)?" + _NAME,
     r"\bON\s+(?!DELETE\b|UPDATE\b|COMMIT\b)(?:TABLE\s+|COLUMN\s+)?" + _NAME,
+    r"\b(?:FROM|JOIN)\s+" + _NAME,
 )]
 
 
@@ -102,9 +130,10 @@ def outside(text: str, schema: str) -> List[str]:
                 or re.search(r"(?i)\b(DROP|TRUNCATE|(?<!ON )DELETE|GRANT|REVOKE|search_path)\b", statement)):
             found.append(statement)
             continue
+        # the schema itself only where SCHEMA names it: anywhere else a bare name goes through search_path
+        owned = [name for name in _SCHEMA.findall(statement) if name in (schema, quoted)]
         names = [name for pattern in _TARGETS for name in pattern.findall(statement)]
-        if not names or any(name not in (schema, quoted) and not name.startswith((schema + ".", quoted + "."))
-                            for name in names):
+        if not (names or owned) or any(not name.startswith((schema + ".", quoted + ".")) for name in names):
             found.append(statement)
     return found
 

@@ -72,7 +72,14 @@ def _supported(schema: Any, path: str = "") -> None:
 
 
 def _same(value: Any, choice: Any) -> bool:
-    return type(value) is type(choice) and value == choice
+    """JSON equality: true is not 1, at any depth."""
+    if type(value) is not type(choice):
+        return False
+    if isinstance(value, list):
+        return len(value) == len(choice) and all(_same(a, b) for a, b in zip(value, choice))
+    if isinstance(value, dict):
+        return value.keys() == choice.keys() and all(_same(value[k], choice[k]) for k in value)
+    return value == choice
 
 
 def _check(schema: Dict[str, Any], value: Any, path: str, out: List[str]) -> None:
