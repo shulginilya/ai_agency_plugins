@@ -321,7 +321,16 @@ class MigrationFileTests(Temp):
                  "EXECUTE FUNCTION registry.touch();\n"
                  "CREATE FUNCTION registry.touch() RETURNS trigger LANGUAGE plpgsql AS $$\n"
                  "BEGIN NEW.b := 'x;y'; RETURN NEW; END $$;\n"
-                 "CREATE SCHEMA IF NOT EXISTS registry; /* a ; inside a comment */ -- and here;\n")
+                 "CREATE SCHEMA IF NOT EXISTS registry; /* a ; inside a comment */ -- and here;\n"
+                 # FROM that is not a table: in a comparison, inside a function call, a set-returning function
+                 "CREATE FUNCTION registry.stamp() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN\n"
+                 "  IF NEW.s IS DISTINCT FROM OLD.s THEN NEW.at := now(); END IF; RETURN NEW; END $$;\n"
+                 "CREATE VIEW registry.y AS SELECT EXTRACT(year FROM a.at) AS y, substring(a.id FROM 2) AS s,\n"
+                 "  trim(both 'x' FROM a.id) AS t FROM registry.a a JOIN registry.b AS b ON b.id = a.b;\n"
+                 "INSERT INTO registry.n (i) SELECT g FROM generate_series(1, 10) g;\n"
+                 "CREATE VIEW registry.z AS SELECT * FROM registry.a x, registry.b AS y, ONLY registry.c;\n"
+                 "INSERT INTO registry.t (x) VALUES (E'it\\'s; fine');\n"
+                 "CREATE TABLE registry.d (a$b$ int, c text);\n")
         self.assertEqual(pgmigrate.outside(good, "registry"), [])
         self.assertEqual(pgmigrate.outside('CREATE TABLE IF NOT EXISTS "user".a (id text);', "user"), [])
         for bad in ("CREATE TABLE memories (id text);", "CREATE TABLE public.x (id text);",
@@ -340,7 +349,13 @@ class MigrationFileTests(Temp):
                     "CREATE TABLE registry (id int);", "INSERT INTO registry VALUES (1);",
                     # another schema's data read into this one
                     "CREATE TABLE registry.t AS SELECT * FROM public.users;",
-                    "CREATE VIEW registry.v AS SELECT * FROM registry.a JOIN other.b USING (id);"):
+                    "CREATE VIEW registry.v AS SELECT * FROM registry.a JOIN other.b USING (id);",
+                    "ALTER TABLE registry.a SET SCHEMA public;",
+                    "CREATE VIEW registry.v AS SELECT * FROM registry.a, public.users;",
+                    "CREATE VIEW registry.v AS SELECT * FROM registry.a a, public.users u;",
+                    # an escaped quote in an E-string, or a $ inside a name, must not hide the next statement
+                    "INSERT INTO registry.t (x) VALUES (E'\\''); ALTER ROLE app SUPERUSER; -- '\n",
+                    "CREATE TABLE registry.t (a$b$ int); ALTER ROLE app SUPERUSER; -- $b$\n"):
             self.assertTrue(pgmigrate.outside(bad, "registry"), bad)
 
 
@@ -399,6 +414,8 @@ class ValidatorTests(unittest.TestCase):
         self.assertEqual(jsonschema_lite.errors({"enum": [[1]]}, [True]), [": not one of [1]"])
         self.assertEqual(jsonschema_lite.errors({"enum": [{"a": 0}]}, {"a": False}), [': not one of {"a": 0}'])
         self.assertEqual(jsonschema_lite.errors({"enum": [[1, {"a": "b"}]]}, [1, {"a": "b"}]), [])
+        self.assertEqual(jsonschema_lite.errors({"enum": [1.0]}, 1), [])  # one number in JSON
+        self.assertEqual(jsonschema_lite.errors({"enum": [2]}, 2.0), [])
 
     def test_validate_raises_with_every_problem(self):
         with self.assertRaises(jsonschema_lite.Invalid) as caught:

@@ -72,7 +72,11 @@ def _supported(schema: Any, path: str = "") -> None:
 
 
 def _same(value: Any, choice: Any) -> bool:
-    """JSON equality: true is not 1, at any depth."""
+    """JSON equality: true is not 1, at any depth, while 1 and 1.0 are one number."""
+    number = (int, float)
+    if isinstance(value, number) and isinstance(choice, number) and not isinstance(value, bool) \
+            and not isinstance(choice, bool):
+        return value == choice
     if type(value) is not type(choice):
         return False
     if isinstance(value, list):

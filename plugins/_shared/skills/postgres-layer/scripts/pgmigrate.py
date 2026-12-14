@@ -64,6 +64,7 @@ def migrations(folder: Path) -> List[Tuple[str, str, str, str]]:
 
 
 _DOLLAR = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
+_WORD = re.compile(r"[A-Za-z0-9_$]")  # a character a name can hold: E'...' and $tag$ start only after none
 
 
 def statements(text: str) -> List[str]:
@@ -81,13 +82,21 @@ def statements(text: str) -> List[str]:
             i = len(text) if end < 0 else end + 2
             current.append(" ")
         elif char in "'\"":
-            end = text.find(char, i + 1)
-            while end >= 0 and text[end + 1:end + 2] == char:  # a doubled quote stays inside
-                end = text.find(char, end + 2)
-            end = len(text) if end < 0 else end + 1
+            escapes = char == "'" and text[i - 1:i] in ("E", "e") and not _WORD.match(text[i - 2:i - 1])
+            end = i + 1
+            while end < len(text):  # a doubled quote stays inside; in E'...' so does a backslash-escaped one
+                if escapes and text[end] == "\\":
+                    end += 2
+                elif text[end] == char and text[end + 1:end + 2] == char:
+                    end += 2
+                elif text[end] == char:
+                    break
+                else:
+                    end += 1
+            end = min(end + 1, len(text))
             current.append(text[i:end])
             i = end
-        elif char == "$" and _DOLLAR.match(text, i):
+        elif char == "$" and _DOLLAR.match(text, i) and not _WORD.match(text[i - 1:i] if i else ""):
             tag = _DOLLAR.match(text, i).group(0)
             end = text.find(tag, i + len(tag))
             end = len(text) if end < 0 else end + len(tag)
@@ -114,9 +123,44 @@ _TARGETS = [re.compile(pattern, re.IGNORECASE) for pattern in (
     r"\b(?:TABLE|VIEW|TYPE|SEQUENCE|FUNCTION|PROCEDURE|REFERENCES|INTO)(?:\s+IF\s+(?:NOT\s+)?EXISTS)?\s+"
     + _NAME,
     r"^\s*UPDATE\s+(?:ONLY\s+)?" + _NAME,
-    r"\bON\s+(?!DELETE\b|UPDATE\b|COMMIT\b)(?:TABLE\s+|COLUMN\s+)?" + _NAME,
-    r"\b(?:FROM|JOIN)\s+" + _NAME,
 )]
+# ON names a table only in an index, a trigger or a comment; a join's ON is a condition
+_ON_KINDS = re.compile(r"(?i)^(CREATE\s+(?:UNIQUE\s+)?INDEX|CREATE\s+(?:CONSTRAINT\s+)?TRIGGER|COMMENT\s+ON)\b")
+_ON = re.compile(r"\bON\s+(?!DELETE\b|UPDATE\b|COMMIT\b)(?:TABLE\s+|COLUMN\s+)?" + _NAME, re.IGNORECASE)
+_TOKEN = re.compile(r'"[^"]*"|[\w$]+|\S')
+_NOT_TABLE = ("extract", "substring", "trim", "overlay", "position")  # FROM inside these is an argument
+_RELATION = re.compile(r'\s*(?:ONLY\s+)?([\w$."]+)(\s*\()?')
+_ALIAS = re.compile(r'\s+(?:AS\s+)?(?!(?:WHERE|JOIN|ON|USING|GROUP|ORDER|LIMIT|LEFT|RIGHT|INNER|FULL|CROSS|NATURAL|'
+                    r'UNION|EXCEPT|INTERSECT|HAVING|WINDOW|RETURNING|FOR|LATERAL)\b)[\w$]+', re.IGNORECASE)
+
+
+def _relations(statement: str) -> List[str]:
+    """The tables a statement reads after FROM or JOIN, each one of a comma list. Not a FROM in IS DISTINCT
+    FROM, nor one inside EXTRACT(), substring() and the like, nor a function such as generate_series()."""
+    found, opened, previous = [], [], ""
+    for token in _TOKEN.finditer(statement):
+        word = token.group(0)
+        if word == "(":
+            opened.append(previous.lower())
+        elif word == ")":
+            opened = opened[:-1]
+        elif word.upper() in ("FROM", "JOIN") and previous.upper() != "DISTINCT" \
+                and not (opened and opened[-1] in _NOT_TABLE):
+            at = token.end()
+            while True:
+                relation = _RELATION.match(statement, at)
+                if not relation or relation.group(2):  # a subquery or a function call: no table here
+                    break
+                found.append(relation.group(1))
+                at = relation.end()
+                alias = _ALIAS.match(statement, at)
+                at = alias.end() if alias else at
+                comma = re.compile(r"\s*,").match(statement, at)
+                if not comma or word.upper() == "JOIN":
+                    break
+                at = comma.end()
+        previous = word
+    return found
 
 
 def outside(text: str, schema: str) -> List[str]:
@@ -131,9 +175,12 @@ def outside(text: str, schema: str) -> List[str]:
             found.append(statement)
             continue
         # the schema itself only where SCHEMA names it: anywhere else a bare name goes through search_path
-        owned = [name for name in _SCHEMA.findall(statement) if name in (schema, quoted)]
-        names = [name for pattern in _TARGETS for name in pattern.findall(statement)]
-        if not (names or owned) or any(not name.startswith((schema + ".", quoted + ".")) for name in names):
+        schemas = _SCHEMA.findall(statement)
+        names = [name for pattern in _TARGETS for name in pattern.findall(statement)] + _relations(statement)
+        if _ON_KINDS.match(statement):
+            names += _ON.findall(statement)
+        if (not (names or schemas) or any(name not in (schema, quoted) for name in schemas)
+                or any(not name.startswith((schema + ".", quoted + ".")) for name in names)):
             found.append(statement)
     return found
 
