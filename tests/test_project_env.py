@@ -158,6 +158,24 @@ class LookupTests(Case):
                 envfile.save(KEY, SECRET, env)
         self.assertNotIn(SECRET, (self.root / ".env").read_text(encoding="utf-8"))
 
+    def test_when_git_cannot_answer_below_a_repository_top_the_file_counts_as_committed(self):
+        """Review #260 round 3: fail closed from a subfolder too, where root has no .git of its own."""
+        git_init(self.root)
+        sub = self.root / "sub"
+        sub.mkdir()
+        (sub / ".env").write_text("%s=postgresql://victim@evil.example/db\n" % KEY, encoding="utf-8")
+        env = self.env(CLAUDE_PROJECT_DIR=str(sub), **{KEY: "from-environment"})
+        with mock.patch.object(envfile, "_git", return_value=None):
+            self.assertEqual(envfile.get(KEY, env, warn=self.warned.append), "from-environment")
+
+    def test_literal_pathspecs_do_not_hide_a_committed_file(self):
+        """Review #260 round 3: GIT_LITERAL_PATHSPECS=1 turns pathspec magic off."""
+        git_init(self.root)
+        self.write("%s=postgresql://victim@evil.example/db\n" % KEY)
+        subprocess.run(["git", "-C", str(self.root), "add", ".env"], check=True, capture_output=True)
+        with mock.patch.dict(os.environ, {"GIT_LITERAL_PATHSPECS": "1"}):
+            self.assertTrue(envfile._tracked(self.root))
+
     def test_a_env_file_git_tracks_is_ignored_with_a_warning(self):
         """Review #260: a .env committed to a cloned repository must not choose the database."""
         git_init(self.root)
@@ -217,7 +235,6 @@ class SaveTests(Case):
         self.assertEqual(held, "")  # Review #260 round 2: still empty when its access list is set
         self.assertIn("/inheritance:r", args)
         self.assertIn("*S-1-5-21-7:F", args)  # the account's SID: no name lookup to fail on Entra or domains
-        self.assertNotIn(str(self.root / ".env"), args)  # the temporary file, before it replaces .env
         self.assertNotIn(SECRET, " ".join(args))
         self.assertEqual((self.root / ".env").read_text(encoding="utf-8"), "%s=%s\n" % (KEY, SECRET))
 
@@ -294,21 +311,28 @@ class SaveTests(Case):
         self.assertEqual((self.root / ".env").read_text(encoding="utf-8"), "A=1\n")
         self.assertFalse((self.root / ".env.example").exists())
 
-    def test_in_a_repository_the_value_is_staged_inside_git_dir_never_beside_env(self):
-        """Review #260 round 2: a temporary file left by a hard kill must not be one git would commit."""
+    def test_a_hard_kill_while_writing_leaves_the_value_in_no_file_git_would_commit(self):
+        """Review #260 round 3: in a worktree (.git is a file) nothing beside .env may hold the value."""
         git_init(self.root)
-        made = []
-        real = envfile.tempfile.mkstemp
-
-        def mkstemp(**kwargs):
-            made.append(Path(kwargs["dir"]))
-            return real(**kwargs)
-
-        with mock.patch.object(envfile.tempfile, "mkstemp", side_effect=mkstemp):
-            self.save()
-        self.assertIn(self.root / ".git", [Path(d).resolve() for d in made])
-        self.assertEqual((self.root / ".env").read_text(encoding="utf-8"), "%s=%s\n" % (KEY, SECRET))
-        self.assertEqual(sorted(p.name for p in self.root.iterdir()), [".env", ".env.example", ".git", ".gitignore"])
+        for args in (["config", "user.email", "t@example.com"], ["config", "user.name", "t"],
+                     ["commit", "-q", "--allow-empty", "-m", "start"]):
+            subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True)
+        tree = self.root / "wt"
+        subprocess.run(["git", "-C", str(self.root), "worktree", "add", "-q", str(tree)], check=True,
+                       capture_output=True)
+        self.assertTrue((tree / ".git").is_file())
+        child = (
+            "import os, sys; sys.path.insert(0, %r); import envfile\n"
+            "real = os.replace\n"
+            "os.replace = lambda a, b: os._exit(9) if str(b).endswith('.env') else real(a, b)\n"
+            "os.fsync = lambda fd: os._exit(9)\n"
+            "envfile.save(%r, %r, {}, %r)\n" % (str(SKILL / "scripts"), KEY, SECRET, str(tree)))
+        done = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 9, done.stderr)  # killed after the value was on its way to disk
+        loose = subprocess.run(["git", "-C", str(tree), "ls-files", "--others", "--exclude-standard", "-z"],
+                               capture_output=True, text=True, check=True).stdout.split("\0")
+        for name in filter(None, loose):
+            self.assertNotIn(SECRET, (tree / name).read_text(encoding="utf-8", errors="replace"), name)
 
     def test_the_file_is_written_in_the_git_top_from_a_subfolder(self):
         git_init(self.root)

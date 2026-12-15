@@ -64,10 +64,10 @@ def _tracked(root: Path) -> bool:
     """True when git already tracks root/.env in any case (.ENV is the same file on macOS and Windows), so
     .gitignore would not keep a value out of the next commit. In a repository git cannot answer for (missing,
     timed out, refusing a repository another account owns), it counts as tracked: never trusted, never written."""
-    found = _git(root, "ls-files", "--", ":(icase)" + FILE)
+    found = _git(root, "ls-files", "-z")  # no pathspec: its magic can be switched off (GIT_LITERAL_PATHSPECS)
     if found is None:
-        return (root / ".git").exists()
-    return bool(found.strip())
+        return any((folder / ".git").exists() for folder in (root, *root.resolve().parents))
+    return any(name.lower() == FILE for name in found.split("\0"))
 
 
 def project_root(env: Mapping[str, str] = os.environ, directory: Optional[Path] = None) -> Path:
@@ -215,30 +215,52 @@ def _icacls(args: List[str]) -> int:
         return 1
 
 
-def _write(file: Path, text: str, private: bool = False) -> None:
-    """Replace the file in one step. A private file (.env) is always readable by the user only, on Windows by
-    its access list, set before it takes the file's place; a public one (.gitignore, .env.example) keeps its mode,
-    or gets the usual one when new."""
-    if private:
-        mode = 0o600
-    else:
+def _write_private(file: Path, text: str) -> None:
+    """Write .env in place, made the user's own (mode 0600; on Windows its access list, granted to the account's
+    SID) before the value goes in. No temporary file: a process killed midway leaves the value only in .env,
+    which .gitignore already lists, never in a file beside it that git would commit."""
+    try:
         try:
-            mode = file.stat().st_mode & 0o777
-        except FileNotFoundError:
-            mode = _umask_mode()
-    # staged inside .git when there is one: a file a hard kill leaves there is never committed
-    staging = file.parent / ".git" if (file.parent / ".git").is_dir() else file.parent
-    handle, temporary = tempfile.mkstemp(dir=str(staging), prefix=file.name + ".")
+            handle = os.open(str(file), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+            created = True
+        except FileExistsError:
+            handle = os.open(str(file), os.O_WRONLY | getattr(os, "O_BINARY", 0))
+            created = False
+    except OSError as exc:
+        raise EnvFileError("could not write %s: %s" % (file, exc.strerror or type(exc).__name__))
+    try:
+        os.chmod(str(file), 0o600)
+        if WINDOWS:
+            sid = _user_sid()
+            if not sid or _icacls(["icacls", str(file), "/inheritance:r", "/grant:r", "*%s:F" % sid]) != 0:
+                raise EnvFileError("could not make %s readable by you only, so nothing was written to it" % file)
+        os.ftruncate(handle, 0)
+        os.write(handle, text.encode("utf-8"))
+        os.fsync(handle)
+    except EnvFileError:
+        os.close(handle)
+        handle = -1
+        if created:
+            os.unlink(str(file))
+        raise
+    except OSError as exc:
+        raise EnvFileError("could not write %s: %s" % (file, exc.strerror or type(exc).__name__))
+    finally:
+        if handle >= 0:
+            os.close(handle)
+
+
+def _write(file: Path, text: str) -> None:
+    """Replace a public file (.gitignore, .env.example) in one step, keeping its mode, or the usual one when new."""
+    try:
+        mode = file.stat().st_mode & 0o777
+    except FileNotFoundError:
+        mode = _umask_mode()
+    handle, temporary = tempfile.mkstemp(dir=str(file.parent), prefix=file.name + ".")
     try:
         with os.fdopen(handle, "w", encoding="utf-8", newline="") as out:
-            out.write("" if private and WINDOWS else text)
+            out.write(text)
         os.chmod(temporary, mode)
-        if private and WINDOWS:
-            sid = _user_sid()
-            if not sid or _icacls(["icacls", temporary, "/inheritance:r", "/grant:r", "*%s:F" % sid]) != 0:
-                raise EnvFileError("could not make %s readable by you only, so nothing was written to it" % file)
-            with open(temporary, "w", encoding="utf-8", newline="") as out:
-                out.write(text)
         os.replace(temporary, str(file))
     except OSError as exc:
         raise EnvFileError("could not write %s: %s" % (file, exc.strerror or type(exc).__name__))
@@ -291,7 +313,7 @@ def save(name: str, value: str, env: Mapping[str, str] = os.environ, directory: 
     text = _read_text(ignore)
     if not any(each.strip() in (FILE, "/" + FILE) for each in text.splitlines()):
         _write(ignore, _append(text, FILE))
-    _write(file, _with_key(_read_text(file), name, line), private=True)
+    _write_private(file, _with_key(_read_text(file), name, line))
 
     example = root / EXAMPLE
     text = _read_text(example)
