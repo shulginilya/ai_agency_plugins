@@ -24,9 +24,10 @@ python scripts/envfile.py keys  [--dir DIR]   # the keys it sets, never their va
   directory a script is given, else of `CLAUDE_PROJECT_DIR`, else of the working
   directory; outside git, that directory itself. Every script of a session finds
   the same file.
-- **Committed files are ignored:** a `.env` that git tracks came with the
-  repository, so it is skipped with a warning and never chooses where a plugin
-  connects.
+- **Committed files are ignored:** a `.env` that git tracks (in any case, so
+  `.ENV` too) came with the repository, so it is skipped with a warning and never
+  chooses where a plugin connects. In a repository git cannot answer for, it
+  counts as committed.
 - **The order:** `.env` always wins. A key it lacks, or leaves empty, comes from
   the process environment, then from the plugin's own saved config file when it
   has one.

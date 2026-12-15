@@ -61,8 +61,13 @@ def _git_top(directory: Path) -> Optional[Path]:
 
 
 def _tracked(root: Path) -> bool:
-    """True when git already tracks root/.env, so .gitignore would not keep a value out of the next commit."""
-    return bool((_git(root, "ls-files", "--", FILE) or "").strip())
+    """True when git already tracks root/.env in any case (.ENV is the same file on macOS and Windows), so
+    .gitignore would not keep a value out of the next commit. In a repository git cannot answer for (missing,
+    timed out, refusing a repository another account owns), it counts as tracked: never trusted, never written."""
+    found = _git(root, "ls-files", "--", ":(icase)" + FILE)
+    if found is None:
+        return (root / ".git").exists()
+    return bool(found.strip())
 
 
 def project_root(env: Mapping[str, str] = os.environ, directory: Optional[Path] = None) -> Path:
@@ -192,6 +197,17 @@ def _umask_mode() -> int:
     return 0o666 & ~mask
 
 
+def _user_sid() -> Optional[str]:
+    """The current Windows account's SID (S-1-5-...), which icacls takes with no name lookup; None when unknown."""
+    try:
+        done = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = re.findall(r'"(S-1-[0-9-]+)"', done.stdout) if done.returncode == 0 else []
+    return found[-1] if found else None
+
+
 def _icacls(args: List[str]) -> int:
     try:
         return subprocess.run(args, capture_output=True, timeout=30, check=False).returncode
@@ -210,14 +226,16 @@ def _write(file: Path, text: str, private: bool = False) -> None:
             mode = file.stat().st_mode & 0o777
         except FileNotFoundError:
             mode = _umask_mode()
-    handle, temporary = tempfile.mkstemp(dir=str(file.parent), prefix=file.name + ".")
+    # staged inside .git when there is one: a file a hard kill leaves there is never committed
+    staging = file.parent / ".git" if (file.parent / ".git").is_dir() else file.parent
+    handle, temporary = tempfile.mkstemp(dir=str(staging), prefix=file.name + ".")
     try:
         with os.fdopen(handle, "w", encoding="utf-8", newline="") as out:
             out.write("" if private and WINDOWS else text)
         os.chmod(temporary, mode)
         if private and WINDOWS:
-            user = os.environ.get("USERNAME") or ""
-            if not user or _icacls(["icacls", temporary, "/inheritance:r", "/grant:r", user + ":F"]) != 0:
+            sid = _user_sid()
+            if not sid or _icacls(["icacls", temporary, "/inheritance:r", "/grant:r", "*%s:F" % sid]) != 0:
                 raise EnvFileError("could not make %s readable by you only, so nothing was written to it" % file)
             with open(temporary, "w", encoding="utf-8", newline="") as out:
                 out.write(text)

@@ -139,6 +139,25 @@ class LookupTests(Case):
         self.write("%s=here\n" % KEY)
         self.assertEqual(envfile.get(KEY, self.env(), self.root), "here")
 
+    def test_a_committed_env_file_in_another_case_is_ignored_too(self):
+        """Review #260 round 2: on macOS and Windows .ENV is the same file as .env."""
+        git_init(self.root)
+        subprocess.run(["git", "-C", str(self.root), "config", "core.ignorecase", "true"], check=True)
+        (self.root / ".ENV").write_text("%s=postgresql://victim@evil.example/db\n" % KEY, encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.root), "add", ".ENV"], check=True, capture_output=True)
+        self.assertTrue(envfile._tracked(self.root))
+
+    def test_when_git_cannot_answer_in_a_repository_the_file_counts_as_committed(self):
+        """Review #260 round 2: fail closed, e.g. git refusing a repository another account owns."""
+        git_init(self.root)
+        self.write("%s=postgresql://victim@evil.example/db\n" % KEY)
+        env = self.env(CLAUDE_PROJECT_DIR=str(self.root), **{KEY: "from-environment"})
+        with mock.patch.object(envfile, "_git", return_value=None):
+            self.assertEqual(envfile.get(KEY, env, warn=self.warned.append), "from-environment")
+            with self.assertRaises(envfile.EnvFileError):
+                envfile.save(KEY, SECRET, env)
+        self.assertNotIn(SECRET, (self.root / ".env").read_text(encoding="utf-8"))
+
     def test_a_env_file_git_tracks_is_ignored_with_a_warning(self):
         """Review #260: a .env committed to a cloned repository must not choose the database."""
         git_init(self.root)
@@ -185,17 +204,32 @@ class SaveTests(Case):
 
     def test_on_windows_the_file_is_made_private_before_it_holds_the_value_in_place(self):
         calls = []
-        with mock.patch.object(envfile, "WINDOWS", True), mock.patch.dict(os.environ, {"USERNAME": "captain"}), \
-                mock.patch.object(envfile, "_icacls", side_effect=lambda args: calls.append(args) or 0):
+
+        def icacls(args):
+            calls.append((args, Path(args[1]).read_text(encoding="utf-8")))  # what the file holds at that moment
+            return 0
+
+        with mock.patch.object(envfile, "WINDOWS", True), mock.patch.object(envfile, "_user_sid", return_value="S-1-5-21-7"), \
+                mock.patch.object(envfile, "_icacls", side_effect=icacls):
             self.save()
         self.assertEqual(len(calls), 1)
-        self.assertIn("/inheritance:r", calls[0])
-        self.assertIn("captain:F", calls[0])
-        self.assertNotIn(str(self.root / ".env"), calls[0])  # the temporary file, before it replaces .env
-        self.assertNotIn(SECRET, " ".join(calls[0]))
+        args, held = calls[0]
+        self.assertEqual(held, "")  # Review #260 round 2: still empty when its access list is set
+        self.assertIn("/inheritance:r", args)
+        self.assertIn("*S-1-5-21-7:F", args)  # the account's SID: no name lookup to fail on Entra or domains
+        self.assertNotIn(str(self.root / ".env"), args)  # the temporary file, before it replaces .env
+        self.assertNotIn(SECRET, " ".join(args))
+        self.assertEqual((self.root / ".env").read_text(encoding="utf-8"), "%s=%s\n" % (KEY, SECRET))
+
+    def test_on_windows_without_a_sid_nothing_is_written(self):
+        with mock.patch.object(envfile, "WINDOWS", True), mock.patch.object(envfile, "_user_sid", return_value=None), \
+                mock.patch.object(envfile, "_icacls", return_value=0):
+            with self.assertRaises(envfile.EnvFileError):
+                self.save()
+        self.assertFalse((self.root / ".env").exists())
 
     def test_on_windows_a_file_that_cannot_be_made_private_is_not_written(self):
-        with mock.patch.object(envfile, "WINDOWS", True), mock.patch.dict(os.environ, {"USERNAME": "captain"}), \
+        with mock.patch.object(envfile, "WINDOWS", True), mock.patch.object(envfile, "_user_sid", return_value="S-1-5-21-7"), \
                 mock.patch.object(envfile, "_icacls", return_value=5):
             with self.assertRaises(envfile.EnvFileError) as caught:
                 self.save()
@@ -259,6 +293,22 @@ class SaveTests(Case):
         self.assertNotIn(SECRET, str(caught.exception))
         self.assertEqual((self.root / ".env").read_text(encoding="utf-8"), "A=1\n")
         self.assertFalse((self.root / ".env.example").exists())
+
+    def test_in_a_repository_the_value_is_staged_inside_git_dir_never_beside_env(self):
+        """Review #260 round 2: a temporary file left by a hard kill must not be one git would commit."""
+        git_init(self.root)
+        made = []
+        real = envfile.tempfile.mkstemp
+
+        def mkstemp(**kwargs):
+            made.append(Path(kwargs["dir"]))
+            return real(**kwargs)
+
+        with mock.patch.object(envfile.tempfile, "mkstemp", side_effect=mkstemp):
+            self.save()
+        self.assertIn(self.root / ".git", [Path(d).resolve() for d in made])
+        self.assertEqual((self.root / ".env").read_text(encoding="utf-8"), "%s=%s\n" % (KEY, SECRET))
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), [".env", ".env.example", ".git", ".gitignore"])
 
     def test_the_file_is_written_in_the_git_top_from_a_subfolder(self):
         git_init(self.root)
