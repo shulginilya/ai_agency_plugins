@@ -365,6 +365,30 @@ class SaveTests(Case):
                 self.save()
         self.assertEqual((self.root / ".env").read_text(encoding="utf-8"), "OTHER=keep\n")
 
+    def test_a_git_dir_on_another_drive_still_saves_and_a_leftover_stays_ignored(self):
+        """Review #260: a worktree whose git dir is on another filesystem (rename cannot cross it)."""
+        git_init(self.root)
+        child = (
+            "import os, sys; sys.path.insert(0, %r); import envfile\n"
+            "envfile._same_device = lambda a, b: False\n"
+            "real = os.replace\n"
+            "def replace(a, b):\n"
+            "    if str(b).endswith(os.sep + '.env'):\n"
+            "        assert os.path.dirname(a) == os.path.dirname(b), 'staged on another drive'\n"
+            "        os._exit(9)\n"
+            "    real(a, b)\n"
+            "os.replace = replace\n"
+            "envfile.save(%r, %r, {}, %r)\n" % (str(SKILL / "scripts"), KEY, SECRET, str(self.root)))
+        done = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 9, done.stderr)
+        loose = subprocess.run(["git", "-C", str(self.root), "ls-files", "--others", "--exclude-standard", "-z"],
+                               capture_output=True, text=True, check=True).stdout.split("\0")
+        for name in filter(None, loose):
+            self.assertNotIn(SECRET, (self.root / name).read_text(encoding="utf-8", errors="replace"), name)
+        with mock.patch.object(envfile, "_same_device", return_value=False):
+            self.save()
+        self.assertEqual(envfile.get(KEY, self.env(), self.root), SECRET)
+
     def test_the_file_is_written_in_the_git_top_from_a_subfolder(self):
         git_init(self.root)
         sub = self.root / "sub"

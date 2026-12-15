@@ -28,6 +28,7 @@ from typing import Callable, Dict, List, Mapping, Optional
 FILE = ".env"
 EXAMPLE = ".env.example"
 GITIGNORE = ".gitignore"
+STAGED = ".env.*.tmp"  # the name a value is staged under beside .env, listed in .gitignore before it is used
 KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 LINE = re.compile(r"\s*(?:export\s+)?([^=\s]*)\s*=\s*(.*?)\s*\Z", re.S)
 PLAIN = re.compile(r"[^\s'\"#\\]*\Z")
@@ -221,15 +222,28 @@ def _git_dir(directory: Path) -> Optional[Path]:
     return Path(found) if found else None
 
 
-def _write_private(file: Path, text: str) -> None:
+def _same_device(one: Path, other: Path) -> bool:
+    try:
+        return os.stat(str(one)).st_dev == os.stat(str(other)).st_dev
+    except OSError:
+        return False
+
+
+def _staging(root: Path) -> Path:
+    """Where .env's new contents are staged: the repository's own folder when it is on the same filesystem as root
+    (os.replace cannot cross one), else root itself, under a name .gitignore lists (STAGED)."""
+    folder = _git_dir(root)
+    return folder if folder is not None and _same_device(folder, root) else root
+
+
+def _write_private(file: Path, text: str, staging: Path) -> None:
     """Replace .env in one step with a file that is the user's own (mode 0600; on Windows its access list, granted
     to the account's SID) before the value goes in. Replacing, never writing through, means a .env that links
     elsewhere (.env -> .env.development) is swapped for a file of its own and the target is never touched, and a
     failed write leaves .env as it was. The new file is staged in the repository's own folder, so one a hard kill
     leaves behind is never one git would commit."""
-    staging = _git_dir(file.parent) or file.parent
     try:
-        handle, temporary = tempfile.mkstemp(dir=str(staging), prefix=FILE + ".")
+        handle, temporary = tempfile.mkstemp(dir=str(staging), prefix=FILE + ".", suffix=".tmp")
     except OSError as exc:
         raise EnvFileError("could not write %s: %s" % (file, exc.strerror or type(exc).__name__))
     try:
@@ -313,11 +327,15 @@ def save(name: str, value: str, env: Mapping[str, str] = os.environ, directory: 
     if _tracked(root):
         raise EnvFileError("git already tracks %s, so a value written there would be committed: untrack it first "
                            "with `git rm --cached .env` (the file stays), then run setup again" % file)
-    ignore = root / GITIGNORE  # settled first: a value is never written to a .env git does not ignore
+    staging = _staging(root)
+    ignore = root / GITIGNORE  # settled first: a value is never written to a file git does not ignore
     text = _read_text(ignore)
     if not any(each.strip() in (FILE, "/" + FILE) for each in text.splitlines()):
-        _write(ignore, _append(text, FILE))
-    _write_private(file, _with_key(_read_text(file), name, line))
+        text = _append(text, FILE)
+        _write(ignore, text)
+    if staging == root and _git_dir(root) is not None and STAGED not in [each.strip() for each in text.splitlines()]:
+        _write(ignore, _append(text, STAGED))
+    _write_private(file, _with_key(_read_text(file), name, line), staging)
 
     example = root / EXAMPLE
     text = _read_text(example)

@@ -41,7 +41,9 @@ python scripts/envfile.py keys  [--dir DIR]   # the keys it sets, never their va
 A plugin's setup command saves a value with `envfile.save(KEY, value)`. It refuses
 when git already tracks `.env` (untrack it with `git rm --cached .env` first). Otherwise it:
 
-1. lists `.env` in `.gitignore`, once, before any value is written;
+1. lists `.env` in `.gitignore`, once, before any value is written (and
+   `.env.*.tmp` too when git's folder is on another drive, so a value staged
+   beside `.env` is never committed);
 2. makes `.env` readable by the user only (mode 0600; on Windows, its access
    list), before the value is in place;
 3. adds or replaces only that key's line, keeping every other line byte for byte;
