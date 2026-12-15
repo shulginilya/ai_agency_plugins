@@ -215,39 +215,43 @@ def _icacls(args: List[str]) -> int:
         return 1
 
 
+def _git_dir(directory: Path) -> Optional[Path]:
+    """The repository's own folder (.git, or .git/worktrees/<name> for a worktree); None outside git."""
+    found = (_git(directory, "rev-parse", "--absolute-git-dir") or "").strip()
+    return Path(found) if found else None
+
+
 def _write_private(file: Path, text: str) -> None:
-    """Write .env in place, made the user's own (mode 0600; on Windows its access list, granted to the account's
-    SID) before the value goes in. No temporary file: a process killed midway leaves the value only in .env,
-    which .gitignore already lists, never in a file beside it that git would commit."""
+    """Replace .env in one step with a file that is the user's own (mode 0600; on Windows its access list, granted
+    to the account's SID) before the value goes in. Replacing, never writing through, means a .env that links
+    elsewhere (.env -> .env.development) is swapped for a file of its own and the target is never touched, and a
+    failed write leaves .env as it was. The new file is staged in the repository's own folder, so one a hard kill
+    leaves behind is never one git would commit."""
+    staging = _git_dir(file.parent) or file.parent
     try:
-        try:
-            handle = os.open(str(file), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-            created = True
-        except FileExistsError:
-            handle = os.open(str(file), os.O_WRONLY | getattr(os, "O_BINARY", 0))
-            created = False
+        handle, temporary = tempfile.mkstemp(dir=str(staging), prefix=FILE + ".")
     except OSError as exc:
         raise EnvFileError("could not write %s: %s" % (file, exc.strerror or type(exc).__name__))
     try:
-        os.chmod(str(file), 0o600)
+        os.chmod(temporary, 0o600)
         if WINDOWS:
             sid = _user_sid()
-            if not sid or _icacls(["icacls", str(file), "/inheritance:r", "/grant:r", "*%s:F" % sid]) != 0:
+            if not sid or _icacls(["icacls", temporary, "/inheritance:r", "/grant:r", "*%s:F" % sid]) != 0:
                 raise EnvFileError("could not make %s readable by you only, so nothing was written to it" % file)
-        os.ftruncate(handle, 0)
-        os.write(handle, text.encode("utf-8"))
+        data = memoryview(text.encode("utf-8"))
+        while data:
+            data = data[os.write(handle, data):]
         os.fsync(handle)
-    except EnvFileError:
         os.close(handle)
         handle = -1
-        if created:
-            os.unlink(str(file))
-        raise
+        os.replace(temporary, str(file))
     except OSError as exc:
         raise EnvFileError("could not write %s: %s" % (file, exc.strerror or type(exc).__name__))
     finally:
         if handle >= 0:
             os.close(handle)
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 def _write(file: Path, text: str) -> None:

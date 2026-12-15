@@ -334,6 +334,37 @@ class SaveTests(Case):
         for name in filter(None, loose):
             self.assertNotIn(SECRET, (tree / name).read_text(encoding="utf-8", errors="replace"), name)
 
+    @unittest.skipUnless(hasattr(os, "symlink") and os.name == "posix", "symlinks")
+    def test_a_env_that_links_to_another_file_is_replaced_never_written_through(self):
+        """Review #260 round 4: .env -> .env.development (committed) must not receive the value."""
+        git_init(self.root)
+        target = self.root / ".env.development"
+        target.write_text("A=1\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.root), "add", ".env.development"], check=True, capture_output=True)
+        os.symlink(".env.development", str(self.root / ".env"))
+        self.save()
+        self.assertEqual(target.read_text(encoding="utf-8"), "A=1\n")
+        self.assertFalse((self.root / ".env").is_symlink())
+        self.assertIn(SECRET, (self.root / ".env").read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(os.name == "posix", "hard links")
+    def test_a_hard_linked_env_leaves_the_other_name_untouched(self):
+        other = self.root / "shared.env"
+        other.write_text("A=1\n", encoding="utf-8")
+        os.link(str(other), str(self.root / ".env"))
+        self.save()
+        self.assertEqual(other.read_text(encoding="utf-8"), "A=1\n")
+
+    def test_a_write_that_fails_keeps_every_line_already_there(self):
+        """Review #260 round 4: a full disk must not empty .env."""
+        (self.root / ".env").write_text("OTHER=keep\n", encoding="utf-8")
+        failing = OSError(28, "No space left on device")
+        with mock.patch.object(envfile.os, "fsync", side_effect=failing), \
+                mock.patch.object(envfile.os, "write", side_effect=failing):
+            with self.assertRaises(envfile.EnvFileError):
+                self.save()
+        self.assertEqual((self.root / ".env").read_text(encoding="utf-8"), "OTHER=keep\n")
+
     def test_the_file_is_written_in_the_git_top_from_a_subfolder(self):
         git_init(self.root)
         sub = self.root / "sub"
