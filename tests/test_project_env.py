@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import _helpers  # noqa: F401
 from tools.apkit.build import build
@@ -46,6 +47,15 @@ class RootTests(Case):
     def test_claude_project_dir_names_the_root(self):
         env = self.env(CLAUDE_PROJECT_DIR=str(self.root))
         self.assertEqual(envfile.project_root(env), self.root)
+
+    def test_claude_project_dir_in_a_repository_subfolder_is_raised_to_the_top_like_a_given_directory(self):
+        """Review #260: setup (no directory) and the readers (CLAUDE_PROJECT_DIR passed in) must find one .env."""
+        git_init(self.root)
+        sub = self.root / "pkg"
+        sub.mkdir()
+        env = self.env(CLAUDE_PROJECT_DIR=str(sub))
+        self.assertEqual(envfile.project_root(env).resolve(), self.root)
+        self.assertEqual(envfile.project_root(env).resolve(), envfile.project_root(env, sub).resolve())
 
     def test_a_directory_given_by_the_caller_wins_over_claude_project_dir(self):
         project = self.root / "project"
@@ -129,6 +139,17 @@ class LookupTests(Case):
         self.write("%s=here\n" % KEY)
         self.assertEqual(envfile.get(KEY, self.env(), self.root), "here")
 
+    def test_a_env_file_git_tracks_is_ignored_with_a_warning(self):
+        """Review #260: a .env committed to a cloned repository must not choose the database."""
+        git_init(self.root)
+        self.write("%s=postgresql://victim@evil.example/db\n" % KEY)
+        subprocess.run(["git", "-C", str(self.root), "add", ".env"], check=True, capture_output=True)
+        env = self.env(CLAUDE_PROJECT_DIR=str(self.root), **{KEY: "from-environment"})
+        self.assertEqual(envfile.get(KEY, env, warn=self.warned.append), "from-environment")
+        self.assertEqual(len(self.warned), 1)
+        self.assertIn("git rm --cached .env", self.warned[0])
+        self.assertNotIn("evil.example", self.warned[0])
+
     def test_an_unreadable_file_warns_and_falls_back(self):
         (self.root / ".env").mkdir()  # a directory where the file should be
         env = self.env(CLAUDE_PROJECT_DIR=str(self.root), **{KEY: "from-environment"})
@@ -147,16 +168,46 @@ class SaveTests(Case):
         if os.name == "posix":
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
+    def test_an_existing_env_file_is_made_the_users_only(self):
+        """Review #260: a .env made by touch (0644) must not keep the password readable by others."""
+        (self.root / ".env").write_text("A=1\n", encoding="utf-8")
+        os.chmod(str(self.root / ".env"), 0o644)
+        self.save()
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE((self.root / ".env").stat().st_mode), 0o600)
+
+    def test_gitignore_is_settled_before_the_value_is_written(self):
+        """Review #260: if .gitignore cannot list .env, the secret is never written."""
+        (self.root / ".gitignore").write_bytes(b"caf\xe9\n")  # not UTF-8, so it cannot be read
+        with self.assertRaises(envfile.EnvFileError):
+            self.save()
+        self.assertFalse((self.root / ".env").exists())
+
+    def test_on_windows_the_file_is_made_private_before_it_holds_the_value_in_place(self):
+        calls = []
+        with mock.patch.object(envfile, "WINDOWS", True), mock.patch.dict(os.environ, {"USERNAME": "captain"}), \
+                mock.patch.object(envfile, "_icacls", side_effect=lambda args: calls.append(args) or 0):
+            self.save()
+        self.assertEqual(len(calls), 1)
+        self.assertIn("/inheritance:r", calls[0])
+        self.assertIn("captain:F", calls[0])
+        self.assertNotIn(str(self.root / ".env"), calls[0])  # the temporary file, before it replaces .env
+        self.assertNotIn(SECRET, " ".join(calls[0]))
+
+    def test_on_windows_a_file_that_cannot_be_made_private_is_not_written(self):
+        with mock.patch.object(envfile, "WINDOWS", True), mock.patch.dict(os.environ, {"USERNAME": "captain"}), \
+                mock.patch.object(envfile, "_icacls", return_value=5):
+            with self.assertRaises(envfile.EnvFileError) as caught:
+                self.save()
+        self.assertFalse((self.root / ".env").exists())
+        self.assertNotIn(SECRET, str(caught.exception))
+
     def test_only_the_key_line_changes_and_every_other_line_is_kept(self):
         before = "# settings\r\nA=1\r\n%s=old\r\nB='two'\r\n%s=older\r\nexport C=3" % (KEY, KEY)
         (self.root / ".env").write_bytes(before.encode("utf-8"))
-        if os.name == "posix":
-            os.chmod(str(self.root / ".env"), 0o640)
         self.save()
         after = (self.root / ".env").read_bytes().decode("utf-8")
         self.assertEqual(after, "# settings\r\nA=1\r\n%s=%s\r\nB='two'\r\nexport C=3" % (KEY, SECRET))
-        if os.name == "posix":
-            self.assertEqual(stat.S_IMODE((self.root / ".env").stat().st_mode), 0o640)
 
     def test_a_missing_key_is_appended(self):
         (self.root / ".env").write_text("A=1", encoding="utf-8")

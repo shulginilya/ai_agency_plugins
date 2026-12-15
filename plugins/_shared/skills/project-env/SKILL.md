@@ -20,9 +20,13 @@ python scripts/envfile.py keys  [--dir DIR]   # the keys it sets, never their va
 
 ## Where and in what order
 
-- **The file:** `<project root>/.env`. The root is the directory a script is
-  given, else `CLAUDE_PROJECT_DIR`, else the git top-level of the working
-  directory, else the working directory.
+- **The file:** `<project root>/.env`. The root is the git top-level of the
+  directory a script is given, else of `CLAUDE_PROJECT_DIR`, else of the working
+  directory; outside git, that directory itself. Every script of a session finds
+  the same file.
+- **Committed files are ignored:** a `.env` that git tracks came with the
+  repository, so it is skipped with a warning and never chooses where a plugin
+  connects.
 - **The order:** `.env` always wins. A key it lacks, or leaves empty, comes from
   the process environment, then from the plugin's own saved config file when it
   has one.
@@ -36,9 +40,10 @@ python scripts/envfile.py keys  [--dir DIR]   # the keys it sets, never their va
 A plugin's setup command saves a value with `envfile.save(KEY, value)`. It refuses
 when git already tracks `.env` (untrack it with `git rm --cached .env` first). Otherwise it:
 
-1. creates `.env` readable by the user only, or keeps the mode of the one there;
-2. adds or replaces only that key's line, keeping every other line byte for byte;
-3. lists `.env` in `.gitignore`, once;
+1. lists `.env` in `.gitignore`, once, before any value is written;
+2. makes `.env` readable by the user only (mode 0600; on Windows, its access
+   list), before the value is in place;
+3. adds or replaces only that key's line, keeping every other line byte for byte;
 4. lists `KEY=`, with an empty value, in `.env.example`, once, so the repository
    shows which keys a clone needs without holding any of them.
 

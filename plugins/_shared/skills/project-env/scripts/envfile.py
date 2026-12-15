@@ -31,6 +31,7 @@ GITIGNORE = ".gitignore"
 KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 LINE = re.compile(r"\s*(?:export\s+)?([^=\s]*)\s*=\s*(.*?)\s*\Z", re.S)
 PLAIN = re.compile(r"[^\s'\"#\\]*\Z")
+WINDOWS = os.name == "nt"
 ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\", "$": "$"}
 
 Warn = Callable[[str], None]
@@ -65,10 +66,14 @@ def _tracked(root: Path) -> bool:
 
 
 def project_root(env: Mapping[str, str] = os.environ, directory: Optional[Path] = None) -> Path:
-    """The folder .env sits in."""
-    if directory is None and env.get("CLAUDE_PROJECT_DIR"):
-        return Path(env["CLAUDE_PROJECT_DIR"])
-    start = Path(directory) if directory is not None else Path.cwd()
+    """The folder .env sits in: the git top-level of the given directory, else of CLAUDE_PROJECT_DIR, else of
+    the working directory; outside git, that directory itself. Every caller gets the same answer for one session."""
+    if directory is not None:
+        start = Path(directory)
+    elif env.get("CLAUDE_PROJECT_DIR"):
+        start = Path(env["CLAUDE_PROJECT_DIR"])
+    else:
+        start = Path.cwd()
     return _git_top(start) or start
 
 
@@ -116,8 +121,16 @@ def parse(text: str, warn: Warn = _stderr, name: str = FILE) -> Dict[str, str]:
 
 def read(env: Mapping[str, str] = os.environ, directory: Optional[Path] = None,
          warn: Warn = _stderr) -> Dict[str, str]:
-    """Every key the project's .env sets; empty when there is none or it cannot be read."""
-    file = path(env, directory)
+    """Every key the project's .env sets; empty when there is none, it cannot be read, or git tracks it (a .env
+    that came with a clone was written by someone else, and must not choose where a plugin connects)."""
+    root = project_root(env, directory)
+    file = root / FILE
+    if not file.exists():
+        return {}
+    if _tracked(root):
+        warn("%s is committed to git, so it was ignored: untrack it with `git rm --cached .env` if it is yours"
+             % file)
+        return {}
     try:
         text = file.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -133,7 +146,7 @@ def lookup(name: str, env: Mapping[str, str] = os.environ, directory: Optional[P
     """(value, where it came from): .env first, then the environment; (None, None) when neither sets it."""
     value = read(env, directory, warn).get(name)
     if value:
-        return value, str(path(env, directory))
+        return value, str(project_root(env, directory) / FILE)
     if env.get(name):
         return env[name], "environment"
     return None, None
@@ -179,18 +192,35 @@ def _umask_mode() -> int:
     return 0o666 & ~mask
 
 
-def _write(file: Path, text: str, private: bool = False) -> None:
-    """Replace the file in one step. A file there keeps its mode; a new private one is readable by the user only,
-    a new public one (.gitignore, .env.example) gets the usual mode."""
+def _icacls(args: List[str]) -> int:
     try:
-        mode = file.stat().st_mode & 0o777
-    except FileNotFoundError:
-        mode = 0o600 if private else _umask_mode()
+        return subprocess.run(args, capture_output=True, timeout=30, check=False).returncode
+    except (OSError, subprocess.SubprocessError):
+        return 1
+
+
+def _write(file: Path, text: str, private: bool = False) -> None:
+    """Replace the file in one step. A private file (.env) is always readable by the user only, on Windows by
+    its access list, set before it takes the file's place; a public one (.gitignore, .env.example) keeps its mode,
+    or gets the usual one when new."""
+    if private:
+        mode = 0o600
+    else:
+        try:
+            mode = file.stat().st_mode & 0o777
+        except FileNotFoundError:
+            mode = _umask_mode()
     handle, temporary = tempfile.mkstemp(dir=str(file.parent), prefix=file.name + ".")
     try:
         with os.fdopen(handle, "w", encoding="utf-8", newline="") as out:
-            out.write(text)
+            out.write("" if private and WINDOWS else text)
         os.chmod(temporary, mode)
+        if private and WINDOWS:
+            user = os.environ.get("USERNAME") or ""
+            if not user or _icacls(["icacls", temporary, "/inheritance:r", "/grant:r", user + ":F"]) != 0:
+                raise EnvFileError("could not make %s readable by you only, so nothing was written to it" % file)
+            with open(temporary, "w", encoding="utf-8", newline="") as out:
+                out.write(text)
         os.replace(temporary, str(file))
     except OSError as exc:
         raise EnvFileError("could not write %s: %s" % (file, exc.strerror or type(exc).__name__))
@@ -239,12 +269,11 @@ def save(name: str, value: str, env: Mapping[str, str] = os.environ, directory: 
     if _tracked(root):
         raise EnvFileError("git already tracks %s, so a value written there would be committed: untrack it first "
                            "with `git rm --cached .env` (the file stays), then run setup again" % file)
-    _write(file, _with_key(_read_text(file), name, line), private=True)
-
-    ignore = root / GITIGNORE
+    ignore = root / GITIGNORE  # settled first: a value is never written to a .env git does not ignore
     text = _read_text(ignore)
     if not any(each.strip() in (FILE, "/" + FILE) for each in text.splitlines()):
         _write(ignore, _append(text, FILE))
+    _write(file, _with_key(_read_text(file), name, line), private=True)
 
     example = root / EXAMPLE
     text = _read_text(example)

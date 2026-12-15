@@ -347,6 +347,18 @@ class EnvironmentVariableTests(SetupCase):
         self.assertEqual(memconfig.uri(env, self.project), SAVED)
 
 
+class RootTests(SetupCase):
+    def test_setup_and_the_readers_use_one_env_file_from_a_repository_subfolder(self):
+        """Review #260: Claude Code started in /repo/pkg; setup and open_memory(CLAUDE_PROJECT_DIR) agree."""
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True, capture_output=True)
+        sub = self.project / "pkg"
+        sub.mkdir()
+        env = dict(self.env, CLAUDE_PROJECT_DIR=str(sub))
+        tool = REAL(env, run=self.machine.run, check=self.machine.check, ensure_tables=self.machine.ensure_tables,
+                    log=self.lines.append)
+        self.assertEqual(tool.root.resolve(), memconfig.envfile.project_root(env, sub).resolve())
+
+
 class PromptTests(SetupCase):
     def main(self, argv=(), tty=True, typed=NEON, getpass_side_effect=None):
         out, err = io.StringIO(), io.StringIO()

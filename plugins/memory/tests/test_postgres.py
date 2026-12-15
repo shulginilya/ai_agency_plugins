@@ -511,7 +511,7 @@ class PostgresTests(unittest.TestCase):
             python.parent.mkdir(parents=True)
             python.write_text("", encoding="utf-8")
             lines = []
-            tool = setup_db.Setup(env, run=lambda cmd, **_: (0, pinned), log=lines.append)
+            tool = setup_db.Setup(env, run=lambda cmd, **_: (0, pinned), log=lines.append, directory=Path(tmp))
             self.assertTrue(tool.run(ask=lambda: self.fail("nothing is asked")))
             self.assertIn("Created the tables.", lines)
             lines.clear()

@@ -46,7 +46,8 @@ waits up to 7 seconds in all for it, however many addresses the host has.
 ### Where the string is read from
 
 1. `AI_AGENCY_MEMORY_URI` in `<project root>/.env`. It always wins. The project
-   root is `CLAUDE_PROJECT_DIR`, else the git top-level, else the current folder.
+   root is the git top-level of `CLAUDE_PROJECT_DIR` (else of the current folder),
+   or that folder outside git. A `.env` committed to git is ignored.
    You may write the line yourself: `AI_AGENCY_MEMORY_URI=postgresql://...`.
 2. `AI_AGENCY_MEMORY_URI` in the process environment, when `.env` does not set it
    (CI sets it this way).

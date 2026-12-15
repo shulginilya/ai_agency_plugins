@@ -111,9 +111,9 @@ class ConfigTests(unittest.TestCase):
 
     def test_save_and_load_and_the_file_is_the_users_only(self):
         self.assertEqual(memconfig.load(self.env), {})
-        self.assertIsNone(memconfig.uri(self.env))
+        self.assertIsNone(memconfig.uri(self.env, Path(self.tmp.name)))
         memconfig.save({"uri": self.URI}, self.env)
-        self.assertEqual(memconfig.uri(self.env), self.URI)
+        self.assertEqual(memconfig.uri(self.env, Path(self.tmp.name)), self.URI)
         if os.name == "posix":
             self.assertEqual(stat.S_IMODE(memconfig.config_path(self.env).stat().st_mode), 0o600)
         self.assertEqual([p.name for p in memconfig.config_path(self.env).parent.iterdir()], ["memory.json"])
@@ -121,7 +121,7 @@ class ConfigTests(unittest.TestCase):
     def test_the_environment_variable_wins(self):
         memconfig.save({"uri": self.URI}, self.env)
         env = dict(self.env, AI_AGENCY_MEMORY_URI="postgresql://other/db")
-        self.assertEqual(memconfig.uri(env), "postgresql://other/db")
+        self.assertEqual(memconfig.uri(env, Path(self.tmp.name)), "postgresql://other/db")
 
     def test_the_driver_setup_installed_becomes_importable_in_both_layouts(self):
         for layout in (("lib", "python3.99", "site-packages"), ("Lib", "site-packages")):
@@ -146,7 +146,7 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(text=text[:20]):
                 path.write_text(text, encoding="utf-8")
                 with self.assertRaises(memconfig.ConfigError) as caught:
-                    memconfig.uri(self.env)
+                    memconfig.uri(self.env, Path(self.tmp.name))
                 self.assertNotIn("pw-123456", str(caught.exception))
 
     def test_redaction_removes_a_password_given_as_a_setting(self):
