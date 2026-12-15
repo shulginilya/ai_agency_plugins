@@ -1,9 +1,9 @@
 """Where memory keeps its files, and the connection string.
 
-Nothing here lives in a repository: the config file is in the user's config
-directory and is readable by that user only, and the driver is installed in an
-environment under the user's data directory. AI_AGENCY_MEMORY_URI, when set,
-wins over the config file.
+The connection string lives in the project's .env (the project-env skill),
+which always wins; a string only in the process environment comes next, and
+the config file an earlier version saved in the user's config directory last.
+The driver is installed in an environment under the user's data directory.
 """
 
 from __future__ import annotations
@@ -16,6 +16,22 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
+
+
+def _project_env() -> Any:
+    """The project-env skill's envfile.py: beside this skill once built, in _shared in the source."""
+    here = Path(__file__).resolve().parent
+    for scripts in (here.parent.parent / "project-env" / "scripts",
+                    here.parents[3] / "_shared" / "skills" / "project-env" / "scripts"):
+        if (scripts / "envfile.py").is_file():
+            if str(scripts) not in sys.path:
+                sys.path.insert(0, str(scripts))
+            import envfile  # noqa: E402  (loaded by path: it ships in this plugin's project-env skill)
+            return envfile
+    raise ImportError("the project-env skill is missing from the memory plugin: reinstall it")
+
+
+envfile = _project_env()
 
 ENV_URI = "AI_AGENCY_MEMORY_URI"
 SCHEMES = ("postgresql", "postgres")
@@ -100,8 +116,17 @@ def save(data: Dict[str, Any], env: Mapping[str, str] = os.environ) -> None:
             os.unlink(temporary)
 
 
-def uri(env: Mapping[str, str] = os.environ) -> Optional[str]:
-    return env.get(ENV_URI) or load(env).get("uri") or None
+def uri(env: Mapping[str, str] = os.environ, directory: Optional[Path] = None) -> Optional[str]:
+    """The project's .env first, then the environment, then the saved config file."""
+    return envfile.get(ENV_URI, env, directory) or load(env).get("uri") or None
+
+
+def source(env: Mapping[str, str] = os.environ, directory: Optional[Path] = None) -> Optional[str]:
+    """Where uri() finds the string: the .env path, "environment" or the config file path. Never the string."""
+    found = envfile.source(ENV_URI, env, directory)
+    if found:
+        return found
+    return str(config_path(env)) if load(env).get("uri") else None
 
 
 def _hosts(parts: Any, query: List[Tuple[str, str]], env: Mapping[str, str]) -> List[str]:

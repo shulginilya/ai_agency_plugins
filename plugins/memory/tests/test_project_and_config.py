@@ -166,6 +166,48 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn("pw-123456", memconfig.redact("failed: " + self.URI))
 
 
+class EnvFileTests(unittest.TestCase):
+    """#259: the project's .env always wins, then the environment, then the saved config file."""
+    FILE_URI = "postgresql://a:" + "env-file-pw@ep-a.neon.tech/db"
+    ENV_URI = "postgresql://b:" + "env-var-pw@ep-b.neon.tech/db"
+    SAVED_URI = "postgresql://c:" + "saved-pw@ep-c.neon.tech/db"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.project = Path(self.tmp.name) / "project"
+        self.project.mkdir()
+        self.env = isolated_env(Path(self.tmp.name))
+        memconfig.save({"uri": self.SAVED_URI}, self.env)
+
+    def write(self, text):
+        (self.project / ".env").write_text(text, encoding="utf-8")
+
+    def test_the_env_file_wins_over_the_environment_and_the_config(self):
+        self.write("AI_AGENCY_MEMORY_URI=%s\n" % self.FILE_URI)
+        env = dict(self.env, AI_AGENCY_MEMORY_URI=self.ENV_URI)
+        self.assertEqual(memconfig.uri(env, self.project), self.FILE_URI)
+        self.assertEqual(memconfig.source(env, self.project), str(self.project / ".env"))
+
+    def test_without_the_key_the_environment_then_the_config_is_used(self):
+        self.write("OTHER=1\nAI_AGENCY_MEMORY_URI=\n")
+        env = dict(self.env, AI_AGENCY_MEMORY_URI=self.ENV_URI)
+        self.assertEqual(memconfig.uri(env, self.project), self.ENV_URI)
+        self.assertEqual(memconfig.source(env, self.project), "environment")
+        self.assertEqual(memconfig.uri(self.env, self.project), self.SAVED_URI)
+        self.assertEqual(memconfig.source(self.env, self.project), str(memconfig.config_path(self.env)))
+
+    def test_claude_project_dir_names_the_project_when_no_directory_is_given(self):
+        self.write("AI_AGENCY_MEMORY_URI=%s\n" % self.FILE_URI)
+        env = dict(self.env, CLAUDE_PROJECT_DIR=str(self.project))
+        self.assertEqual(memconfig.uri(env), self.FILE_URI)
+
+    def test_nothing_anywhere_is_none(self):
+        empty = isolated_env(Path(self.tmp.name) / "other")
+        self.assertIsNone(memconfig.uri(empty, self.project))
+        self.assertIsNone(memconfig.source(empty, self.project))
+
+
 class ConnectionTests(unittest.TestCase):
     NEON = "postgresql://captain:" + "pw-123456@ep-calm-sea-123.eu-central-1.aws.neon.tech/neondb"
 

@@ -3,11 +3,14 @@
 
     setup_db.py [--connect | --pause | --resume]
 
-With no string saved yet, it asks for one at a hidden prompt, tests the login,
-makes the tables and saves the string where only you can read it. With one
-saved, it only checks that the login works and that the tables are there.
---connect asks for a new string even when one is saved. With
-AI_AGENCY_MEMORY_URI set, that database is used and nothing is asked or saved.
+With no string set yet, it asks for one at a hidden prompt, tests the login,
+makes the tables and saves the string as AI_AGENCY_MEMORY_URI in the project's
+.env (created readable by you only), lists .env in .gitignore and the key,
+empty, in .env.example. With one set, in .env, in the environment or in the
+config file an earlier version saved, it only checks that the login works and
+that the tables are there. --connect asks for a new string and saves it to .env.
+--dir names the project (default: CLAUDE_PROJECT_DIR, else this folder's git
+top-level, else this folder).
 --pause stops memory on this machine, and --resume starts it again: they only
 set or clear a mark, and never touch the database or the saved string.
 
@@ -138,8 +141,9 @@ def _connection(uri: str, env: Mapping[str, str]) -> str:
 
 class Setup:
     def __init__(self, env: Mapping[str, str], run: Callable = run_command, check: Callable = check_database,
-                 ensure_tables: Callable = create_tables, log: Callable = print):
+                 ensure_tables: Callable = create_tables, log: Callable = print, directory: Optional[Path] = None):
         self.env = env
+        self.root = memconfig.envfile.project_root(env, directory)
         self._run = run
         self.check = check
         self.ensure_tables = ensure_tables
@@ -148,21 +152,22 @@ class Setup:
     @one_at_a_time
     def run(self, ask: Callable[[], str], connect: bool = False) -> bool:
         """Make memory ready; True when anything had to change. ask() is called only when a string is needed."""
-        given = self.env.get(memconfig.ENV_URI)
-        if given and connect:
-            raise SetupError("%s is set and would win over a saved string: unset it first" % memconfig.ENV_URI)
+        given, where = memconfig.envfile.lookup(memconfig.ENV_URI, self.env, self.root)
         config = self._config()
         changed = self._environment()
         memconfig.add_driver_path(self.env)
-        if given:
-            self.log("Using the database in %s." % memconfig.ENV_URI)
-            changed = self._ready(_connection(given, self.env), "the database in %s" % memconfig.ENV_URI) or changed
+        saved = config.get("uri") or ""
+        if given and not connect:
+            what = where if where != "environment" else "the %s environment variable" % memconfig.ENV_URI
+            self.log("Using the database in %s." % what)
+            changed = self._ready(_connection(given, self.env), "the database in %s" % what,
+                                  saved=where != "environment") or changed
+        elif saved and urlsplit(saved).scheme in memconfig.SCHEMES and not connect:
+            self.log("Using the database saved in %s by an earlier version: run setup with --connect to move it "
+                     "into %s." % (memconfig.config_path(self.env), self.root / memconfig.envfile.FILE))
+            changed = self._ready(_connection(saved, self.env), "the saved database", saved=True) or changed
         else:
-            saved = config.get("uri") or ""
-            if saved and urlsplit(saved).scheme in memconfig.SCHEMES and not connect:
-                changed = self._ready(_connection(saved, self.env), "the saved database", saved=True) or changed
-            else:
-                changed = self._connect(ask()) or changed
+            changed = self._connect(ask()) or changed
         self.log("Memory is ready. Restart the session so the memory tools load it." if changed
                  else "Nothing changed. Memory is ready.")
         if memconfig.paused(self.env):
@@ -205,8 +210,12 @@ class Setup:
             raise SetupError("that string has no host, user and password: copy the whole connection string from "
                              "the Neon console (%s)" % EXAMPLE)
         self._ready(uri, "that database")
-        memconfig.save({"uri": uri}, self.env)
-        self.log("Saved the connection string in %s, readable by you only." % memconfig.config_path(self.env))
+        try:
+            path = memconfig.envfile.save(memconfig.ENV_URI, uri, self.env, self.root)
+        except memconfig.envfile.EnvFileError as exc:
+            raise SetupError(str(exc))
+        self.log("Saved the connection string as %s in %s. Keep that file out of git: it is listed in "
+                 ".gitignore, and .env.example lists the key with no value." % (memconfig.ENV_URI, path))
         return True
 
     def _ready(self, uri: str, what: str, saved: bool = False) -> bool:
@@ -263,12 +272,13 @@ def _hidden(prompt: str) -> str:
             raise SetupError("this terminal cannot hide what you type, so nothing was asked. Run it in another terminal")
 
 
-def _ask() -> str:
+def _ask(root: Path) -> str:
     if not sys.stdin.isatty():
-        script = Path(__file__).resolve()
+        command = 'python "%s" --connect --dir "%s"' % (Path(__file__).resolve(), root)
         raise SetupError("memory needs your Neon connection string, which is asked for at a hidden prompt in your "
-                         "own terminal. Run it yourself in a terminal outside Claude Code: `python \"%s\"` (or "
-                         "`! python \"%s\"` in Claude Code, where that can prompt)" % (script, script))
+                         "own terminal. Run it yourself in a terminal outside Claude Code: `%s` (or `! %s` in "
+                         "Claude Code, where that can prompt). It is saved in %s"
+                         % (command, command, root / memconfig.envfile.FILE))
     return _hidden("Neon connection string (it is not shown): ")
 
 
@@ -279,18 +289,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--connect", action="store_true",
                         help="ask for a new connection string even when one is saved")
+    parser.add_argument("--dir", type=Path, help="the project whose .env holds the string")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--pause", action="store_true", help="stop memory on this machine; keeps every memory")
     action.add_argument("--resume", action="store_true", help="turn memory on again after a pause")
     args = parser.parse_args(argv)
     try:
-        tool = Setup(os.environ)
+        tool = Setup(os.environ, directory=args.dir)
         if args.pause:
             tool.pause()
         elif args.resume:
             tool.resume()
         else:
-            tool.run(ask=_ask, connect=args.connect)
+            tool.run(ask=lambda: _ask(tool.root), connect=args.connect)
     except SetupError as exc:
         print("memory setup stopped: %s." % str(exc).rstrip("."), file=sys.stderr)
         return 1

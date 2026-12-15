@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""The shared project-env skill (#259): settings come from a .env file in the project root, which always wins."""
+
+from __future__ import annotations
+
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import _helpers  # noqa: F401
+from tools.apkit.build import build
+from tools.apkit.model import load_plugin
+from tools.apkit.targets import load_targets
+
+ROOT = Path(__file__).resolve().parent.parent
+SKILL = ROOT / "plugins" / "_shared" / "skills" / "project-env"
+sys.path.insert(0, str(SKILL / "scripts"))
+import envfile  # noqa: E402
+
+KEY = "AI_AGENCY_TEST_URI"
+SECRET = "pw-" + "made-up-77"
+
+
+def git_init(path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(path)], check=True, capture_output=True)
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.warned = []
+
+    def env(self, **extra):
+        env = {k: v for k, v in os.environ.items() if k not in (KEY, "CLAUDE_PROJECT_DIR")}
+        env.update(extra)
+        return env
+
+
+class RootTests(Case):
+    def test_claude_project_dir_names_the_root(self):
+        env = self.env(CLAUDE_PROJECT_DIR=str(self.root))
+        self.assertEqual(envfile.project_root(env), self.root)
+
+    def test_a_directory_given_by_the_caller_wins_over_claude_project_dir(self):
+        project = self.root / "project"
+        project.mkdir()
+        env = self.env(CLAUDE_PROJECT_DIR=str(self.root / "elsewhere"))
+        self.assertEqual(envfile.project_root(env, project), project)
+
+    def test_a_subfolder_of_a_git_repository_uses_its_top(self):
+        git_init(self.root)
+        sub = self.root / "a" / "b"
+        sub.mkdir(parents=True)
+        self.assertEqual(envfile.project_root(self.env(), sub).resolve(), self.root)
+
+    def test_outside_git_it_is_the_directory_itself(self):
+        self.assertEqual(envfile.project_root(self.env(), self.root), self.root)
+
+
+class ParseTests(Case):
+    def parse(self, text):
+        return envfile.parse(text, warn=self.warned.append)
+
+    def test_the_common_forms_read_back_as_their_values(self):
+        text = ("﻿A=plain\r\n"
+                "export B=exported\r\n"
+                "# a comment\r\n"
+                "\r\n"
+                "C='single quoted # kept'\r\n"
+                'D="double \\"quoted\\" #kept"\r\n'
+                "E=value # trailing note\r\n"
+                "F=postgresql://u:p@h/db?sslmode=require&x=1\r\n"
+                "  G = spaced  \r\n"
+                "H=\r\n")
+        self.assertEqual(self.parse(text), {
+            "A": "plain", "B": "exported", "C": "single quoted # kept", "D": 'double "quoted" #kept',
+            "E": "value", "F": "postgresql://u:p@h/db?sslmode=require&x=1", "G": "spaced", "H": ""})
+        self.assertEqual(self.warned, [])
+
+    def test_a_hash_inside_an_unquoted_value_is_kept(self):
+        self.assertEqual(self.parse("A=abc#def\n"), {"A": "abc#def"})
+
+    def test_the_last_of_a_repeated_key_wins(self):
+        self.assertEqual(self.parse("A=1\nA=2\n"), {"A": "2"})
+
+    def test_a_malformed_line_is_skipped_and_named_by_number_never_by_contents(self):
+        found = self.parse("A=1\n\n%s here\nB='unclosed %s\n1BAD=x\nC=3\n" % (SECRET, SECRET))
+        self.assertEqual(found, {"A": "1", "C": "3"})
+        self.assertEqual(len(self.warned), 3)
+        for line, message in zip((3, 4, 5), self.warned):
+            self.assertIn("line %d" % line, message)
+            self.assertNotIn(SECRET, message)
+            self.assertNotIn("BAD", message)
+
+
+class LookupTests(Case):
+    def write(self, text):
+        (self.root / ".env").write_text(text, encoding="utf-8")
+
+    def test_the_env_file_wins_over_the_environment(self):
+        self.write("%s=from-file\n" % KEY)
+        env = self.env(CLAUDE_PROJECT_DIR=str(self.root), **{KEY: "from-environment"})
+        self.assertEqual(envfile.get(KEY, env), "from-file")
+        self.assertEqual(envfile.source(KEY, env), str(self.root / ".env"))
+
+    def test_an_empty_or_missing_key_falls_back_to_the_environment(self):
+        env = self.env(CLAUDE_PROJECT_DIR=str(self.root), **{KEY: "from-environment"})
+        for text in ("OTHER=1\n", "%s=\n" % KEY, None):
+            with self.subTest(text=text):
+                if text is None:
+                    (self.root / ".env").unlink()
+                else:
+                    self.write(text)
+                self.assertEqual(envfile.get(KEY, env), "from-environment")
+                self.assertEqual(envfile.source(KEY, env), "environment")
+
+    def test_neither_gives_none(self):
+        env = self.env(CLAUDE_PROJECT_DIR=str(self.root))
+        self.assertIsNone(envfile.get(KEY, env))
+        self.assertIsNone(envfile.source(KEY, env))
+
+    def test_an_explicit_directory_is_read_from(self):
+        self.write("%s=here\n" % KEY)
+        self.assertEqual(envfile.get(KEY, self.env(), self.root), "here")
+
+    def test_an_unreadable_file_warns_and_falls_back(self):
+        (self.root / ".env").mkdir()  # a directory where the file should be
+        env = self.env(CLAUDE_PROJECT_DIR=str(self.root), **{KEY: "from-environment"})
+        self.assertEqual(envfile.get(KEY, env, warn=self.warned.append), "from-environment")
+        self.assertEqual(len(self.warned), 1)
+
+
+class SaveTests(Case):
+    def save(self, value=SECRET, key=KEY):
+        return envfile.save(key, value, self.env(CLAUDE_PROJECT_DIR=str(self.root)))
+
+    def test_a_new_env_file_is_the_users_only_and_holds_the_one_line(self):
+        path = self.save()
+        self.assertEqual(path, self.root / ".env")
+        self.assertEqual(path.read_text(encoding="utf-8"), "%s=%s\n" % (KEY, SECRET))
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_only_the_key_line_changes_and_every_other_line_is_kept(self):
+        before = "# settings\r\nA=1\r\n%s=old\r\nB='two'\r\n%s=older\r\nexport C=3" % (KEY, KEY)
+        (self.root / ".env").write_bytes(before.encode("utf-8"))
+        if os.name == "posix":
+            os.chmod(str(self.root / ".env"), 0o640)
+        self.save()
+        after = (self.root / ".env").read_bytes().decode("utf-8")
+        self.assertEqual(after, "# settings\r\nA=1\r\n%s=%s\r\nB='two'\r\nexport C=3" % (KEY, SECRET))
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE((self.root / ".env").stat().st_mode), 0o640)
+
+    def test_a_missing_key_is_appended(self):
+        (self.root / ".env").write_text("A=1", encoding="utf-8")
+        self.save()
+        self.assertEqual((self.root / ".env").read_text(encoding="utf-8"), "A=1\n%s=%s\n" % (KEY, SECRET))
+
+    def test_a_value_with_spaces_or_a_hash_is_quoted_and_reads_back(self):
+        for value in ("has space", "a#b", 'say "hi"'):
+            with self.subTest(value=value):
+                self.save(value)
+                self.assertEqual(envfile.get(KEY, self.env(), self.root), value)
+
+    def test_a_value_that_cannot_be_written_safely_is_refused_without_quoting_it(self):
+        with self.assertRaises(envfile.EnvFileError) as caught:
+            self.save("line\nbreak" + SECRET)
+        self.assertNotIn(SECRET, str(caught.exception))
+
+    def test_gitignore_lists_env_once(self):
+        self.save()
+        self.save()
+        self.assertEqual((self.root / ".gitignore").read_text(encoding="utf-8"), ".env\n")
+        (self.root / ".gitignore").write_text("node_modules/\n/.env", encoding="utf-8")
+        self.save()
+        self.assertEqual((self.root / ".gitignore").read_text(encoding="utf-8"), "node_modules/\n/.env")
+        (self.root / ".gitignore").write_text("dist/", encoding="utf-8")
+        self.save()
+        self.assertEqual((self.root / ".gitignore").read_text(encoding="utf-8"), "dist/\n.env\n")
+
+    def test_the_example_lists_the_key_empty_once_and_never_the_value(self):
+        self.save()
+        self.save()
+        self.assertEqual((self.root / ".env.example").read_text(encoding="utf-8"), "%s=\n" % KEY)
+        if os.name == "posix":  # shared files, unlike .env, are not made private
+            for name in (".env.example", ".gitignore"):
+                self.assertNotEqual(stat.S_IMODE((self.root / name).stat().st_mode), 0o600)
+        (self.root / ".env.example").write_text("# keys\nOTHER=\n", encoding="utf-8")
+        self.save()
+        example = (self.root / ".env.example").read_text(encoding="utf-8")
+        self.assertEqual(example, "# keys\nOTHER=\n%s=\n" % KEY)
+        self.assertNotIn(SECRET, example)
+
+    def test_a_env_file_git_already_tracks_is_refused_and_left_as_it_was(self):
+        git_init(self.root)
+        (self.root / ".env").write_text("A=1\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.root), "add", ".env"], check=True, capture_output=True)
+        with self.assertRaises(envfile.EnvFileError) as caught:
+            self.save()
+        self.assertIn("git rm --cached .env", str(caught.exception))
+        self.assertNotIn(SECRET, str(caught.exception))
+        self.assertEqual((self.root / ".env").read_text(encoding="utf-8"), "A=1\n")
+        self.assertFalse((self.root / ".env.example").exists())
+
+    def test_the_file_is_written_in_the_git_top_from_a_subfolder(self):
+        git_init(self.root)
+        sub = self.root / "sub"
+        sub.mkdir()
+        env = self.env()
+        path = envfile.save(KEY, SECRET, env, sub)
+        self.assertEqual(path.resolve(), self.root / ".env")
+        self.assertTrue((self.root / ".gitignore").is_file())
+        self.assertTrue((self.root / ".env.example").is_file())
+
+
+class BuildTests(unittest.TestCase):
+    def test_memory_ships_its_own_copy_and_loads_it_from_the_build(self):
+        plugin = load_plugin(ROOT / "plugins" / "memory")
+        self.assertIn("project-env", [s.name for s in plugin.skills])
+        target = {t.id: t for t in load_targets(ROOT / "targets")}["claude-code"]
+        with tempfile.TemporaryDirectory() as tmp:
+            build(plugin, target, Path(tmp))
+            skills = Path(tmp) / "claude-code" / "memory" / "skills"
+            self.assertTrue((skills / "project-env" / "scripts" / "envfile.py").is_file())
+            code = "import memconfig; print(memconfig.envfile.__file__)"
+            done = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, %r); %s"
+                                   % (str(skills / "memory-keeping" / "scripts"), code)],
+                                  capture_output=True, text=True, cwd=tmp, check=False)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(Path(done.stdout.strip()).resolve(),
+                             (skills / "project-env" / "scripts" / "envfile.py").resolve())
+
+
+if __name__ == "__main__":
+    unittest.main()
