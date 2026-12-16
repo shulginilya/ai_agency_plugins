@@ -23,7 +23,8 @@ files.
   ai_agency_plugins folder is known (a marketplace install), setup saves the string in
   `~/.config/ai-agency/postgres.json` instead, readable by the user only.
 - Setup saves a new string into that `.env`, readable by the user only. The user can also copy
-  `.env.example` to `.env` and fill in `AI_AGENCY_PG_URI` themselves.
+  `.env.example` to `.env`, run `chmod 600 .env` so only they can read it, and fill in
+  `AI_AGENCY_PG_URI` themselves.
 - The driver is psycopg, pinned in `scripts/requirements.txt`. It is installed once into
   `~/.local/share/ai-agency/postgres/venv`.
 

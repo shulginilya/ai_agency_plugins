@@ -158,6 +158,26 @@ class EnvFileTests(Temp):
         pgmigrate.run("registry", self.root, self.env, log=lines.append)
         self.assertNotIn(pgmigrate.NO_CONNECTION, lines)
 
+    def test_a_committed_dotenv_is_refused_with_a_message_and_left_alone(self):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(self.repo)]
+        self.write(self.dotenv, "OTHER=1\n")
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        subprocess.run(git + ["add", ".env"], check=True)
+        subprocess.run(git + ["commit", "-qm", "x"], check=True)
+        tool = pg_setup.PgSetup(self.env, check=lambda uri: "ok", log=lambda *_: None)
+        with self.assertRaises(pg_setup.SetupError) as caught:
+            tool.connect(URI)
+        self.assertNotIn(SECRET, str(caught.exception))
+        self.assertEqual(self.dotenv.read_text(encoding="utf-8"), "OTHER=1\n")
+
+    def test_with_no_plugins_folder_the_route_names_the_config_file(self):
+        env = {k: v for k, v in self.env.items() if k != "AI_AGENCY_PLUGINS_DIR"}
+        done = subprocess.run([sys.executable, str(SCRIPTS / "pg_setup.py"), "--no-driver"], capture_output=True,
+                              text=True, env=env, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(str(pgconfig.config_path(env)), done.stderr)
+        self.assertNotIn("--plugins-dir", done.stderr)
+
     def test_setup_names_the_plugins_folder_and_refuses_one_that_is_not_there(self):
         env = {k: v for k, v in self.env.items() if k != "AI_AGENCY_PLUGINS_DIR"}
         done = subprocess.run([sys.executable, str(SCRIPTS / "pg_setup.py"), "--no-driver", "--plugins-dir",
@@ -454,6 +474,39 @@ class MigrationFileTests(Temp):
             body % "EXECUTE ('INSERT INTO registry.x VALUES (1)');",
             body % "EXECUTE E'INSERT INTO registry.t SELECT \\'a'' FROM registry.x';",
             "CREATE VIEW registry.v AS SELECT CASE WHEN true THEN 1 ELSE 2 END AS c FROM registry.a;",
+        ]
+        for statement in good:
+            self.assertEqual(pgmigrate.outside(statement, "registry"), [], statement)
+
+    def test_round_two_the_object_created_is_checked_and_every_decoding_counts(self):
+        body = "CREATE FUNCTION registry.f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN %s END $$;"
+        bad = [
+            # a call to the schema's own function vouches for nothing: the object created is checked
+            "CREATE DOMAIN public.d AS int CHECK (registry.ok(VALUE));",
+            "CREATE OR REPLACE AGGREGATE public.a(int) (SFUNC = registry.add, STYPE = int);",
+            "CREATE COLLATION public.c FROM registry.base;",
+            "CREATE STATISTICS public.s ON a, b FROM registry.t;",
+            "ALTER DOMAIN public.d ADD CHECK (registry.ok(VALUE));",
+            # each escape decoded as Postgres decodes it
+            body % "EXECUTE E'INSERT INTO registry.t SELECT 1 FROM\\npublic.x';",
+            body % "EXECUTE U&'INSERT INTO registry.t SELECT 1 FROM \\+000070ublic.x';",
+            body % "EXECUTE 'INSERT INTO registry.t SELECT ''--'' FROM public.x';",
+            # every statement a body may not hold
+            body % "RESET ROLE;",
+            body % "LOAD '/tmp/x.so';",
+            body % "CREATE ROLE other SUPERUSER;",
+            body % "CREATE CAST (int AS text) WITH INOUT;",
+            # THEN and ELSE end a CASE inside a FROM list, not the list
+            "INSERT INTO registry.t SELECT 1 FROM registry.a JOIN registry.b ON CASE WHEN true THEN true ELSE false "
+            "END, public.c;",
+        ]
+        for statement in bad:
+            self.assertTrue(pgmigrate.outside(statement, "registry"), statement)
+        good = [
+            "CREATE DOMAIN registry.d AS int CHECK (registry.ok(VALUE));",
+            "ALTER TABLE registry.t ALTER COLUMN c SET STATISTICS 100;",
+            body % "EXECUTE E'INSERT INTO registry.t SELECT 1 FROM \\x72egistry.x';",
+            body % "EXECUTE E'INSERT INTO registry.t SELECT 1 FROM \\162egistry.x';",
         ]
         for statement in good:
             self.assertEqual(pgmigrate.outside(statement, "registry"), [], statement)

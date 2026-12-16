@@ -34,7 +34,7 @@ class ManifestTests(unittest.TestCase):
     def test_the_command_never_routes_through_a_settings_file(self):
         text = (PLUGIN / "commands" / "setup.md").read_text(encoding="utf-8")
         self.assertIn("outside", text)
-        self.assertIn("never suggest creating or\nediting a Claude settings file", text)
+        self.assertIn("never suggest creating or editing a Claude settings file", " ".join(text.split()))
 
 
 class AloneTests(unittest.TestCase):

@@ -20,8 +20,8 @@ other plugin**.
 ```
 
 The connection string is `AI_AGENCY_PG_URI` in `<ai_agency_plugins root>/.env`, the one file every
-plugin reads its settings from. Setup saves it there. You can also copy `.env.example` to `.env` and
-fill it in yourself. When `.env` does not set it, the `AI_AGENCY_PG_URI` environment variable is used,
+plugin reads its settings from. Setup saves it there. You can also copy `.env.example` to `.env`,
+run `chmod 600 .env` so only you can read it, and fill it in yourself. When `.env` does not set it, the `AI_AGENCY_PG_URI` environment variable is used,
 and where no ai_agency_plugins folder is known, the string setup saved in
 `~/.config/ai-agency/postgres.json`.
 

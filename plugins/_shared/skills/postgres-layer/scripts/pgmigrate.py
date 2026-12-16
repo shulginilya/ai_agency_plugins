@@ -181,6 +181,9 @@ def _lex(text: str) -> List[tuple]:
 
 
 _TARGET_WORDS = {"TABLE", "VIEW", "TYPE", "SEQUENCE", "FUNCTION", "PROCEDURE", "REFERENCES", "INTO", "INHERIT"}
+# kinds of object named right after CREATE [OR REPLACE] or ALTER; not target words anywhere else, since
+# STATISTICS, for one, is also a column setting (ALTER COLUMN c SET STATISTICS 100)
+_OBJECT_KINDS = {"DOMAIN", "COLLATION", "CONVERSION", "STATISTICS", "AGGREGATE", "OPERATOR"}
 # a statement in a function body that acts beyond the schema without naming a table in it
 _BODY_DENIED = {"COPY", "SET", "RESET", "LOAD"}
 _ALTER_DENIED = {"ROLE", "USER", "GROUP", "SYSTEM", "DATABASE", "DEFAULT", "EXTENSION", "SERVER", "TABLESPACE",
@@ -305,7 +308,8 @@ def _references(tokens: List[tuple], body: bool = False):
             names += _from_list(tokens, at + 1, True)
         elif upper in _FROM_ENDS:
             listing[-1] = False
-        elif upper in _TARGET_WORDS or upper == "SCHEMA" or (upper == "OF" and previous == "PARTITION"):
+        elif (upper in _TARGET_WORDS or upper == "SCHEMA" or (upper == "OF" and previous == "PARTITION")
+              or (upper in _OBJECT_KINDS and previous in ("CREATE", "REPLACE", "ALTER"))):
             after = at + 1
             if _up(tokens, after) == "IF":
                 after += 3 if _up(tokens, after + 1) == "NOT" else 2
