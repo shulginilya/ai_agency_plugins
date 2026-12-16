@@ -38,7 +38,8 @@ python scripts/registry.py check skill record.json   # exit 0 valid; exit 1 name
 ```
 
 From Python, `registry.validate(kind, record)` raises `registry.Invalid` naming each field path,
-e.g. `/roles/0/member: required`.
+e.g. `/roles/0/member: required`. Beyond the schema, it also refuses what a table would: a NUL
+character in any text, and a role, skill or agent listed twice (`/roles/1/role: duplicate`).
 
 ## Rules
 

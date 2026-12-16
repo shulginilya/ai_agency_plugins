@@ -27,7 +27,8 @@ and where no ai_agency_plugins folder is known, the string setup saved in
 
 ## Registry
 
-Setup also creates the Postgres schema `registry`: tables for skills, agents, roles and crews,
+Setup also creates the Postgres schema `registry` (on a first run that stops to ask for the
+connection string, run `/postgres:setup` again once the string is saved): tables for skills, agents, roles and crews,
 and the links between them (`crew_role`, `role_skill`, `role_agent`), all with foreign keys.
 Each kind has a draft 2020-12 JSON Schema in `skills/registry/schemas/`, and
 `python skills/registry/scripts/registry.py check <kind> <file.json>` names every field a record

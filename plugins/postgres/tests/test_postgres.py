@@ -218,13 +218,39 @@ class RegistryTests(unittest.TestCase):
         db.execute("INSERT INTO registry.crew_role (crew, role, member) VALUES ('default', 'developer', 'developer')")
         db.execute("DELETE FROM registry.crew WHERE name = 'default'")
         self.assertEqual(db.execute("SELECT count(*) FROM registry.crew_role").fetchone()[0], 0)
+        db.execute("INSERT INTO registry.skill (name, description) VALUES ('pdf-tools', 'PDFs')")
+        db.execute("INSERT INTO registry.agent (name, description) VALUES ('reviewer', 'Reviews')")
+        db.execute("INSERT INTO registry.crew (name) VALUES ('default')")
+        for link in ("INSERT INTO registry.role_skill VALUES ('developer', 'pdf-tools')",
+                     "INSERT INTO registry.role_agent VALUES ('developer', 'reviewer')",
+                     "INSERT INTO registry.crew_role VALUES ('default', 'developer', 'developer')"):
+            db.execute(link)
+        db.execute("DELETE FROM registry.role WHERE name = 'developer'")
+        for table in ("role_skill", "role_agent", "crew_role"):
+            self.assertEqual(db.execute("SELECT count(*) FROM registry.%s" % table).fetchone()[0], 0, table)
+        db.execute("INSERT INTO registry.role (name, title) VALUES ('developer', 'Developer')")
+        db.execute("INSERT INTO registry.role_skill VALUES ('developer', 'pdf-tools')")
+        db.execute("INSERT INTO registry.role_agent VALUES ('developer', 'reviewer')")
+        db.execute("DELETE FROM registry.skill")
+        db.execute("DELETE FROM registry.agent")
+        for table in ("role_skill", "role_agent"):
+            self.assertEqual(db.execute("SELECT count(*) FROM registry.%s" % table).fetchone()[0], 0, table)
 
     def test_a_name_the_schemas_refuse_is_refused_by_the_table_too(self):
         import psycopg
-        for name in ("Pdf", "a--b", "-a", "pdf\n", "x" * 65, ""):
-            with self.subTest(name=name):
-                with self.assertRaises(psycopg.errors.CheckViolation):
-                    self.db.execute("INSERT INTO registry.skill (name, description) VALUES (%s, 'x')", (name,))
+        inserts = {"skill": "INSERT INTO registry.skill (name, description) VALUES (%s, 'x')",
+                   "agent": "INSERT INTO registry.agent (name, description) VALUES (%s, 'x')",
+                   "role": "INSERT INTO registry.role (name, title) VALUES (%s, 'x')",
+                   "crew": "INSERT INTO registry.crew (name) VALUES (%s)"}
+        for table, statement in inserts.items():
+            for name in ("Pdf", "a--b", "-a", "pdf\n", "x" * 65, ""):
+                with self.subTest(table=table, name=name):
+                    with self.assertRaises(psycopg.errors.CheckViolation):
+                        self.db.execute(statement, (name,))
+        self.db.execute("INSERT INTO registry.role (name, title) VALUES ('developer', 'Developer')")
+        self.db.execute("INSERT INTO registry.crew (name) VALUES ('default')")
+        with self.assertRaises(psycopg.errors.CheckViolation):
+            self.db.execute("INSERT INTO registry.crew_role VALUES ('default', 'developer', 'Bad')")
 
 
 if __name__ == "__main__":

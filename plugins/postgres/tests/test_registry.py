@@ -116,6 +116,57 @@ class ValidationTests(unittest.TestCase):
             registry.validate("role", dict(VALID["role"], skills=["Bad Name"]))
         self.assertIn("/skills/0", str(caught.exception))
 
+    def refused(self, kind, record, path):
+        with self.assertRaises(registry.Invalid) as caught:
+            registry.validate(kind, record)
+        self.assertIn(path, str(caught.exception))
+
+    def test_every_kind_is_an_object_with_a_name(self):
+        for kind in KINDS:
+            with self.subTest(kind=kind):
+                self.refused(kind, [], "object")
+                self.refused(kind, {k: v for k, v in VALID[kind].items() if k != "name"}, "name")
+
+    def test_every_name_and_description_has_its_limits(self):
+        for kind in KINDS:
+            with self.subTest(kind=kind):
+                registry.validate(kind, dict(VALID[kind], name="x" * 64))
+                for name in ("", "x" * 65, "Bad", 5):
+                    self.refused(kind, dict(VALID[kind], name=name), "/name")
+                for description in ("", "x" * 1025, 5):
+                    self.refused(kind, dict(VALID[kind], description=description), "/description")
+
+    def test_every_free_text_field_has_its_type_and_limit(self):
+        for kind, field, limit in (("skill", "license", 64), ("skill", "version", 64), ("agent", "model", 64),
+                                   ("role", "title", 128)):
+            with self.subTest(field=field):
+                for value in (5, "", "x" * (limit + 1)):
+                    self.refused(kind, dict(VALID[kind], **{field: value}), "/%s" % field)
+        for value in ([5], [""], ["x" * 129]):
+            self.refused("agent", dict(VALID["agent"], tools=value), "/tools/0")
+
+    def test_every_link_list_holds_names(self):
+        for kind, field in (("role", "skills"), ("role", "agents")):
+            for value in (["Bad Name"], [5]):
+                self.refused(kind, dict(VALID[kind], **{field: value}), "/%s/0" % field)
+
+    def test_every_crew_role_entry_is_a_role_and_a_member_only(self):
+        good = {"role": "developer", "member": "developer"}
+        for entry in ("developer", dict(good, x=1), {"member": "developer"}, dict(good, member="Bad"),
+                      dict(good, role="x" * 65), dict(good, member="x" * 65)):
+            with self.subTest(entry=entry):
+                self.refused("crew", dict(VALID["crew"], roles=[entry]), "/roles/0")
+
+    def test_a_repeated_link_is_refused_as_the_table_would(self):
+        twice = [{"role": "developer", "member": "a"}, {"role": "developer", "member": "b"}]
+        self.refused("crew", dict(VALID["crew"], roles=twice), "/roles/1/role")
+        self.refused("role", dict(VALID["role"], skills=["pdf-tools", "pdf-tools"]), "/skills/1")
+        self.refused("role", dict(VALID["role"], agents=["reviewer", "reviewer"]), "/agents/1")
+
+    def test_a_nul_character_is_refused_anywhere(self):
+        self.refused("skill", dict(VALID["skill"], description="x\x00y"), "/description")
+        self.refused("agent", dict(VALID["agent"], tools=["Read", "R\x00"]), "/tools/1")
+
     def test_an_unknown_kind_is_an_error(self):
         with self.assertRaises(ValueError):
             registry.validate("team", {})
@@ -134,6 +185,12 @@ class ValidationTests(unittest.TestCase):
             refused = subprocess.run([sys.executable, script, "check", "skill", str(bad)], capture_output=True,
                                      text=True, timeout=60)
             self.assertEqual(refused.returncode, 1)
+            broken = Path(tmp) / "broken.json"
+            broken.write_text("{", encoding="utf-8")
+            for path in (broken, Path(tmp) / "missing.json"):
+                done = subprocess.run([sys.executable, script, "check", "skill", str(path)], capture_output=True,
+                                      text=True, timeout=60)
+                self.assertEqual(done.returncode, 1, path.name)
             self.assertIn("/name", refused.stdout + refused.stderr)
 
 

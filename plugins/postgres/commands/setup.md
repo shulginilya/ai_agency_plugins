@@ -23,7 +23,8 @@ Follow the `postgres-layer` skill:
   Claude Code, where that can prompt), adding `--plugins-dir "<folder>"` when the message names one,
   and that the string is the one the Neon console shows under Connect (`postgresql://...`). They can
   instead copy `.env.example` to `.env` in the ai_agency_plugins folder, make it readable by them
-  only (`chmod 600 .env`), and set `AI_AGENCY_PG_URI` there themselves.
+  only (`chmod 600 .env`), and set `AI_AGENCY_PG_URI` there themselves. Either way, tell them to run
+  `/postgres:setup` again afterwards: that run finds the string and creates the registry tables.
 - Any other exit 1: report the message as it is and stop.
 
 Never ask the user to paste the connection string into the conversation, and never read, print or

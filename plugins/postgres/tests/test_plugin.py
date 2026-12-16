@@ -36,6 +36,18 @@ class ManifestTests(unittest.TestCase):
         setup = text.index("pg_setup.py")
         migrate = text.index('pgmigrate.py" --schema registry --migrations "{{PLUGIN_ROOT}}/skills/registry/migrations"')
         self.assertLess(setup, migrate)
+        start = text.index("- Exit 0:")
+        exit_zero = text[start:text.index("\n- ", start)]
+        self.assertIn("pgmigrate.py", exit_zero)
+        self.assertIn('"Not done"', exit_zero)
+        self.assertIn("stop", exit_zero)
+
+    def test_the_terminal_route_comes_back_for_the_registry(self):
+        text = " ".join((PLUGIN / "commands" / "setup.md").read_text(encoding="utf-8").split())
+        start = text.index("When it stops because it needs the connection string")
+        route = text[start:text.index(" - ", start)]
+        self.assertIn("run `/postgres:setup` again", route)
+        self.assertIn("registry", route)
 
     def test_the_command_never_routes_through_a_settings_file(self):
         text = (PLUGIN / "commands" / "setup.md").read_text(encoding="utf-8")

@@ -46,9 +46,43 @@ def schema(kind: str) -> Dict[str, Any]:
     return jsonschema_lite.load(SCHEMAS / ("%s.json" % kind))
 
 
+# the lists whose entries a table keys on, so an entry may appear only once: (field, the key inside an entry)
+_UNIQUE = {"role": (("skills", None), ("agents", None)), "crew": (("roles", "role"),)}
+
+
+def _nul(value: Any, path: str, out: List[str]) -> None:
+    """Postgres text cannot hold U+0000: name every string that has one."""
+    if isinstance(value, str) and "\x00" in value:
+        out.append("%s: holds a NUL character" % (path or "/"))
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _nul(item, "%s/%s" % (path, key), out)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _nul(item, "%s/%d" % (path, index), out)
+
+
+def _repeats(kind: str, record: Dict[str, Any], out: List[str]) -> None:
+    """An entry a list repeats, which the link table's primary key would refuse."""
+    for field, key in _UNIQUE.get(kind, ()):
+        seen = set()
+        for index, entry in enumerate(record.get(field) or []):
+            value = entry.get(key) if key else entry
+            if value in seen:
+                out.append("/%s/%d%s: duplicate" % (field, index, "/" + key if key else ""))
+            seen.add(value)
+
+
 def validate(kind: str, record: Any) -> None:
-    """Raise Invalid, naming each field path, when record is not a valid one of its kind."""
-    jsonschema_lite.validate(schema(kind), record)
+    """Raise Invalid, naming each field path, when record is not a valid one of its kind: it must match the
+    kind's JSON Schema, and also hold nothing a registry table would refuse (a NUL, a repeated link)."""
+    definition = schema(kind)
+    jsonschema_lite.validate(definition, record)
+    problems: List[str] = []
+    _nul(record, "", problems)
+    _repeats(kind, record, problems)
+    if problems:
+        raise Invalid("%s: %s" % (definition.get("title", kind), "; ".join(problems)))
 
 
 def main(argv: Optional[List[str]] = None) -> int:
