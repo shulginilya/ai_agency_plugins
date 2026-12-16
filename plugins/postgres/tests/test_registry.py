@@ -167,6 +167,13 @@ class ValidationTests(unittest.TestCase):
         self.refused("skill", dict(VALID["skill"], description="x\x00y"), "/description")
         self.refused("agent", dict(VALID["agent"], tools=["Read", "R\x00"]), "/tools/1")
 
+    def test_a_lone_surrogate_is_refused_anywhere(self):
+        # what a JSON record file holding "\ud800" decodes to: no UTF-8 database can store it
+        lone = json.loads('"x\\ud800y"')
+        self.refused("skill", dict(VALID["skill"], description=lone), "/description")
+        self.refused("agent", dict(VALID["agent"], tools=["Read", lone]), "/tools/1")
+        registry.validate("skill", dict(VALID["skill"], description=json.loads('"\\ud83d\\ude00 ok"')))
+
     def test_an_unknown_kind_is_an_error(self):
         with self.assertRaises(ValueError):
             registry.validate("team", {})

@@ -51,9 +51,12 @@ _UNIQUE = {"role": (("skills", None), ("agents", None)), "crew": (("roles", "rol
 
 
 def _nul(value: Any, path: str, out: List[str]) -> None:
-    """Postgres text cannot hold U+0000: name every string that has one."""
+    """Postgres text cannot hold U+0000, nor a lone UTF-16 surrogate (U+D800..U+DFFF, which UTF-8 cannot
+    encode): name every string that has one."""
     if isinstance(value, str) and "\x00" in value:
         out.append("%s: holds a NUL character" % (path or "/"))
+    elif isinstance(value, str) and any(0xD800 <= ord(char) <= 0xDFFF for char in value):
+        out.append("%s: holds a lone surrogate, which is not valid Unicode text" % (path or "/"))
     elif isinstance(value, dict):
         for key, item in value.items():
             _nul(item, "%s/%s" % (path, key), out)
