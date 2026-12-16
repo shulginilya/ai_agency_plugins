@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import PLUGIN, FakeStore
+from helpers import PLUGIN, FakeStore, isolated_env
 import memory
 import store as store_module
 import sys
@@ -147,7 +147,8 @@ class ToolTests(Base):
 
     def test_the_real_entry_point_gives_the_service_the_project_folder(self):
         with tempfile.TemporaryDirectory() as project:
-            env = {"AI_AGENCY_MEMORY_URI": "postgresql://u:p@db.example.com/x"}
+            # isolated: no plugins folder or .env of this machine may stand in for the string under test
+            env = isolated_env(Path(project) / "home", AI_AGENCY_MEMORY_URI="postgresql://u:p@db.example.com/x")
             opened = []
             with mock.patch.object(store_module, "PostgresStore", lambda uri: opened.append(uri) or self.store):
                 service = REAL_OPEN(Path(project), env)
