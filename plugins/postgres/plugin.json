@@ -1,0 +1,19 @@
+{
+  "name": "postgres",
+  "displayName": "PostgreSQL layer",
+  "version": "0.1.0",
+  "description": "A PostgreSQL layer for the agency's Neon database that any plugin can use: one safe connection (TLS required, passwords never shown), its own Postgres driver, and a migrations runner that gives each plugin its own schema. Needs no other plugin. Use when the user asks to set up or connect the Postgres layer, check which database the plugins use, or run a plugin's database migrations.",
+  "author": {
+    "name": "Ilya Shulgin",
+    "email": "ishulgin8@gmail.com"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/shulginilya/ai_agency_plugins",
+  "repository": "https://github.com/shulginilya/ai_agency_plugins",
+  "shared_skills": ["postgres-layer", "project-env"],
+  "keywords": ["postgres", "neon", "database", "schema", "migrations"],
+  "targets": {
+    "exclude": [],
+    "overrides": {}
+  }
+}

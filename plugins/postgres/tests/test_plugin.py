@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""The postgres plugin ships the layer and works on its own, with no other plugin and no repository (#253)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+PLUGIN = Path(__file__).resolve().parent.parent
+ROOT = PLUGIN.parent.parent
+sys.path.insert(0, str(ROOT))
+
+from tools.apkit.build import build  # noqa: E402
+from tools.apkit.model import load_plugin  # noqa: E402
+from tools.apkit.targets import load_targets  # noqa: E402
+
+OTHER_PLUGINS = ("memory", "notes", "crew", "developer")
+
+
+class ManifestTests(unittest.TestCase):
+    def test_it_borrows_the_layer_and_names_no_other_plugin(self):
+        manifest = json.loads((PLUGIN / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["shared_skills"], ["postgres-layer", "project-env"])
+        for path in [PLUGIN / "plugin.json", PLUGIN / "README.md", *PLUGIN.glob("commands/*.md")]:
+            text = path.read_text(encoding="utf-8")
+            for other in OTHER_PLUGINS:
+                self.assertNotIn("/%s:" % other, text, path.name)
+
+    def test_the_command_never_routes_through_a_settings_file(self):
+        text = (PLUGIN / "commands" / "setup.md").read_text(encoding="utf-8")
+        self.assertIn("outside", text)
+        self.assertIn("never suggest creating or editing a Claude settings file", " ".join(text.split()))
+
+
+class AloneTests(unittest.TestCase):
+    def test_the_built_bundle_works_copied_alone(self):
+        target = {t.id: t for t in load_targets(ROOT / "targets")}["claude-code"]
+        with tempfile.TemporaryDirectory() as tmp:
+            build(load_plugin(PLUGIN), target, Path(tmp) / "dist")
+            alone = Path(tmp) / "alone" / "postgres"
+            shutil.copytree(str(Path(tmp) / "dist" / "claude-code" / "postgres"), str(alone))
+            scripts = alone / "skills" / "postgres-layer" / "scripts"
+            for name in ("pgconfig.py", "pg_setup.py", "pgmigrate.py", "jsonschema_lite.py", "requirements.txt"):
+                self.assertTrue((scripts / name).is_file(), name)
+            self.assertTrue((alone / "skills" / "project-env" / "scripts" / "envfile.py").is_file())
+            for script in ("pg_setup.py", "pgmigrate.py"):
+                done = subprocess.run([sys.executable, str(scripts / script), "--help"], capture_output=True,
+                                      text=True, cwd=str(alone), timeout=60)
+                self.assertEqual(done.returncode, 0, done.stderr)
+            probe = ("import sys; sys.path.insert(0, %r); import pgconfig, pgmigrate, jsonschema_lite; "
+                     "print(pgconfig.__file__)" % str(scripts))
+            done = subprocess.run([sys.executable, "-I", "-c", probe], capture_output=True, text=True,
+                                  cwd=str(alone), timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(Path(done.stdout.strip()).resolve().parent, scripts.resolve())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
