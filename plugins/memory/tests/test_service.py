@@ -3,11 +3,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from helpers import SCRIPTS, FakeStore, isolated_env
 import memconfig
@@ -153,6 +157,39 @@ class OpenTests(unittest.TestCase):
         path.write_text("{", encoding="utf-8")
         with self.assertRaises(store_module.Unavailable):
             memory.open_memory(Path(self.tmp.name), self.env)
+
+    def test_the_string_in_the_plugins_repos_env_file_is_the_one_opened(self):
+        """#259 (AC1): the MCP server's path, open_memory(project), reads the ai_agency_plugins root's .env."""
+        uri = "postgresql://u:" + "file-pw@127.0.0.1/db"
+        repo = Path(self.tmp.name, "ai_agency_plugins")
+        repo.mkdir()
+        (repo / ".env").write_text("AI_AGENCY_MEMORY_URI=%s\n" % uri, encoding="utf-8")
+        opened = []
+        with mock.patch.object(store_module, "PostgresStore", side_effect=lambda given: opened.append(given)):
+            memory.open_memory(Path(self.tmp.name), dict(self.env, AI_AGENCY_PLUGINS_DIR=str(repo)))
+        self.assertEqual(opened, [uri])
+
+
+class StatusSourceTests(unittest.TestCase):
+    """Review #260 (AC6): status names where the string came from, never the string."""
+
+    def test_status_names_the_plugins_repos_env_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "project"
+            project.mkdir()
+            repo = Path(tmp) / "ai_agency_plugins"
+            repo.mkdir()
+            (repo / ".env").write_text("AI_AGENCY_MEMORY_URI=postgresql://u:" + "st-pw@127.0.0.1/db\n",
+                                          encoding="utf-8")
+            service = mock.Mock(project="p")
+            service.count.return_value = 3
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, isolated_env(Path(tmp), AI_AGENCY_PLUGINS_DIR=str(repo)), clear=True), \
+                    mock.patch.object(memory, "open_memory", return_value=service), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(memory.main(["--dir", str(project), "status"]), 0)
+        self.assertIn("connection string: from %s" % (repo / ".env"), out.getvalue())
+        self.assertNotIn("st-pw", out.getvalue())
 
 
 if __name__ == "__main__":

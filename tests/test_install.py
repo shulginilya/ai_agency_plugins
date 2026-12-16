@@ -3,13 +3,17 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import _helpers  # noqa: F401
-from tools.apkit import install
+from tools.apkit import cli, install
 from tools.apkit.build import build
 from tools.apkit.model import load_plugin
 from tools.apkit.targets import load_targets
@@ -133,6 +137,84 @@ class LedgerTest(InstallTestCase):
         self.assertTrue(removed)
         self.assertFalse(any(skills.iterdir()))
         self.assertEqual(install.read_ledger(ledger_root)["installs"], [])
+
+
+class PluginsRootTest(InstallTestCase):
+    """#259: install records this repository's root, so installed plugins read its .env."""
+
+    LEDGER = ROOT / install.LEDGER_NAME
+
+    def setUp(self):
+        super().setUp()
+        self.config = Path(self._tmp.name) / "config"
+        self.pointer = self.config / "ai-agency" / "plugins-repo.json"
+        self.output = ""
+
+    def run_install(self, *extra, **env):
+        self.bundle("agents")
+        argv = ["install", "scrum-master", "--target", "agents", "--scope", "project", "--into", str(self.project),
+                "--dist-dir", str(self.dist), *extra]
+        environ = {k: v for k, v in os.environ.items() if k != "AI_AGENCY_PLUGINS_DIR"}
+        environ.update(XDG_CONFIG_HOME=str(self.config), **env)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, environ, clear=True), mock.patch.object(install, "record"), \
+                contextlib.redirect_stdout(out):
+            code = cli.main(argv)
+        self.output = out.getvalue()
+        self.assertEqual(code, 0, self.output)
+        return self.pointer
+
+    def recorded(self):
+        return json.loads(self.pointer.read_text(encoding="utf-8"))["root"]
+
+    def test_install_records_the_repository_root(self):
+        self.run_install()
+        self.assertEqual(self.recorded(), str(ROOT.resolve()))
+        self.assertIn(str(ROOT.resolve() / ".env"), self.output)
+
+    def test_a_dry_run_records_nothing(self):
+        self.assertFalse(self.run_install("--dry-run").exists())
+
+    def test_the_tests_leave_this_checkouts_ledger_alone(self):
+        """Review #260 round 1: cmd_install records every install in the checkout's .apkit.local.json."""
+        before = self.LEDGER.read_bytes() if self.LEDGER.exists() else None
+        self.run_install()
+        self.assertEqual(self.LEDGER.read_bytes() if self.LEDGER.exists() else None, before)
+
+    def test_a_pointer_that_cannot_be_written_is_a_warning_not_a_failed_install(self):
+        """Review #260 round 1: the plugin is installed by then, so install still succeeds and says why."""
+        self.config.mkdir()
+        (self.config / "ai-agency").write_text("a file where the folder should be", encoding="utf-8")
+        self.run_install()
+        self.assertIn("could not record", self.output)
+        self.assertIn("AI_AGENCY_PLUGINS_DIR", self.output)
+
+    def test_an_existing_recorded_folder_is_kept_unless_asked(self):
+        """Review #260 round 1: installing from a throwaway worktree must not repoint every plugin."""
+        other = Path(self._tmp.name) / "main-checkout"
+        other.mkdir()
+        self.pointer.parent.mkdir(parents=True)
+        self.pointer.write_text(json.dumps({"root": str(other)}), encoding="utf-8")
+        self.run_install()
+        self.assertEqual(self.recorded(), str(other))
+        self.assertIn("--record-root", self.output)
+        self.assertIn(str(other / ".env"), self.output)
+        self.run_install("--record-root")
+        self.assertEqual(self.recorded(), str(ROOT.resolve()))
+
+    def test_a_recorded_folder_that_is_gone_is_replaced(self):
+        self.pointer.parent.mkdir(parents=True)
+        self.pointer.write_text(json.dumps({"root": str(Path(self._tmp.name) / "gone")}), encoding="utf-8")
+        self.run_install()
+        self.assertEqual(self.recorded(), str(ROOT.resolve()))
+
+    def test_the_message_names_the_env_file_the_plugins_will_read(self):
+        """Review #260 round 1: AI_AGENCY_PLUGINS_DIR wins over the recorded folder, so the message says so."""
+        named = Path(self._tmp.name) / "named"
+        named.mkdir()
+        self.run_install(AI_AGENCY_PLUGINS_DIR=str(named))
+        self.assertIn(str(named / ".env"), self.output)
+        self.assertNotIn(str(ROOT.resolve() / ".env"), self.output)
 
 
 if __name__ == "__main__":

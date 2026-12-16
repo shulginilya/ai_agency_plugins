@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 from .targets import Target
 
 LEDGER_NAME = ".apkit.local.json"
+PROJECT_ENV = Path("plugins") / "_shared" / "skills" / "project-env" / "scripts"
 
 
 class InstallError(Exception):
@@ -211,3 +212,33 @@ def uninstall(project_root: Path, plugin_name: str, target_id: Optional[str] = N
         json.dumps(ledger, indent=2) + "\n", encoding="utf-8"
     )
     return removed
+
+
+def record_plugins_root(repo_root: Path, replace: bool = False) -> List[str]:
+    """Record repo_root where installed plugins look for its .env (#259), with the project-env skill's own code,
+    so the reader and the writer agree on the place, and say which .env the plugins will read. A recorded folder
+    that still exists is kept unless replace is set, so an install from a throwaway worktree does not repoint
+    every plugin. A record that cannot be written is a warning: the plugin is installed by then."""
+    scripts = repo_root / PROJECT_ENV
+    if not (scripts / "envfile.py").is_file():
+        return []
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_apkit_envfile", str(scripts / "envfile.py"))
+    envfile = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(envfile)
+    lines = []
+    here = repo_root.resolve()
+    current = envfile.recorded_root(os.environ)
+    if current is not None and current.resolve() != here and not replace:
+        lines.append("kept %s as the plugins folder (install with --record-root to use %s instead)" % (current, here))
+    else:
+        try:
+            envfile.record_root(here, os.environ)
+        except (OSError, envfile.EnvFileError) as exc:
+            lines.append("could not record %s as the plugins folder (%s): set %s to it instead"
+                         % (here, exc, envfile.ROOT_VARIABLE))
+    file = envfile.path(os.environ)
+    lines.append("plugins read their settings from %s" % file if file is not None
+                 else "plugins have no .env to read: set %s" % envfile.ROOT_VARIABLE)
+    return lines

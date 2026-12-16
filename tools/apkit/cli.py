@@ -150,6 +150,7 @@ def cmd_install(args) -> int:
     project = Path(args.into).resolve() if args.into else Path.cwd()
 
     exit_code = 0
+    installed = False
     for target in targets:
         dist_root = Path(args.dist_dir).resolve() if args.dist_dir else root / DIST_DIR
         bundle = dist_root / target.id / plugin.name
@@ -169,6 +170,10 @@ def cmd_install(args) -> int:
         for line in installer.apply(actions, link=args.link, dry_run=False):
             print("  %s" % line)
         installer.record(root, plugin.name, target.id, args.scope, actions)
+        installed = True
+    if installed:
+        for line in installer.record_plugins_root(root, replace=args.record_root):
+            print(line)
     return exit_code
 
 
@@ -437,6 +442,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--link", action="store_true", help="symlink instead of copy where possible")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--dist-dir", help="read bundles from here instead of ./dist")
+    p.add_argument("--record-root", action="store_true",
+                   help="make this checkout the plugins folder whose .env every plugin reads, "
+                        "even when another one is recorded")
     p.set_defaults(func=cmd_install)
 
     p = sub.add_parser("uninstall", help="remove what a previous install recorded")

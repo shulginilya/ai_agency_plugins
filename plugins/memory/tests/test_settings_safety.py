@@ -160,24 +160,20 @@ class DocumentTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn(PLUGIN / name, found)
 
-    def test_the_readme_says_how_to_set_the_variable_safely(self):
-        text = (PLUGIN / "README.md").read_text(encoding="utf-8")
-        self.assertTrue([p for p in paragraphs(text) if ENV_URI in p and SETTINGS.search(p)],
-                        "the README names the variable but not where it goes safely")
-
-    def test_setup_itself_gives_the_safe_steps(self):
-        """The README is not installed with the plugin, so the command must carry the steps itself."""
-        text = (PLUGIN / "commands" / "setup.md").read_text(encoding="utf-8")
-        self.assertTrue([p for p in paragraphs(text) if ENV_URI in p and SETTINGS.search(p)],
-                        "setup.md names no safe way to set the variable")
-        self.assertNotIn("README", text)
-
-    def test_the_steps_name_the_config_directory_and_windows(self):
+    def test_the_readme_and_setup_name_the_env_file_and_not_a_settings_file_route(self):
+        """#259: the project's .env replaced the settings.json route, so no document gives those steps."""
         for name in ("README.md", "commands/setup.md"):
             with self.subTest(name=name):
                 text = (PLUGIN / name).read_text(encoding="utf-8")
-                self.assertIn("CLAUDE_CONFIG_DIR", text)
-                self.assertIn("icacls", text)
+                self.assertTrue([p for p in paragraphs(text) if ENV_URI in p and "`.env`" in p],
+                                "%s does not say the variable goes in the project's .env" % name)
+                self.assertIsNone(MERGE.search(text))
+                self.assertFalse([p for p in paragraphs(text) if ENV_URI in p and SETTINGS.search(p)])
+                self.assertNotIn("icacls", text)
+
+    def test_setup_carries_the_route_itself(self):
+        """The README is not installed with the plugin, so the command must carry it."""
+        self.assertNotIn("README", (PLUGIN / "commands" / "setup.md").read_text(encoding="utf-8"))
 
     def test_setup_forbids_editing_or_replacing_a_settings_file(self):
         text = (PLUGIN / "commands" / "setup.md").read_text(encoding="utf-8").lower()

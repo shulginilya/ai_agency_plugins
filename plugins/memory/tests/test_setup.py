@@ -72,14 +72,24 @@ class SetupCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.env = isolated_env(Path(self.tmp.name))
+        self.repo = Path(self.tmp.name) / "ai_agency_plugins"
+        self.repo.mkdir()
+        self.env = isolated_env(Path(self.tmp.name), AI_AGENCY_PLUGINS_DIR=str(self.repo))
         self.machine = Machine()
         self.lines = []
 
     def tool(self, env=None):
         self.lines = []
         return REAL(env or self.env, run=self.machine.run, check=self.machine.check,
-                              ensure_tables=self.machine.ensure_tables, log=self.lines.append)
+                    ensure_tables=self.machine.ensure_tables, log=self.lines.append)
+
+    def saved(self):
+        """The string setup saved in the ai_agency_plugins root's .env (#259), None when there is none."""
+        return memconfig.envfile.read(self.env).get(memconfig.ENV_URI)
+
+    def env_text(self):
+        path = self.repo / ".env"
+        return path.read_bytes() if path.exists() else None
 
     def setup(self, typed=NEON, connect=False, env=None):
         self.asked = []
@@ -91,13 +101,13 @@ class SetupCase(unittest.TestCase):
         return self.tool(env).run(ask=ask, connect=connect)
 
     def fails(self, *phrases, **kwargs):
-        before = memconfig.load(self.env)
+        before = memconfig.load(self.env), self.env_text()
         with self.assertRaises(setup_db.SetupError) as caught:
             self.setup(**kwargs)
         for phrase in phrases:
             self.assertIn(phrase, str(caught.exception))
         self.assertNotIn(PASSWORD, str(caught.exception))
-        self.assertEqual(memconfig.load(self.env), before)  # nothing saved on a failure
+        self.assertEqual((memconfig.load(self.env), self.env_text()), before)  # nothing saved on a failure
         return str(caught.exception)
 
     def output(self):
@@ -108,15 +118,32 @@ class FreshTests(SetupCase):
     def test_a_fresh_setup_asks_tests_makes_the_tables_and_saves_the_string(self):
         self.assertTrue(self.setup())
         self.assertEqual(self.asked, [True])
-        self.assertEqual(memconfig.load(self.env), {"uri": SAVED})
+        self.assertEqual(self.saved(), SAVED)
+        self.assertFalse(memconfig.config_path(self.env).exists())  # #259: .env is the one place it is saved
+        self.assertEqual((self.repo / ".gitignore").read_text(encoding="utf-8"), ".env\n")
+        example = (self.repo / ".env.example").read_text(encoding="utf-8")
+        self.assertEqual(example, "AI_AGENCY_MEMORY_URI=\n")
+        self.assertIn(str(self.repo / ".env"), self.output())
         self.assertEqual(self.machine.tables, {SAVED})
         self.assertEqual(self.machine.driver, setup_db.pinned_driver())
         self.assertIn("Restart the session", self.output())
 
-    def test_the_config_file_is_readable_by_its_owner_only(self):
+    def test_the_env_file_is_readable_by_its_owner_only(self):
         self.setup()
         if os.name == "posix":
-            self.assertEqual(stat.S_IMODE(memconfig.config_path(self.env).stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE((self.repo / ".env").stat().st_mode), 0o600)
+
+    def test_the_string_reaches_no_file_but_env(self):
+        self.setup()
+        for name in (".gitignore", ".env.example"):
+            self.assertNotIn(PASSWORD, (self.repo / name).read_text(encoding="utf-8"))
+
+    def test_every_other_line_of_an_existing_env_file_is_kept(self):
+        before = "# app\nPORT=3000\nAI_AGENCY_MEMORY_URI=postgresql://old:x@ep-old.neon.tech/db\nexport KEY='v'\n"
+        (self.repo / ".env").write_text(before, encoding="utf-8")
+        self.assertTrue(self.setup(connect=True))
+        self.assertEqual((self.repo / ".env").read_text(encoding="utf-8"),
+                         before.replace("postgresql://old:x@ep-old.neon.tech/db", SAVED))
 
     def test_the_password_is_in_no_output_and_no_command(self):
         self.setup()
@@ -129,7 +156,7 @@ class FreshTests(SetupCase):
         self.assertFalse(self.setup(typed="unused"))
         self.assertEqual(self.asked, [])
         self.assertIn("Nothing changed", self.output())
-        self.assertEqual(memconfig.load(self.env), {"uri": SAVED})
+        self.assertEqual(self.saved(), SAVED)
 
     def test_running_again_makes_missing_tables(self):
         self.setup()
@@ -141,17 +168,35 @@ class FreshTests(SetupCase):
         self.setup()
         other = NEON.replace("calm-sea", "dry-lake")
         self.assertTrue(self.setup(typed=other, connect=True))
-        self.assertEqual(memconfig.load(self.env)["uri"], other + "?sslmode=require&channel_binding=require")
+        self.assertEqual(self.saved(), other + "?sslmode=require&channel_binding=require")
 
 
 
 class OtherConfigTests(SetupCase):
-    def test_a_saved_string_that_is_not_a_postgres_one_is_replaced_whole(self):
+    def test_a_saved_string_that_is_not_a_postgres_one_is_asked_again(self):
         memconfig.save(OTHER, self.env)
         self.assertTrue(self.setup())
         self.assertEqual(self.asked, [True])
-        self.assertEqual(memconfig.load(self.env), {"uri": SAVED})
+        self.assertEqual(self.saved(), SAVED)
+        self.assertEqual(memconfig.load(self.env), OTHER)  # the old file is left as it was
         self.assertNotIn("old-pw-1", self.output())
+
+    def test_a_string_saved_by_an_earlier_version_is_still_checked_and_left_where_it_is(self):
+        memconfig.save({"uri": SAVED}, self.env)
+        self.setup(typed="unused")  # the first run also installs the driver
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.machine.tables, {SAVED})
+        self.assertIsNone(self.env_text())
+        self.assertIn("--connect", self.output())  # says how to move it into .env
+
+    def test_the_env_file_wins_over_the_environment_and_the_saved_config(self):
+        memconfig.save({"uri": "postgresql://c:pw@ep-c.neon.tech/db"}, self.env)
+        (self.repo / ".env").write_text("AI_AGENCY_MEMORY_URI=%s\n" % SAVED, encoding="utf-8")
+        env = dict(self.env, AI_AGENCY_MEMORY_URI="postgresql://ci:x@127.0.0.1:5432/postgres")
+        self.assertTrue(self.setup(env=env, typed="unused"))
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.machine.tables, {SAVED})
+        self.assertIn(str(self.repo / ".env"), self.output())
 
 
 class PauseTests(SetupCase):
@@ -173,11 +218,11 @@ class PauseTests(SetupCase):
 
     def test_pause_touches_neither_the_config_nor_the_database(self):
         self.setup()
-        saved = memconfig.load(self.env)
+        saved = self.env_text()
         self.machine.tables.clear()
         self.tool().pause()
         self.tool().resume()
-        self.assertEqual(memconfig.load(self.env), saved)
+        self.assertEqual(self.env_text(), saved)
         self.assertEqual(self.machine.tables, set())
 
     def test_pause_needs_no_saved_string(self):
@@ -285,6 +330,7 @@ class EnvironmentVariableTests(SetupCase):
         self.assertTrue(self.setup(env=env))
         self.assertEqual(self.asked, [])
         self.assertEqual(memconfig.load(self.env), {})
+        self.assertIsNone(self.env_text())
         self.assertEqual(self.machine.tables, {"postgresql://ci:x@127.0.0.1:5432/postgres"})
 
     def test_a_string_in_the_variable_that_is_not_a_postgres_one_is_refused(self):
@@ -293,11 +339,33 @@ class EnvironmentVariableTests(SetupCase):
             self.setup(env=env)
         self.assertIn("Postgres", str(caught.exception))
 
-    def test_connect_is_refused_while_the_variable_would_win(self):
+    def test_connect_with_the_variable_set_saves_to_the_env_file_which_then_wins(self):
         env = dict(self.env, AI_AGENCY_MEMORY_URI="postgresql://ci:x@127.0.0.1:5432/postgres")
-        with self.assertRaises(setup_db.SetupError) as caught:
-            self.setup(env=env, connect=True)
-        self.assertIn("unset it first", str(caught.exception))
+        self.assertTrue(self.setup(env=env, connect=True))
+        self.assertEqual(self.asked, [True])
+        self.assertEqual(self.saved(), SAVED)
+        self.assertEqual(memconfig.uri(env), SAVED)
+
+
+class RootTests(SetupCase):
+    """#259: the string goes to the ai_agency_plugins root's .env, never to the project Claude is working in."""
+
+    def test_the_working_project_gets_no_env_files(self):
+        project = Path(self.tmp.name) / "project"
+        project.mkdir()
+        subprocess.run(["git", "init", "-q", str(project)], check=True, capture_output=True)
+        self.assertTrue(self.setup(env=dict(self.env, CLAUDE_PROJECT_DIR=str(project))))
+        self.assertEqual(sorted(p.name for p in project.iterdir()), [".git"])
+        self.assertEqual(self.saved(), SAVED)
+
+    def test_with_no_plugins_repo_known_the_string_is_saved_in_the_config_file(self):
+        env = {k: v for k, v in self.env.items() if k != "AI_AGENCY_PLUGINS_DIR"}
+        self.assertTrue(self.setup(env=env))
+        self.assertEqual(memconfig.load(env), {"uri": SAVED})
+        self.assertIsNone(self.env_text())
+        self.assertEqual(memconfig.uri(env), SAVED)
+        self.assertIn(str(memconfig.config_path(env)), self.output())
+        self.assertNotIn(PASSWORD, self.output())
 
 
 class PromptTests(SetupCase):
@@ -307,7 +375,7 @@ class PromptTests(SetupCase):
         stdin.isatty.return_value = tty
         ask = mock.patch("getpass.getpass", return_value=typed, side_effect=getpass_side_effect)
         with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(sys, "stdin", stdin), \
-                ask as asked, mock.patch.object(setup_db, "Setup", side_effect=lambda env: self.tool(env=env)), \
+                ask as asked, mock.patch.object(setup_db, "Setup", side_effect=lambda env, **given: self.tool(env=env)), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = setup_db.main(list(argv))
         return code, out.getvalue() + err.getvalue() + self.output(), asked
@@ -317,7 +385,7 @@ class PromptTests(SetupCase):
         self.assertEqual(code, 0, output)
         ask.assert_called_once()
         self.assertNotIn(PASSWORD, output)
-        self.assertEqual(memconfig.load(self.env), {"uri": SAVED})
+        self.assertEqual(self.saved(), SAVED)
 
     def test_without_a_terminal_nothing_is_asked_and_the_user_is_told_how(self):
         code, output, ask = self.main(tty=False)
@@ -328,6 +396,16 @@ class PromptTests(SetupCase):
         self.assertIn("own terminal", output)
         self.assertIn("outside Claude Code", output)  # #242: `!` may have no terminal, so a separate one is named
         self.assertNotIn("settings.json", output)  # #242: the only route is the user's own terminal
+        self.assertIn('--plugins-dir "%s"' % self.repo, output)  # #259: a terminal elsewhere saves to this .env
+        self.assertFalse(memconfig.config_path(self.env).exists())
+        self.assertIsNone(self.env_text())
+
+    def test_a_plugins_dir_that_does_not_exist_stops_and_saves_nothing(self):
+        missing = Path(self.tmp.name) / "missing"
+        code, output, ask = self.main(["--plugins-dir", str(missing)])
+        self.assertEqual(code, 1)
+        ask.assert_not_called()
+        self.assertIn(str(missing), output)
         self.assertFalse(memconfig.config_path(self.env).exists())
 
     def test_without_a_terminal_a_saved_string_is_still_checked(self):
@@ -345,6 +423,7 @@ class PromptTests(SetupCase):
         self.assertEqual(code, 1)
         self.assertNotIn(PASSWORD, output)
         self.assertFalse(memconfig.config_path(self.env).exists())
+        self.assertIsNone(self.env_text())
 
     def test_a_bad_string_is_reported_without_it(self):
         code, output, _ = self.main(typed="https://captain:%s@example.com/" % PASSWORD)
