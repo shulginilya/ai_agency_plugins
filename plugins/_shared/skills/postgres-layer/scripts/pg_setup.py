@@ -140,7 +140,8 @@ def interactive(stream=None) -> bool:
         return False
 
 
-def asker(script: Path, who: str = "this plugin", args: str = "") -> Callable[[], str]:
+def asker(script: Path, who: str = "this plugin", args: str = "", saved_in: Optional[Path] = None
+          ) -> Callable[[], str]:
     """The prompt for a string: hidden, in the user's own terminal. Without a terminal it stops with the
     commands to run there; it never asks for the string any other way."""
     def ask() -> str:
@@ -148,7 +149,8 @@ def asker(script: Path, who: str = "this plugin", args: str = "") -> Callable[[]
             command = ('python "%s"%s' % (script, " " + args if args else ""))
             raise SetupError("%s needs your Neon connection string, which is asked for at a hidden prompt in your "
                              "own terminal. Run it yourself in a terminal outside Claude Code: `%s` (or `! %s` in "
-                             "Claude Code, where that can prompt)" % (who, command, command))
+                             "Claude Code, where that can prompt)%s" % (who, command, command, (
+                                 ". It is saved in %s" % saved_in) if saved_in else ""))
         return _hidden("Neon connection string (it is not shown): ")
     return ask
 
@@ -167,10 +169,11 @@ class PgSetup:
         self._run = run
         self.check = check
         self.log = log
+        self.root = pgconfig.envfile.repo_root(env)  # None: no ai_agency_plugins folder known, so no .env
 
     def run(self, ask: Callable[[], str], connect: bool = False, driver: bool = True) -> bool:
         """The driver, and a working string; True when anything changed."""
-        if pgconfig.given(self.env) and connect:
+        if connect and self.root is None and pgconfig.given(self.env):
             raise SetupError("%s is set and would win over a saved string: unset it first" % pgconfig.ENV_URI)
         try:
             saved = pgconfig.uri(self.env)
@@ -200,8 +203,17 @@ class PgSetup:
             raise SetupError("that string has no host, user and password: copy the whole connection string from "
                              "the Neon console (%s)" % EXAMPLE)
         self.login(uri, "that database")
-        pgconfig.save({"uri": uri}, self.env)
-        self.log("Saved the connection string in %s, readable by you only." % pgconfig.config_path(self.env))
+        if self.root is None:
+            pgconfig.save({"uri": uri}, self.env)
+            self.log("Saved the connection string in %s, readable by you only. No ai_agency_plugins folder is "
+                     "known, so there is no .env to keep it in." % pgconfig.config_path(self.env))
+            return True
+        try:
+            path = pgconfig.envfile.save(pgconfig.ENV_URI, uri, self.env)
+        except pgconfig.envfile.EnvFileError as exc:
+            raise SetupError(str(exc))
+        self.log("Saved the connection string as %s in %s, readable by you only. It is listed in .gitignore, "
+                 "never commit it." % (pgconfig.ENV_URI, path))
         return True
 
 
@@ -212,11 +224,23 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--connect", action="store_true", help="ask for a new string even when one is saved")
     parser.add_argument("--no-driver", action="store_true", help="skip installing the driver")
+    parser.add_argument("--plugins-dir", type=Path,
+                        help="the ai_agency_plugins folder whose .env holds the string")
     args = parser.parse_args(argv)
     try:
-        changed = PgSetup(os.environ).run(ask=asker(Path(__file__).resolve(), "Postgres setup",
-                                                    "--connect" if args.connect else ""),
-                                          connect=args.connect, driver=not args.no_driver)
+        env = dict(os.environ)
+        if args.plugins_dir:
+            if not args.plugins_dir.is_dir():
+                raise SetupError("%s is not a folder: name the ai_agency_plugins folder with --plugins-dir"
+                                 % args.plugins_dir)
+            env[pgconfig.envfile.ROOT_VARIABLE] = str(args.plugins_dir.resolve())
+        tool = PgSetup(env)
+        again = ["--connect"] if args.connect else []
+        if tool.root is not None:
+            again.append('--plugins-dir "%s"' % tool.root)
+        saved_in = tool.root / pgconfig.envfile.FILE if tool.root is not None else pgconfig.config_path(env)
+        changed = tool.run(ask=asker(Path(__file__).resolve(), "Postgres setup", " ".join(again), saved_in),
+                           connect=args.connect, driver=not args.no_driver)
     except SetupError as exc:
         print("postgres setup stopped: %s." % str(exc).rstrip("."), file=sys.stderr)
         return 1

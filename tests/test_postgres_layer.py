@@ -92,6 +92,96 @@ class ConnectionSourceTests(Temp):
             self.assertEqual(stat.S_IMODE(pgconfig.config_path(self.env).stat().st_mode), 0o600)
 
 
+class EnvFileTests(Temp):
+    """The string set in the one .env at the ai_agency_plugins root (#259) is the one the layer uses."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.env = dict(self.env, AI_AGENCY_PLUGINS_DIR=str(self.repo))
+        self.dotenv = self.repo / ".env"
+
+    def test_the_dotenv_string_wins_over_the_variable_and_the_saved_one(self):
+        self.write(self.dotenv, "AI_AGENCY_PG_URI=postgresql://h/dotenv\n")
+        self.write(pgconfig.config_path(self.env), {"uri": "postgresql://h/saved"})
+        env = dict(self.env, AI_AGENCY_PG_URI="postgresql://h/var")
+        self.assertEqual((pgconfig.uri(env), pgconfig.source(env)), ("postgresql://h/dotenv", str(self.dotenv)))
+        self.assertEqual(pgconfig.given(env), "postgresql://h/dotenv")
+
+    def test_an_empty_or_missing_key_falls_back_and_no_other_key_is_read(self):
+        self.write(pgconfig.config_path(self.env), {"uri": "postgresql://h/saved"})
+        for text in ("AI_AGENCY_PG_URI=\n", "AI_AGENCY_MEMORY_URI=postgresql://h/memory\n"):
+            with self.subTest(text=text):
+                self.write(self.dotenv, text)
+                self.assertEqual(pgconfig.uri(self.env), "postgresql://h/saved")
+
+    def test_setup_uses_the_dotenv_string_and_asks_nothing(self):
+        self.write(self.dotenv, "AI_AGENCY_PG_URI=%s\n" % URI)
+        asked, seen, lines = [], [], []
+        tool = pg_setup.PgSetup(self.env, check=lambda uri: seen.append(uri) or "ok", log=lines.append)
+        self.assertFalse(tool.run(ask=lambda: asked.append(1) or URI, driver=False))
+        self.assertEqual(asked, [])
+        self.assertEqual(seen, [URI + "?sslmode=require&channel_binding=require"])
+        self.assertFalse(pgconfig.config_path(self.env).exists())
+
+    def test_a_new_string_is_saved_in_the_dotenv_not_the_config(self):
+        lines = []
+        tool = pg_setup.PgSetup(self.env, check=lambda uri: "ok", log=lines.append)
+        self.assertTrue(tool.connect(URI))
+        self.assertIn("AI_AGENCY_PG_URI=", self.dotenv.read_text(encoding="utf-8"))
+        self.assertEqual(pgconfig.uri(self.env), URI + "?sslmode=require&channel_binding=require")
+        self.assertFalse(pgconfig.config_path(self.env).exists())
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(self.dotenv.stat().st_mode), 0o600)
+        self.assertNotIn(SECRET, " ".join(lines))
+        self.assertIn(str(self.dotenv), " ".join(lines))
+
+    def test_connect_with_the_variable_set_saves_to_the_dotenv_which_wins(self):
+        env = dict(self.env, AI_AGENCY_PG_URI="postgresql://h/var")
+        tool = pg_setup.PgSetup(env, check=lambda uri: "ok", log=lambda *_: None)
+        self.assertTrue(tool.run(ask=lambda: URI, connect=True, driver=False))
+        self.assertEqual(pgconfig.uri(env), URI + "?sslmode=require&channel_binding=require")
+
+    def test_with_no_plugins_folder_the_string_goes_to_the_config_as_before(self):
+        env = {k: v for k, v in self.env.items() if k != "AI_AGENCY_PLUGINS_DIR"}
+        tool = pg_setup.PgSetup(env, check=lambda uri: "ok", log=lambda *_: None)
+        self.assertTrue(tool.connect(URI))
+        self.assertTrue(pgconfig.config_path(env).exists())
+        self.assertFalse(self.dotenv.exists())
+        with self.assertRaises(pg_setup.SetupError):
+            pg_setup.PgSetup(dict(env, AI_AGENCY_PG_URI=URI)).run(ask=lambda: URI, connect=True, driver=False)
+
+    def test_migrate_finds_the_dotenv_string(self):
+        self.write(self.dotenv, "AI_AGENCY_PG_URI=%s\n" % URI)
+        lines = []
+        pgmigrate.run("registry", self.root, self.env, log=lines.append)
+        self.assertNotIn(pgmigrate.NO_CONNECTION, lines)
+
+    def test_setup_names_the_plugins_folder_and_refuses_one_that_is_not_there(self):
+        env = {k: v for k, v in self.env.items() if k != "AI_AGENCY_PLUGINS_DIR"}
+        done = subprocess.run([sys.executable, str(SCRIPTS / "pg_setup.py"), "--no-driver", "--plugins-dir",
+                               str(self.repo)], capture_output=True, text=True, env=env,
+                              stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn('--plugins-dir "%s"' % self.repo.resolve(), done.stderr)
+        self.assertIn(str(self.repo.resolve() / ".env"), done.stderr)
+        done = subprocess.run([sys.executable, str(SCRIPTS / "pg_setup.py"), "--no-driver", "--plugins-dir",
+                               str(self.root / "gone")], capture_output=True, text=True, env=env,
+                              stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("is not a folder", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+
+class BorrowerTests(unittest.TestCase):
+    def test_every_plugin_that_borrows_the_layer_also_carries_project_env(self):
+        for manifest in (ROOT / "plugins").glob("*/plugin.json"):
+            skills = json.loads(manifest.read_text(encoding="utf-8")).get("shared_skills") or []
+            if "postgres-layer" in skills:
+                self.assertIn("project-env", skills, manifest.parent.name)
+
+
 class DriverTests(Temp):
     def test_the_driver_setup_installed_becomes_importable_in_both_layouts(self):
         for layout in (("lib", "python3.99", "site-packages"), ("Lib", "site-packages")):
@@ -325,6 +415,48 @@ class MigrationFileTests(Temp):
         self.assertTrue(pgmigrate.outside("CREATE FUNCTION registry.f() RETURNS int LANGUAGE sql "
                                           "AS U&'SELECT 1 FROM public.u';", "registry"))
         self.assertEqual(pgmigrate.outside(body % "EXECUTE 'INSERT INTO registry.a VALUES (1)';", "registry"), [])
+
+    def test_round_one_gaps_are_flagged(self):
+        body = "CREATE FUNCTION registry.f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN %s END $$;"
+        bad = [
+            # a body statement that names no table but acts beyond the schema
+            body % "INSERT INTO registry.a VALUES (1); ALTER ROLE app SUPERUSER;",
+            body % "COPY registry.a TO PROGRAM 'id';",
+            body % "SET ROLE other;",
+            body % "CREATE EXTENSION dblink;",
+            body % "ALTER SYSTEM SET work_mem = '1GB';",
+            # another schema's function, called outside a FROM list
+            "INSERT INTO registry.t SELECT public.purge();",
+            "INSERT INTO registry.t VALUES (public.purge());",
+            "UPDATE registry.t SET x = public.purge();",
+            "CREATE TABLE registry.t (id int DEFAULT public.f());",
+            # a parent table in another schema
+            "CREATE TABLE registry.t PARTITION OF public.p FOR VALUES IN (1);",
+            "CREATE TABLE registry.t (c int) INHERITS (public.p);",
+            "CREATE TABLE registry.t (c int) INHERITS (registry.q, public.p);",
+            "ALTER TABLE registry.t INHERIT public.p;",
+            # SQL in an E-string or a U& string read as Postgres reads it, and in parentheses after EXECUTE
+            body % "EXECUTE E'INSERT INTO registry.t SELECT \\'a'' FROM public.x WHERE \\'b'' = \\'b''';",
+            body % "EXECUTE U&'INSERT INTO registry.t SELECT 1 FROM \\0070ublic.x';",
+            body % "EXECUTE ('INSERT INTO public.x VALUES (1)');",
+            # a JOIN before LOOP says nothing about the statement after it
+            "CREATE FUNCTION registry.f() RETURNS void LANGUAGE plpgsql AS $$DECLARE r record; BEGIN FOR r IN "
+            "SELECT 1 FROM registry.a JOIN registry.b ON true LOOP CREATE TRIGGER t BEFORE INSERT ON public.t FOR EACH "
+            "ROW EXECUTE FUNCTION registry.g(); END LOOP; END$$;",
+        ]
+        for statement in bad:
+            self.assertTrue(pgmigrate.outside(statement, "registry"), statement)
+        good = [
+            body % "INSERT INTO registry.a SELECT registry.g(); ALTER TABLE registry.a ADD COLUMN c int;",
+            "CREATE TABLE registry.t (id int DEFAULT registry.f(), at timestamptz DEFAULT now());",
+            "CREATE TABLE registry.t PARTITION OF registry.p FOR VALUES IN (1);",
+            "CREATE TABLE registry.t (c int) INHERITS (registry.p);",
+            body % "EXECUTE ('INSERT INTO registry.x VALUES (1)');",
+            body % "EXECUTE E'INSERT INTO registry.t SELECT \\'a'' FROM registry.x';",
+            "CREATE VIEW registry.v AS SELECT CASE WHEN true THEN 1 ELSE 2 END AS c FROM registry.a;",
+        ]
+        for statement in good:
+            self.assertEqual(pgmigrate.outside(statement, "registry"), [], statement)
 
     def test_outside_lists_what_reaches_beyond_the_schema(self):
         good = ("CREATE TABLE IF NOT EXISTS registry.a (id text PRIMARY KEY,\n"

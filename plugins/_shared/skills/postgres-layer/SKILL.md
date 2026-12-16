@@ -16,19 +16,27 @@ files.
 
 ## Connection
 
-- The connection string is `AI_AGENCY_PG_URI` when that is set. Otherwise it is the string setup
-  saved in `~/.config/ai-agency/postgres.json`, readable by the user only.
+- The connection string is `AI_AGENCY_PG_URI` in the one `.env` at the ai_agency_plugins root, the
+  file every plugin reads whatever project is open. The layer reads it through the `project-env`
+  skill, so list `project-env` beside `postgres-layer` in `shared_skills`.
+- When `.env` does not set it, the `AI_AGENCY_PG_URI` environment variable is used. Only where no
+  ai_agency_plugins folder is known (a marketplace install), setup saves the string in
+  `~/.config/ai-agency/postgres.json` instead, readable by the user only.
+- Setup saves a new string into that `.env`, readable by the user only. The user can also copy
+  `.env.example` to `.env` and fill in `AI_AGENCY_PG_URI` themselves.
 - The driver is psycopg, pinned in `scripts/requirements.txt`. It is installed once into
   `~/.local/share/ai-agency/postgres/venv`.
 
 ```bash
 python scripts/pg_setup.py            # the driver, then test the string, or ask for one
 python scripts/pg_setup.py --connect  # ask for a new string even when one is saved
+python scripts/pg_setup.py --connect --plugins-dir <ai_agency_plugins folder>  # the .env to save it in
 ```
 
 - **Exit 0:** report what it printed.
 - **It stopped because it needs the string:** the hidden prompt needs the user's own terminal.
-  Give the user the command it printed, to run outside Claude Code (or with `!` in Claude Code).
+  Give the user the command it printed, to run outside Claude Code (or with `!` in Claude Code),
+  or tell them to put the string in the `.env` it names themselves.
   Do not run it again yourself.
 
 ## Migrations
@@ -57,7 +65,7 @@ plain JSON file with a stable `$id`, so any JSON Schema tool can use it.
 ## Rules
 
 - Never ask the user to paste the connection string into the conversation. Never read, print or
-  copy `postgres.json`.
+  copy `.env` or `postgres.json`.
 - Never suggest creating, replacing or editing a Claude settings file to set the string.
 - Connect only through `pgconfig.connection(uri)`, which keeps TLS required for any host off this
   machine. Show nothing that has not gone through `pgconfig.redact(text, uri)`.

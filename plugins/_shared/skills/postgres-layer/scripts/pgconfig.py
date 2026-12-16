@@ -1,8 +1,9 @@
 """Where the agency's Postgres connection lives, for every plugin that borrows the postgres-layer skill.
 
-Nothing here lives in a repository, and nothing belonging to another plugin is ever read. The
-connection string is AI_AGENCY_PG_URI when it is set, else the one pg_setup.py saved in
-~/.config/ai-agency/postgres.json, readable by the user only. The driver is installed in
+Nothing belonging to another plugin is ever read. The connection string is AI_AGENCY_PG_URI from the one
+.env at the ai_agency_plugins root (read through the project-env skill this plugin also carries), else the
+AI_AGENCY_PG_URI environment variable, else the one pg_setup.py saved in ~/.config/ai-agency/postgres.json
+(used only where no ai_agency_plugins folder is known), readable by the user only. The driver is installed in
 ~/.local/share/ai-agency/postgres/venv. No message here ever quotes the string.
 """
 
@@ -21,6 +22,21 @@ ENV_URI = "AI_AGENCY_PG_URI"
 SCHEMES = ("postgresql", "postgres")
 SERVICE = "a service"  # stands for the host a pg_service.conf entry names, which may be anywhere
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")  # a database on this machine is not sent TLS it may not speak
+
+
+def _project_env() -> Any:
+    """The project-env skill's envfile.py, beside this skill: in a built plugin and in _shared alike."""
+    scripts = Path(__file__).resolve().parent.parent.parent / "project-env" / "scripts"
+    if (scripts / "envfile.py").is_file():
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        import envfile  # noqa: E402  (loaded by path: it ships beside this skill)
+        return envfile
+    raise ImportError("the project-env skill is missing beside postgres-layer: list both in the plugin's "
+                      "shared_skills and reinstall it")
+
+
+envfile = _project_env()
 
 
 class ConfigError(Exception):
@@ -100,8 +116,8 @@ def save(data: Dict[str, Any], env: Mapping[str, str] = os.environ) -> None:
 
 
 def given(env: Mapping[str, str] = os.environ) -> Optional[str]:
-    """AI_AGENCY_PG_URI when it is set and not empty."""
-    return env.get(ENV_URI) or None
+    """AI_AGENCY_PG_URI from the plugins' .env, else from the environment; None when neither sets it."""
+    return envfile.get(ENV_URI, env) or None
 
 
 def uri(env: Mapping[str, str] = os.environ) -> Optional[str]:
@@ -110,8 +126,9 @@ def uri(env: Mapping[str, str] = os.environ) -> Optional[str]:
 
 def source(env: Mapping[str, str] = os.environ) -> Optional[str]:
     """Where uri() found the string: a variable's name or a file's path; None when there is none."""
-    if given(env):
-        return ENV_URI
+    where = envfile.source(ENV_URI, env)
+    if where:
+        return ENV_URI if where == "environment" else where
     return str(config_path(env)) if load(env).get("uri") else None
 
 

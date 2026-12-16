@@ -17,10 +17,12 @@ Follow the `postgres-layer` skill:
   is asked for at a hidden prompt, which needs the user's own terminal. Tell the user to run
   `python "{{PLUGIN_ROOT}}/skills/postgres-layer/scripts/pg_setup.py" {{ARGS}}` in a terminal outside
   Claude Code (or `! python "{{PLUGIN_ROOT}}/skills/postgres-layer/scripts/pg_setup.py" {{ARGS}}` in
-  Claude Code, where that can prompt), and that the string is the one the Neon console shows under
-  Connect (`postgresql://...`).
+  Claude Code, where that can prompt), adding `--plugins-dir "<folder>"` when the message names one,
+  and that the string is the one the Neon console shows under Connect (`postgresql://...`). They can
+  instead copy `.env.example` to `.env` in the ai_agency_plugins folder and set `AI_AGENCY_PG_URI`
+  there themselves.
 - Any other exit 1: report the message as it is and stop.
 
 Never ask the user to paste the connection string into the conversation, and never read, print or
-copy the config file. Those two commands are the only routes to give: never suggest creating or
+copy `.env` or the config file. Those two commands are the only routes to give: never suggest creating or
 editing a Claude settings file.

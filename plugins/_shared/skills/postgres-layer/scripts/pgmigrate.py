@@ -126,6 +126,36 @@ _LEX = re.compile(r"""
   | (?P<word>[\w$]+) | (?P<sym>.)""", re.VERBOSE | re.DOTALL)
 
 
+_ESCAPE = re.compile(r"''|\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[0-7]{1,3}|.)", re.DOTALL)
+_UNICODE = re.compile(r"\\\\|\\([0-9A-Fa-f]{4})|\\\+([0-9A-Fa-f]{6})")
+_LETTERS = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+
+
+def _escaped(match) -> str:
+    """One E-string escape as Postgres decodes it."""
+    code = match.group(1)
+    if code is None:
+        return "'"
+    try:
+        if code[0] in "xuU" and len(code) > 1:
+            return chr(int(code[1:], 16))
+        if code[0] in "01234567":
+            return chr(int(code, 8))
+    except (ValueError, OverflowError):
+        return ""
+    return _LETTERS.get(code, code)
+
+
+def _unicode(match) -> str:
+    """One U&-string escape as Postgres decodes it (with the default escape character)."""
+    if match.group(1) is None and match.group(2) is None:
+        return "\\"
+    try:
+        return chr(int(match.group(1) or match.group(2), 16))
+    except (ValueError, OverflowError):
+        return ""
+
+
 def _lex(text: str) -> List[tuple]:
     """SQL as (kind, value) tokens, read the way Postgres reads it: comments dropped; a string, E-string,
     U&-string, quoted name or $tag$ body is one token, its value the text inside."""
@@ -139,13 +169,23 @@ def _lex(text: str) -> List[tuple]:
             tag = match.group("tag")
             value = value[len(tag):-len(tag)] if value.endswith(tag) and len(value) >= 2 * len(tag) else value[len(tag):]
         elif kind in ("string", "estring"):
+            unicode = value[:1] in "Uu" and value[1:2] == "&"
             value = value[value.index("'") + 1:-1]  # after E' or U&' as after '
+            # the text Postgres reads, so SQL in it (a body, an EXECUTE string) is read again as it runs
+            value = _ESCAPE.sub(_escaped, value) if kind == "estring" else value.replace("''", "'")
+            if unicode:
+                value = _UNICODE.sub(_unicode, value)
             kind = "string"
         out.append((kind, value))
     return out
 
 
-_TARGET_WORDS = {"TABLE", "VIEW", "TYPE", "SEQUENCE", "FUNCTION", "PROCEDURE", "REFERENCES", "INTO"}
+_TARGET_WORDS = {"TABLE", "VIEW", "TYPE", "SEQUENCE", "FUNCTION", "PROCEDURE", "REFERENCES", "INTO", "INHERIT"}
+# a statement in a function body that acts beyond the schema without naming a table in it
+_BODY_DENIED = {"COPY", "SET", "RESET", "LOAD"}
+_ALTER_DENIED = {"ROLE", "USER", "GROUP", "SYSTEM", "DATABASE", "DEFAULT", "EXTENSION", "SERVER", "TABLESPACE",
+                 "LARGE", "SCHEMA", "LANGUAGE", "PUBLICATION", "SUBSCRIPTION", "EVENT", "FOREIGN"}
+_CREATE_DENIED = _ALTER_DENIED - {"SYSTEM", "DEFAULT", "LARGE"} | {"CAST", "TRANSFORM", "OPERATOR", "ACCESS"}
 _NOT_A_NAME = {"ON", "CASCADE", "NULL", "IF"}
 _ON_SKIP = {"DELETE", "UPDATE", "COMMIT", "CONFLICT", "CONSTRAINT"}  # foreign-key actions, ON COMMIT, upserts
 _RULE_EVENTS = {"SELECT", "INSERT", "UPDATE", "DELETE"}
@@ -227,15 +267,27 @@ def _from_list(tokens: List[tuple], at: int, join: bool) -> List[str]:
     return found
 
 
-def _references(tokens: List[tuple]):
-    """Every name a statement's tokens point at, and the schemas it names with SCHEMA. A function body
-    (a string or $tag$ body after AS) is read as SQL too."""
+def _denied(tokens: List[tuple], at: int) -> bool:
+    """A statement starting at tokens[at] in a function body that acts beyond the schema without naming
+    a table: COPY, SET ROLE, ALTER ROLE, ALTER SYSTEM, CREATE EXTENSION and the like."""
+    upper, following = _up(tokens, at), _up(tokens, at + 1)
+    return (upper in _BODY_DENIED or (upper == "ALTER" and following in _ALTER_DENIED)
+            or (upper == "CREATE" and following in _CREATE_DENIED))
+
+
+def _references(tokens: List[tuple], body: bool = False):
+    """Every name a statement's tokens point at, and the schemas it names with SCHEMA. SQL in a function body
+    (a string or $tag$ body after AS) or in an EXECUTE string is read too; in it, a statement that acts beyond
+    the schema without naming a table counts as an empty name, which no schema vouches for."""
     names, schemas, opened, joined, listing = [], [], [""], [False], [False]
     for at, (kind, value) in enumerate(tokens):
         upper = _up(tokens, at)
         previous = _up(tokens, at - 1) if at else ""
-        if kind in ("string", "body") and previous in ("AS", "EXECUTE"):
-            inner, inner_schemas = _references(_lex(value))
+        if body and (at == 0 or previous in _STARTS or _is(tokens, at - 1, ";")) and _denied(tokens, at):
+            names.append("")
+        executed = previous == "EXECUTE" or (_is(tokens, at - 1, "(") and _up(tokens, at - 2) == "EXECUTE")
+        if kind in ("string", "body") and (previous == "AS" or executed):
+            inner, inner_schemas = _references(_lex(value), True)
             names += inner
             schemas += inner_schemas
         elif _is(tokens, at, "("):
@@ -246,13 +298,14 @@ def _references(tokens: List[tuple]):
             opened.pop()
             joined.pop()
             listing.pop()
-        elif _is(tokens, at, ";"):  # a new statement in a body: no FROM list or JOIN carries past it
+        elif _is(tokens, at, ";") or upper in ("BEGIN", "LOOP"):  # a new statement in a body: no FROM list
+            # or JOIN carries past it (THEN and ELSE also end CASE branches inside a FROM list, so not those)
             joined[-1] = listing[-1] = False
         elif _is(tokens, at, ",") and listing[-1]:  # the next item of a FROM list, after a join or not
             names += _from_list(tokens, at + 1, True)
         elif upper in _FROM_ENDS:
             listing[-1] = False
-        elif upper in _TARGET_WORDS or upper == "SCHEMA":
+        elif upper in _TARGET_WORDS or upper == "SCHEMA" or (upper == "OF" and previous == "PARTITION"):
             after = at + 1
             if _up(tokens, after) == "IF":
                 after += 3 if _up(tokens, after + 1) == "NOT" else 2
@@ -275,6 +328,17 @@ def _references(tokens: List[tuple]):
             else:
                 name, _ = _name(tokens, at + 2 if _up(tokens, at + 1) in ("TABLE", "COLUMN") else at + 1)
             if name:
+                names.append(name)
+        elif upper == "INHERITS" and _is(tokens, at + 1, "("):  # every parent table in the list
+            inside, end = at + 2, _closing(tokens, at + 1) - 1
+            while inside < end:
+                name, after = _name(tokens, inside)
+                if name:
+                    names.append(name)
+                inside = after if name else inside + 1
+        elif kind in ("word", "quoted") and not _is(tokens, at - 1, "."):  # a function anywhere: a schema's code
+            name, after = _name(tokens, at)
+            if name and "." in name and _is(tokens, after, "("):
                 names.append(name)
     return names, schemas
 

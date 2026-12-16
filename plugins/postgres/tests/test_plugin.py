@@ -25,7 +25,7 @@ OTHER_PLUGINS = ("memory", "notes", "crew", "developer")
 class ManifestTests(unittest.TestCase):
     def test_it_borrows_the_layer_and_names_no_other_plugin(self):
         manifest = json.loads((PLUGIN / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["shared_skills"], ["postgres-layer"])
+        self.assertEqual(manifest["shared_skills"], ["postgres-layer", "project-env"])
         for path in [PLUGIN / "plugin.json", PLUGIN / "README.md", *PLUGIN.glob("commands/*.md")]:
             text = path.read_text(encoding="utf-8")
             for other in OTHER_PLUGINS:
@@ -47,6 +47,7 @@ class AloneTests(unittest.TestCase):
             scripts = alone / "skills" / "postgres-layer" / "scripts"
             for name in ("pgconfig.py", "pg_setup.py", "pgmigrate.py", "jsonschema_lite.py", "requirements.txt"):
                 self.assertTrue((scripts / name).is_file(), name)
+            self.assertTrue((alone / "skills" / "project-env" / "scripts" / "envfile.py").is_file())
             for script in ("pg_setup.py", "pgmigrate.py"):
                 done = subprocess.run([sys.executable, str(scripts / script), "--help"], capture_output=True,
                                       text=True, cwd=str(alone), timeout=60)

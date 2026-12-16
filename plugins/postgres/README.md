@@ -19,7 +19,10 @@ other plugin**.
 /postgres:setup             # --connect to give it a new connection string
 ```
 
-The connection string is `AI_AGENCY_PG_URI` when set. Otherwise it is the one setup saved in
+The connection string is `AI_AGENCY_PG_URI` in `<ai_agency_plugins root>/.env`, the one file every
+plugin reads its settings from. Setup saves it there. You can also copy `.env.example` to `.env` and
+fill it in yourself. When `.env` does not set it, the `AI_AGENCY_PG_URI` environment variable is used,
+and where no ai_agency_plugins folder is known, the string setup saved in
 `~/.config/ai-agency/postgres.json`.
 
 ## Use it from another plugin
@@ -27,10 +30,11 @@ The connection string is `AI_AGENCY_PG_URI` when set. Otherwise it is the one se
 List the layer in your `plugin.json`:
 
 ```json
-"shared_skills": ["postgres-layer"]
+"shared_skills": ["postgres-layer", "project-env"]
 ```
 
-Your plugin then ships its own copy of `skills/postgres-layer/`. See that skill's `SKILL.md` for the
+Your plugin then ships its own copy of `skills/postgres-layer/` and of `skills/project-env/`, which
+reads `.env`. See that skill's `SKILL.md` for the
 calls: `pgconfig`, `pgmigrate` and `jsonschema_lite`.
 
 ## Coming next

@@ -10,7 +10,7 @@
   "license": "MIT",
   "homepage": "https://github.com/shulginilya/ai_agency_plugins",
   "repository": "https://github.com/shulginilya/ai_agency_plugins",
-  "shared_skills": ["postgres-layer"],
+  "shared_skills": ["postgres-layer", "project-env"],
   "keywords": ["postgres", "neon", "database", "schema", "migrations"],
   "targets": {
     "exclude": [],
