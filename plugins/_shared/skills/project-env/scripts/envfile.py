@@ -85,19 +85,22 @@ def record_root(root: Path, env: Mapping[str, str] = os.environ) -> Path:
     return pointer
 
 
-def repo_root(env: Mapping[str, str] = os.environ) -> Optional[Path]:
-    """The folder .env sits in: AI_AGENCY_PLUGINS_DIR, else the recorded root; None when neither names a folder
-    that exists."""
-    named = env.get(ROOT_VARIABLE)
-    if not named:
-        try:
-            named = json.loads(pointer_path(env).read_text(encoding="utf-8")).get("root")
-        except (OSError, UnicodeError, ValueError, AttributeError):
-            return None
-    if not isinstance(named, str) or not named:
+def recorded_root(env: Mapping[str, str] = os.environ) -> Optional[Path]:
+    """The folder install recorded, when the record names one that exists."""
+    try:
+        named = json.loads(pointer_path(env).read_text(encoding="utf-8")).get("root")
+    except (OSError, UnicodeError, ValueError, AttributeError):
         return None
-    root = Path(named)
-    return root if root.is_dir() else None
+    return Path(named) if isinstance(named, str) and named and Path(named).is_dir() else None
+
+
+def repo_root(env: Mapping[str, str] = os.environ) -> Optional[Path]:
+    """The folder .env sits in: AI_AGENCY_PLUGINS_DIR when it names a folder that exists, else the recorded root;
+    None when neither does. A variable naming no folder never switches the recorded .env off."""
+    named = env.get(ROOT_VARIABLE)
+    if named and Path(named).is_dir():
+        return Path(named)
+    return recorded_root(env)
 
 
 def path(env: Mapping[str, str] = os.environ) -> Optional[Path]:

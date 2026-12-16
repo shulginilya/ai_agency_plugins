@@ -22,10 +22,13 @@ python scripts/envfile.py keys    # the keys it sets, never their values
 ## Where and in what order
 
 - **The file:** `<ai_agency_plugins root>/.env`. The root is
-  `AI_AGENCY_PLUGINS_DIR`, else the folder `python -m tools.apkit install`
-  recorded in `<XDG_CONFIG_HOME or ~/.config>/ai-agency/plugins-repo.json`.
-  With neither, as after a marketplace install, there is no `.env`: values come
-  from the environment, then the plugin's own config.
+  `AI_AGENCY_PLUGINS_DIR` when it names a folder that exists, else the folder
+  `python -m tools.apkit install` recorded in
+  `<XDG_CONFIG_HOME or ~/.config>/ai-agency/plugins-repo.json`. Install keeps a
+  recorded folder that still exists, so installing from a worktree does not move
+  it; `install --record-root` does. With neither, as after a marketplace
+  install, there is no `.env`: values come from the environment, then the
+  plugin's own config.
 - **Predefined:** the repository ships `.env.example`, listing every key a plugin
   reads with no value, and `.env` in `.gitignore`. Copy `.env.example` to `.env`
   and fill in what you use. A test fails when a plugin reads a key

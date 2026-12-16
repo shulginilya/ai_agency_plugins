@@ -172,9 +172,8 @@ def cmd_install(args) -> int:
         installer.record(root, plugin.name, target.id, args.scope, actions)
         installed = True
     if installed:
-        pointer = installer.record_plugins_root(root)
-        if pointer is not None:
-            print("plugins read their settings from %s (recorded in %s)" % (root.resolve() / ".env", pointer))
+        for line in installer.record_plugins_root(root, replace=args.record_root):
+            print(line)
     return exit_code
 
 
@@ -443,6 +442,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--link", action="store_true", help="symlink instead of copy where possible")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--dist-dir", help="read bundles from here instead of ./dist")
+    p.add_argument("--record-root", action="store_true",
+                   help="make this checkout the plugins folder whose .env every plugin reads, "
+                        "even when another one is recorded")
     p.set_defaults(func=cmd_install)
 
     p = sub.add_parser("uninstall", help="remove what a previous install recorded")

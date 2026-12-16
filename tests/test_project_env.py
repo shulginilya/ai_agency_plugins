@@ -65,6 +65,12 @@ class RootTests(Case):
         envfile.record_root(self.root, self.env())
         self.assertEqual(envfile.repo_root(self.env(AI_AGENCY_PLUGINS_DIR=str(other))), other)
 
+    def test_a_variable_naming_a_missing_folder_falls_back_to_the_recorded_root(self):
+        """Review #260 round 1: a stray AI_AGENCY_PLUGINS_DIR must not switch the user's own .env off."""
+        envfile.record_root(self.root, self.env())
+        env = self.env(AI_AGENCY_PLUGINS_DIR=str(self.root / "missing"))
+        self.assertEqual(envfile.repo_root(env), self.root)
+
     def test_no_variable_and_nothing_recorded_means_no_root(self):
         self.assertIsNone(envfile.repo_root(self.env()))
         self.assertIsNone(envfile.path(self.env()))
