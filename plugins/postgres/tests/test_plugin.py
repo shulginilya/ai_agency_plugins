@@ -31,6 +31,12 @@ class ManifestTests(unittest.TestCase):
             for other in OTHER_PLUGINS:
                 self.assertNotIn("/%s:" % other, text, path.name)
 
+    def test_setup_applies_the_registry_after_the_connection(self):
+        text = (PLUGIN / "commands" / "setup.md").read_text(encoding="utf-8")
+        setup = text.index("pg_setup.py")
+        migrate = text.index('pgmigrate.py" --schema registry --migrations "{{PLUGIN_ROOT}}/skills/registry/migrations"')
+        self.assertLess(setup, migrate)
+
     def test_the_command_never_routes_through_a_settings_file(self):
         text = (PLUGIN / "commands" / "setup.md").read_text(encoding="utf-8")
         self.assertIn("outside", text)
@@ -48,6 +54,15 @@ class AloneTests(unittest.TestCase):
             for name in ("pgconfig.py", "pg_setup.py", "pgmigrate.py", "jsonschema_lite.py", "requirements.txt"):
                 self.assertTrue((scripts / name).is_file(), name)
             self.assertTrue((alone / "skills" / "project-env" / "scripts" / "envfile.py").is_file())
+            registry = alone / "skills" / "registry"
+            for name in ("SKILL.md", "scripts/registry.py", "migrations/0001_registry.sql", "schemas/skill.json",
+                         "schemas/agent.json", "schemas/role.json", "schemas/crew.json"):
+                self.assertTrue((registry / name).is_file(), name)
+            record = Path(tmp) / "skill.json"
+            record.write_text(json.dumps({"name": "pdf-tools", "description": "PDFs."}), encoding="utf-8")
+            done = subprocess.run([sys.executable, "-I", str(registry / "scripts" / "registry.py"), "check", "skill",
+                                   str(record)], capture_output=True, text=True, cwd=str(alone), timeout=60)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             for script in ("pg_setup.py", "pgmigrate.py"):
                 done = subprocess.run([sys.executable, str(scripts / script), "--help"], capture_output=True,
                                       text=True, cwd=str(alone), timeout=60)
