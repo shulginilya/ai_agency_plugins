@@ -310,6 +310,22 @@ class MigrationFileTests(Temp):
             "CREATE TABLE registry.a (id text DEFAULT 'a;b')", 'CREATE TABLE "x;y".b (id text)',
             "CREATE FUNCTION registry.f() RETURNS int AS $f$ SELECT 1; $f$"])
 
+    def test_a_statement_in_a_body_starts_fresh_after_a_semicolon(self):
+        # a FROM list or a JOIN before a ; says nothing about the statement after it
+        body = "CREATE FUNCTION registry.f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN %s END $$;"
+        good = body % "PERFORM 1 FROM registry.a; RAISE NOTICE '% %', 1, 2;"
+        self.assertEqual(pgmigrate.outside(good, "registry"), [])
+        for bad in ("PERFORM 1 FROM registry.a JOIN registry.b ON true; CREATE INDEX i ON public.x (y);",
+                    "PERFORM 1 FROM registry.a JOIN registry.b ON true; CREATE TRIGGER t BEFORE INSERT ON public.x "
+                    "FOR EACH ROW EXECUTE FUNCTION registry.f();",
+                    # SQL run by EXECUTE, or written as a U& string, is SQL too
+                    "EXECUTE 'CREATE TABLE public.x (id int)';",
+                    "EXECUTE U&'CREATE TABLE public.x (id int)';"):
+            self.assertTrue(pgmigrate.outside(body % bad, "registry"), bad)
+        self.assertTrue(pgmigrate.outside("CREATE FUNCTION registry.f() RETURNS int LANGUAGE sql "
+                                          "AS U&'SELECT 1 FROM public.u';", "registry"))
+        self.assertEqual(pgmigrate.outside(body % "EXECUTE 'INSERT INTO registry.a VALUES (1)';", "registry"), [])
+
     def test_outside_lists_what_reaches_beyond_the_schema(self):
         good = ("CREATE TABLE IF NOT EXISTS registry.a (id text PRIMARY KEY,\n"
                 "  b text REFERENCES registry.b (id) ON DELETE CASCADE);\n"

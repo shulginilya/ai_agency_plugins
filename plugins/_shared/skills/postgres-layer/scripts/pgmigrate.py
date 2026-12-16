@@ -120,7 +120,7 @@ _KINDS = re.compile(r"(?i)^(CREATE|ALTER\s+TABLE|COMMENT\s+ON|INSERT\s+INTO|UPDA
 _LEX = re.compile(r"""
     (?P<space>\s+) | (?P<line>--[^\n]*) | (?P<block>/\*.*?(?:\*/|\Z))
   | (?<![\w$])(?P<estring>[Ee]'(?:[^'\\]|\\.|'')*(?:'|\Z))
-  | (?P<string>'(?:[^']|'')*(?:'|\Z))
+  | (?P<string>(?:(?<![\w$])[Uu]&)?'(?:[^']|'')*(?:'|\Z))
   | (?P<quoted>"(?:[^"]|"")*(?:"|\Z))
   | (?<![\w$])(?P<body>(?P<tag>\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$).*?(?:(?P=tag)|\Z))
   | (?P<word>[\w$]+) | (?P<sym>.)""", re.VERBOSE | re.DOTALL)
@@ -128,7 +128,7 @@ _LEX = re.compile(r"""
 
 def _lex(text: str) -> List[tuple]:
     """SQL as (kind, value) tokens, read the way Postgres reads it: comments dropped; a string, E-string,
-    quoted name or $tag$ body is one token, its value the text inside."""
+    U&-string, quoted name or $tag$ body is one token, its value the text inside."""
     out = []
     for match in _LEX.finditer(text):
         kind = match.lastgroup if match.lastgroup != "tag" else "body"
@@ -139,7 +139,7 @@ def _lex(text: str) -> List[tuple]:
             tag = match.group("tag")
             value = value[len(tag):-len(tag)] if value.endswith(tag) and len(value) >= 2 * len(tag) else value[len(tag):]
         elif kind in ("string", "estring"):
-            value = value[2 if kind == "estring" else 1:-1]
+            value = value[value.index("'") + 1:-1]  # after E' or U&' as after '
             kind = "string"
         out.append((kind, value))
     return out
@@ -234,7 +234,7 @@ def _references(tokens: List[tuple]):
     for at, (kind, value) in enumerate(tokens):
         upper = _up(tokens, at)
         previous = _up(tokens, at - 1) if at else ""
-        if kind in ("string", "body") and previous == "AS":
+        if kind in ("string", "body") and previous in ("AS", "EXECUTE"):
             inner, inner_schemas = _references(_lex(value))
             names += inner
             schemas += inner_schemas
@@ -246,6 +246,8 @@ def _references(tokens: List[tuple]):
             opened.pop()
             joined.pop()
             listing.pop()
+        elif _is(tokens, at, ";"):  # a new statement in a body: no FROM list or JOIN carries past it
+            joined[-1] = listing[-1] = False
         elif _is(tokens, at, ",") and listing[-1]:  # the next item of a FROM list, after a join or not
             names += _from_list(tokens, at + 1, True)
         elif upper in _FROM_ENDS:
