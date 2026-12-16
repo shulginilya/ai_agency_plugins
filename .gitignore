@@ -19,5 +19,11 @@ Thumbs.db
 .vscode/
 !.vscode/extensions.json
 
+# Local settings: copy .env.example to .env (never committed); .env.*.tmp is a write in progress
+.env
+.env.*.tmp
+
 # Local, machine-specific installs
 /.apkit.local.json
+.env
+.env.*.tmp

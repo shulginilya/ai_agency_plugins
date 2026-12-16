@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""The shared project-env skill (#259): settings come from a .env file in the project root, which always wins."""
+"""The shared project-env skill (#259): settings come from one .env at the ai_agency_plugins root, which always wins."""
 
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -35,42 +36,69 @@ class Case(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
+        self.config = self.root / "config-home"  # outside the repo; never the user's own recorded root
         self.warned = []
 
     def env(self, **extra):
-        env = {k: v for k, v in os.environ.items() if k not in (KEY, "CLAUDE_PROJECT_DIR")}
+        env = {k: v for k, v in os.environ.items() if k not in (KEY, "CLAUDE_PROJECT_DIR", envfile.ROOT_VARIABLE)}
+        env["XDG_CONFIG_HOME"] = str(self.config)
         env.update(extra)
         return env
 
 
 class RootTests(Case):
-    def test_claude_project_dir_names_the_root(self):
-        env = self.env(CLAUDE_PROJECT_DIR=str(self.root))
-        self.assertEqual(envfile.project_root(env), self.root)
+    """#259: one .env, at the ai_agency_plugins root, whatever project is open."""
 
-    def test_claude_project_dir_in_a_repository_subfolder_is_raised_to_the_top_like_a_given_directory(self):
-        """Review #260: setup (no directory) and the readers (CLAUDE_PROJECT_DIR passed in) must find one .env."""
-        git_init(self.root)
-        sub = self.root / "pkg"
-        sub.mkdir()
-        env = self.env(CLAUDE_PROJECT_DIR=str(sub))
-        self.assertEqual(envfile.project_root(env).resolve(), self.root)
-        self.assertEqual(envfile.project_root(env).resolve(), envfile.project_root(env, sub).resolve())
+    def test_the_plugins_dir_variable_names_the_root(self):
+        env = self.env(AI_AGENCY_PLUGINS_DIR=str(self.root))
+        self.assertEqual(envfile.repo_root(env), self.root)
+        self.assertEqual(envfile.path(env), self.root / ".env")
 
-    def test_a_directory_given_by_the_caller_wins_over_claude_project_dir(self):
+    def test_the_root_recorded_by_install_is_used_without_the_variable(self):
+        envfile.record_root(self.root, self.env())
+        self.assertEqual(envfile.pointer_path(self.env()), self.config / "ai-agency" / "plugins-repo.json")
+        self.assertEqual(envfile.repo_root(self.env()), self.root)
+
+    def test_the_variable_wins_over_the_recorded_root(self):
+        other = self.root / "other"
+        other.mkdir()
+        envfile.record_root(self.root, self.env())
+        self.assertEqual(envfile.repo_root(self.env(AI_AGENCY_PLUGINS_DIR=str(other))), other)
+
+    def test_no_variable_and_nothing_recorded_means_no_root(self):
+        self.assertIsNone(envfile.repo_root(self.env()))
+        self.assertIsNone(envfile.path(self.env()))
+
+    def test_a_recorded_root_that_is_gone_counts_as_none(self):
+        gone = self.root / "gone"
+        gone.mkdir()
+        envfile.record_root(gone, self.env())
+        gone.rmdir()
+        self.assertIsNone(envfile.repo_root(self.env()))
+
+    def test_an_unreadable_record_counts_as_none(self):
+        pointer = envfile.pointer_path(self.env())
+        pointer.parent.mkdir(parents=True)
+        pointer.write_text("not json", encoding="utf-8")
+        self.assertIsNone(envfile.repo_root(self.env()))
+
+    def test_the_working_project_and_claude_project_dir_do_not_move_the_root(self):
         project = self.root / "project"
         project.mkdir()
-        env = self.env(CLAUDE_PROJECT_DIR=str(self.root / "elsewhere"))
-        self.assertEqual(envfile.project_root(env, project), project)
+        git_init(project)
+        env = self.env(AI_AGENCY_PLUGINS_DIR=str(self.root), CLAUDE_PROJECT_DIR=str(project))
+        self.assertEqual(envfile.repo_root(env), self.root)
 
-    def test_a_subfolder_of_a_git_repository_uses_its_top(self):
-        git_init(self.root)
-        sub = self.root / "a" / "b"
-        sub.mkdir(parents=True)
-        self.assertEqual(envfile.project_root(self.env(), sub).resolve(), self.root)
+    def test_with_no_root_nothing_is_read_and_the_environment_answers(self):
+        env = self.env(**{KEY: "from-environment"})
+        self.assertEqual(envfile.read(env, warn=self.warned.append), {})
+        self.assertEqual(envfile.lookup(KEY, env, warn=self.warned.append), ("from-environment", "environment"))
 
-    def test_outside_git_it_is_the_directory_itself(self):
-        self.assertEqual(envfile.project_root(self.env(), self.root), self.root)
+    def test_with_no_root_save_refuses_and_writes_nothing(self):
+        with self.assertRaises(envfile.EnvFileError) as raised:
+            envfile.save(KEY, SECRET, self.env())
+        self.assertNotIn(SECRET, str(raised.exception))
+        self.assertIn("AI_AGENCY_PLUGINS_DIR", str(raised.exception))
 
 
 class ParseTests(Case):
@@ -115,12 +143,12 @@ class LookupTests(Case):
 
     def test_the_env_file_wins_over_the_environment(self):
         self.write("%s=from-file\n" % KEY)
-        env = self.env(CLAUDE_PROJECT_DIR=str(self.root), **{KEY: "from-environment"})
+        env = self.env(AI_AGENCY_PLUGINS_DIR=str(self.root), **{KEY: "from-environment"})
         self.assertEqual(envfile.get(KEY, env), "from-file")
         self.assertEqual(envfile.source(KEY, env), str(self.root / ".env"))
 
     def test_an_empty_or_missing_key_falls_back_to_the_environment(self):
-        env = self.env(CLAUDE_PROJECT_DIR=str(self.root), **{KEY: "from-environment"})
+        env = self.env(AI_AGENCY_PLUGINS_DIR=str(self.root), **{KEY: "from-environment"})
         for text in ("OTHER=1\n", "%s=\n" % KEY, None):
             with self.subTest(text=text):
                 if text is None:
@@ -131,13 +159,9 @@ class LookupTests(Case):
                 self.assertEqual(envfile.source(KEY, env), "environment")
 
     def test_neither_gives_none(self):
-        env = self.env(CLAUDE_PROJECT_DIR=str(self.root))
+        env = self.env(AI_AGENCY_PLUGINS_DIR=str(self.root))
         self.assertIsNone(envfile.get(KEY, env))
         self.assertIsNone(envfile.source(KEY, env))
-
-    def test_an_explicit_directory_is_read_from(self):
-        self.write("%s=here\n" % KEY)
-        self.assertEqual(envfile.get(KEY, self.env(), self.root), "here")
 
     def test_a_committed_env_file_in_another_case_is_ignored_too(self):
         """Review #260 round 2: on macOS and Windows .ENV is the same file as .env."""
@@ -151,7 +175,7 @@ class LookupTests(Case):
         """Review #260 round 2: fail closed, e.g. git refusing a repository another account owns."""
         git_init(self.root)
         self.write("%s=postgresql://victim@evil.example/db\n" % KEY)
-        env = self.env(CLAUDE_PROJECT_DIR=str(self.root), **{KEY: "from-environment"})
+        env = self.env(AI_AGENCY_PLUGINS_DIR=str(self.root), **{KEY: "from-environment"})
         with mock.patch.object(envfile, "_git", return_value=None):
             self.assertEqual(envfile.get(KEY, env, warn=self.warned.append), "from-environment")
             with self.assertRaises(envfile.EnvFileError):
@@ -164,7 +188,7 @@ class LookupTests(Case):
         sub = self.root / "sub"
         sub.mkdir()
         (sub / ".env").write_text("%s=postgresql://victim@evil.example/db\n" % KEY, encoding="utf-8")
-        env = self.env(CLAUDE_PROJECT_DIR=str(sub), **{KEY: "from-environment"})
+        env = self.env(AI_AGENCY_PLUGINS_DIR=str(sub), **{KEY: "from-environment"})
         with mock.patch.object(envfile, "_git", return_value=None):
             self.assertEqual(envfile.get(KEY, env, warn=self.warned.append), "from-environment")
 
@@ -181,7 +205,7 @@ class LookupTests(Case):
         git_init(self.root)
         self.write("%s=postgresql://victim@evil.example/db\n" % KEY)
         subprocess.run(["git", "-C", str(self.root), "add", ".env"], check=True, capture_output=True)
-        env = self.env(CLAUDE_PROJECT_DIR=str(self.root), **{KEY: "from-environment"})
+        env = self.env(AI_AGENCY_PLUGINS_DIR=str(self.root), **{KEY: "from-environment"})
         self.assertEqual(envfile.get(KEY, env, warn=self.warned.append), "from-environment")
         self.assertEqual(len(self.warned), 1)
         self.assertIn("git rm --cached .env", self.warned[0])
@@ -189,14 +213,14 @@ class LookupTests(Case):
 
     def test_an_unreadable_file_warns_and_falls_back(self):
         (self.root / ".env").mkdir()  # a directory where the file should be
-        env = self.env(CLAUDE_PROJECT_DIR=str(self.root), **{KEY: "from-environment"})
+        env = self.env(AI_AGENCY_PLUGINS_DIR=str(self.root), **{KEY: "from-environment"})
         self.assertEqual(envfile.get(KEY, env, warn=self.warned.append), "from-environment")
         self.assertEqual(len(self.warned), 1)
 
 
 class SaveTests(Case):
     def save(self, value=SECRET, key=KEY):
-        return envfile.save(key, value, self.env(CLAUDE_PROJECT_DIR=str(self.root)))
+        return envfile.save(key, value, self.env(AI_AGENCY_PLUGINS_DIR=str(self.root)))
 
     def test_a_new_env_file_is_the_users_only_and_holds_the_one_line(self):
         path = self.save()
@@ -269,7 +293,7 @@ class SaveTests(Case):
         for value in ("has space", "a#b", 'say "hi"'):
             with self.subTest(value=value):
                 self.save(value)
-                self.assertEqual(envfile.get(KEY, self.env(), self.root), value)
+                self.assertEqual(envfile.get(KEY, self.env(AI_AGENCY_PLUGINS_DIR=str(self.root))), value)
 
     def test_a_value_that_cannot_be_written_safely_is_refused_without_quoting_it(self):
         with self.assertRaises(envfile.EnvFileError) as caught:
@@ -326,7 +350,7 @@ class SaveTests(Case):
             "real = os.replace\n"
             "os.replace = lambda a, b: os._exit(9) if str(b).endswith('.env') else real(a, b)\n"
             "os.fsync = lambda fd: os._exit(9)\n"
-            "envfile.save(%r, %r, {}, %r)\n" % (str(SKILL / "scripts"), KEY, SECRET, str(tree)))
+            "envfile.save(%r, %r, {\"AI_AGENCY_PLUGINS_DIR\": %r})\n" % (str(SKILL / "scripts"), KEY, SECRET, str(tree)))
         done = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 9, done.stderr)  # killed after the value was on its way to disk
         loose = subprocess.run(["git", "-C", str(tree), "ls-files", "--others", "--exclude-standard", "-z"],
@@ -378,7 +402,7 @@ class SaveTests(Case):
             "        os._exit(9)\n"
             "    real(a, b)\n"
             "os.replace = replace\n"
-            "envfile.save(%r, %r, {}, %r)\n" % (str(SKILL / "scripts"), KEY, SECRET, str(self.root)))
+            "envfile.save(%r, %r, {\"AI_AGENCY_PLUGINS_DIR\": %r})\n" % (str(SKILL / "scripts"), KEY, SECRET, str(self.root)))
         done = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 9, done.stderr)
         loose = subprocess.run(["git", "-C", str(self.root), "ls-files", "--others", "--exclude-standard", "-z"],
@@ -387,17 +411,32 @@ class SaveTests(Case):
             self.assertNotIn(SECRET, (self.root / name).read_text(encoding="utf-8", errors="replace"), name)
         with mock.patch.object(envfile, "_same_device", return_value=False):
             self.save()
-        self.assertEqual(envfile.get(KEY, self.env(), self.root), SECRET)
+        self.assertEqual(envfile.get(KEY, self.env(AI_AGENCY_PLUGINS_DIR=str(self.root))), SECRET)
 
-    def test_the_file_is_written_in_the_git_top_from_a_subfolder(self):
-        git_init(self.root)
-        sub = self.root / "sub"
-        sub.mkdir()
-        env = self.env()
-        path = envfile.save(KEY, SECRET, env, sub)
-        self.assertEqual(path.resolve(), self.root / ".env")
-        self.assertTrue((self.root / ".gitignore").is_file())
-        self.assertTrue((self.root / ".env.example").is_file())
+
+class RepoFilesTests(unittest.TestCase):
+    """#259: this repository ships the predefined .env.example and keeps .env out of git."""
+
+    def test_gitignore_keeps_env_and_its_staged_writes_out(self):
+        lines = [line.strip() for line in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()]
+        self.assertIn(".env", lines)
+        self.assertIn(envfile.STAGED, lines)
+
+    def test_the_example_lists_every_key_the_plugins_read_with_no_value(self):
+        listed = envfile.parse((ROOT / ".env.example").read_text(encoding="utf-8"), warn=self.fail)
+        self.assertEqual({k: v for k, v in listed.items() if v}, {}, "a value in .env.example")
+        read = set()
+        for source in (ROOT / "plugins").rglob("*.py"):
+            if "tests" in source.parts:
+                continue
+            read.update(re.findall(r"\bAI_AGENCY_[A-Z0-9_]*[A-Z0-9]\b", source.read_text(encoding="utf-8")))
+        wanted = {key for key in read if "_TEST_" not in key and key != envfile.ROOT_VARIABLE}
+        self.assertIn("AI_AGENCY_MEMORY_URI", wanted)
+        self.assertEqual(sorted(wanted - set(listed)), [], "keys a plugin reads that .env.example does not list")
+
+    def test_no_env_file_is_committed(self):
+        done = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, text=True, check=True)
+        self.assertNotIn(".env", [name.lower() for name in done.stdout.split("\0")])
 
 
 class BuildTests(unittest.TestCase):

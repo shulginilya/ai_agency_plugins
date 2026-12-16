@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Set up memory: the Postgres driver in its own environment, the Neon connection string, the tables.
 
-    setup_db.py [--connect | --pause | --resume]
+    setup_db.py [--connect] [--plugins-dir DIR] [--pause | --resume]
 
 With no string set yet, it asks for one at a hidden prompt, tests the login,
-makes the tables and saves the string as AI_AGENCY_MEMORY_URI in the project's
-.env (created readable by you only), lists .env in .gitignore and the key,
-empty, in .env.example. With one set, in .env, in the environment or in the
-config file an earlier version saved, it only checks that the login works and
-that the tables are there. --connect asks for a new string and saves it to .env.
---dir names the project (default: CLAUDE_PROJECT_DIR, else this folder's git
-top-level, else this folder).
+makes the tables and saves the string as AI_AGENCY_MEMORY_URI in the .env at
+the ai_agency_plugins root (created readable by you only; the repository ships
+.env in .gitignore and the key, empty, in .env.example). With no such folder
+known (a marketplace install) it saves the string in the config file instead.
+With one set, in .env, in the environment or in the config file, it only checks
+that the login works and that the tables are there. --connect asks for a new
+string and saves it. --plugins-dir names the ai_agency_plugins folder (default:
+AI_AGENCY_PLUGINS_DIR, else the folder `apkit install` recorded). It never
+writes anything in the project you are working in.
 --pause stops memory on this machine, and --resume starts it again: they only
 set or clear a mark, and never touch the database or the saved string.
 
@@ -141,9 +143,9 @@ def _connection(uri: str, env: Mapping[str, str]) -> str:
 
 class Setup:
     def __init__(self, env: Mapping[str, str], run: Callable = run_command, check: Callable = check_database,
-                 ensure_tables: Callable = create_tables, log: Callable = print, directory: Optional[Path] = None):
+                 ensure_tables: Callable = create_tables, log: Callable = print):
         self.env = env
-        self.root = memconfig.envfile.project_root(env, directory)
+        self.root = memconfig.envfile.repo_root(env)  # None: no ai_agency_plugins folder known, so no .env
         self._run = run
         self.check = check
         self.ensure_tables = ensure_tables
@@ -152,7 +154,7 @@ class Setup:
     @one_at_a_time
     def run(self, ask: Callable[[], str], connect: bool = False) -> bool:
         """Make memory ready; True when anything had to change. ask() is called only when a string is needed."""
-        given, where = memconfig.envfile.lookup(memconfig.ENV_URI, self.env, self.root)
+        given, where = memconfig.envfile.lookup(memconfig.ENV_URI, self.env)
         config = self._config()
         changed = self._environment()
         memconfig.add_driver_path(self.env)
@@ -163,8 +165,9 @@ class Setup:
             changed = self._ready(_connection(given, self.env), "the database in %s" % what,
                                   saved=where != "environment") or changed
         elif saved and urlsplit(saved).scheme in memconfig.SCHEMES and not connect:
-            self.log("Using the database saved in %s by an earlier version: run setup with --connect to move it "
-                     "into %s." % (memconfig.config_path(self.env), self.root / memconfig.envfile.FILE))
+            self.log("Using the database saved in %s.%s" % (memconfig.config_path(self.env), (
+                " Run setup with --connect to move it into %s." % (self.root / memconfig.envfile.FILE))
+                if self.root is not None else ""))
             changed = self._ready(_connection(saved, self.env), "the saved database", saved=True) or changed
         else:
             changed = self._connect(ask()) or changed
@@ -210,8 +213,13 @@ class Setup:
             raise SetupError("that string has no host, user and password: copy the whole connection string from "
                              "the Neon console (%s)" % EXAMPLE)
         self._ready(uri, "that database")
+        if self.root is None:
+            memconfig.save({"uri": uri}, self.env)
+            self.log("Saved the connection string in %s, readable by you only. No ai_agency_plugins folder is "
+                     "known, so there is no .env to keep it in." % memconfig.config_path(self.env))
+            return True
         try:
-            path = memconfig.envfile.save(memconfig.ENV_URI, uri, self.env, self.root)
+            path = memconfig.envfile.save(memconfig.ENV_URI, uri, self.env)
         except memconfig.envfile.EnvFileError as exc:
             raise SetupError(str(exc))
         self.log("Saved the connection string as %s in %s. Keep that file out of git: it is listed in "
@@ -272,13 +280,16 @@ def _hidden(prompt: str) -> str:
             raise SetupError("this terminal cannot hide what you type, so nothing was asked. Run it in another terminal")
 
 
-def _ask(root: Path) -> str:
+def _ask(root: Optional[Path], env: Mapping[str, str]) -> str:
     if not sys.stdin.isatty():
-        command = 'python "%s" --connect --dir "%s"' % (Path(__file__).resolve(), root)
+        command = 'python "%s" --connect' % Path(__file__).resolve()
+        if root is not None:
+            command += ' --plugins-dir "%s"' % root
         raise SetupError("memory needs your Neon connection string, which is asked for at a hidden prompt in your "
                          "own terminal. Run it yourself in a terminal outside Claude Code: `%s` (or `! %s` in "
                          "Claude Code, where that can prompt). It is saved in %s"
-                         % (command, command, root / memconfig.envfile.FILE))
+                         % (command, command, root / memconfig.envfile.FILE if root is not None
+                            else memconfig.config_path(env)))
     return _hidden("Neon connection string (it is not shown): ")
 
 
@@ -289,19 +300,26 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--connect", action="store_true",
                         help="ask for a new connection string even when one is saved")
-    parser.add_argument("--dir", type=Path, help="the project whose .env holds the string")
+    parser.add_argument("--plugins-dir", type=Path,
+                        help="the ai_agency_plugins folder whose .env holds the string")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--pause", action="store_true", help="stop memory on this machine; keeps every memory")
     action.add_argument("--resume", action="store_true", help="turn memory on again after a pause")
     args = parser.parse_args(argv)
     try:
-        tool = Setup(os.environ, directory=args.dir)
+        env = dict(os.environ)
+        if args.plugins_dir:
+            if not args.plugins_dir.is_dir():
+                raise SetupError("%s is not a folder: name the ai_agency_plugins folder with --plugins-dir"
+                                 % args.plugins_dir)
+            env[memconfig.envfile.ROOT_VARIABLE] = str(args.plugins_dir.resolve())
+        tool = Setup(env)
         if args.pause:
             tool.pause()
         elif args.resume:
             tool.resume()
         else:
-            tool.run(ask=lambda: _ask(tool.root), connect=args.connect)
+            tool.run(ask=lambda: _ask(tool.root, env), connect=args.connect)
     except SetupError as exc:
         print("memory setup stopped: %s." % str(exc).rstrip("."), file=sys.stderr)
         return 1

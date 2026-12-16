@@ -1,8 +1,9 @@
 """Where memory keeps its files, and the connection string.
 
-The connection string lives in the project's .env (the project-env skill),
-which always wins; a string only in the process environment comes next, and
-the config file an earlier version saved in the user's config directory last.
+The connection string lives in the .env at the ai_agency_plugins root (the
+project-env skill), which always wins; a string only in the process environment
+comes next, and the config file in the user's config directory last (where setup
+saves it when no ai_agency_plugins folder is known, e.g. a marketplace install).
 The driver is installed in an environment under the user's data directory.
 """
 
@@ -116,14 +117,14 @@ def save(data: Dict[str, Any], env: Mapping[str, str] = os.environ) -> None:
             os.unlink(temporary)
 
 
-def uri(env: Mapping[str, str] = os.environ, directory: Optional[Path] = None) -> Optional[str]:
-    """The project's .env first, then the environment, then the saved config file."""
-    return envfile.get(ENV_URI, env, directory) or load(env).get("uri") or None
+def uri(env: Mapping[str, str] = os.environ) -> Optional[str]:
+    """The ai_agency_plugins root's .env first, then the environment, then the saved config file."""
+    return envfile.get(ENV_URI, env) or load(env).get("uri") or None
 
 
-def source(env: Mapping[str, str] = os.environ, directory: Optional[Path] = None) -> Optional[str]:
+def source(env: Mapping[str, str] = os.environ) -> Optional[str]:
     """Where uri() finds the string: the .env path, "environment" or the config file path. Never the string."""
-    found = envfile.source(ENV_URI, env, directory)
+    found = envfile.source(ENV_URI, env)
     if found:
         return found
     return str(config_path(env)) if load(env).get("uri") else None

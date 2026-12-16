@@ -23,12 +23,14 @@ Setup installs the pinned Postgres driver (`psycopg`) into
 connection string the Neon console shows under **Connect**
 (`postgresql://user:password@ep-....neon.tech/neondb?sslmode=require`) at a
 hidden prompt in your own terminal, so the session tells you to run
-`python <plugin>/skills/memory-keeping/scripts/setup_db.py --connect --dir <project>` in a terminal
+`python <plugin>/skills/memory-keeping/scripts/setup_db.py --connect` in a terminal
 outside Claude Code (or as `! python ...` in Claude Code, where that can prompt). It tests the
 login, creates the tables and saves the string as `AI_AGENCY_MEMORY_URI` in the
-project's `.env`, which it creates readable by you only. It also lists `.env` in
-`.gitignore` and `AI_AGENCY_MEMORY_URI=`, with no value, in `.env.example`, so a
-clone shows the key it needs; commit `.env.example`, never `.env`. The string is
+`.env` at the root of the ai_agency_plugins repository, which it creates readable
+by you only. That repository already lists `.env` in `.gitignore` and
+`AI_AGENCY_MEMORY_URI=`, with no value, in `.env.example`; the project you work in
+gets no env files. With no ai_agency_plugins folder known (a marketplace install)
+setup saves the string in `~/.config/ai-agency/memory.json` instead. The string is
 never an argument and is never printed, and nothing is saved if the test fails.
 From then on `/memory:setup` only checks the login and the tables; run it again
 after updating the plugin. `--connect` replaces the string in `.env`, the same way.
@@ -45,14 +47,16 @@ would refuse. A Neon database that scaled to zero takes a moment to wake: memory
 waits up to 7 seconds in all for it, however many addresses the host has.
 ### Where the string is read from
 
-1. `AI_AGENCY_MEMORY_URI` in `<project root>/.env`. It always wins. The project
-   root is the git top-level of `CLAUDE_PROJECT_DIR` (else of the current folder),
-   or that folder outside git. A `.env` committed to git is ignored.
-   You may write the line yourself: `AI_AGENCY_MEMORY_URI=postgresql://...`.
+1. `AI_AGENCY_MEMORY_URI` in `<ai_agency_plugins root>/.env`. It always wins,
+   whatever project you work in. The root is `AI_AGENCY_PLUGINS_DIR`, else the
+   folder `python -m tools.apkit install` recorded. A `.env` committed to git is
+   ignored. You may write the line yourself: copy `.env.example` to `.env` and fill
+   in `AI_AGENCY_MEMORY_URI=postgresql://...`.
 2. `AI_AGENCY_MEMORY_URI` in the process environment, when `.env` does not set it
    (CI sets it this way).
-3. `~/.config/ai-agency/memory.json`, where earlier versions saved it. It is still
-   read; `/memory:setup --connect` moves you to `.env`.
+3. `~/.config/ai-agency/memory.json`, where earlier versions saved it, and where
+   setup saves it when no ai_agency_plugins folder is known. `/memory:setup
+   --connect` moves you to `.env` when one is.
 
 `.env` is the one place to set it for Claude Code: do not put it in Claude's
 `settings.json`. `/memory:status` says which of the three it used, never the string.

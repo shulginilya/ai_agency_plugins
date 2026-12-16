@@ -440,7 +440,7 @@ def open_memory(directory: Path, env: Mapping[str, str] = os.environ) -> Memory:
     if memconfig.paused(env):
         raise store_module.Unavailable("memory is paused: run /memory:resume")
     try:
-        uri = memconfig.uri(env, directory)
+        uri = memconfig.uri(env)
         if uri:
             uri = memconfig.connection(uri, env)
     except memconfig.ConfigError as exc:
@@ -597,7 +597,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         service = open_memory(Path(args.dir))
         if args.command == "status":
             count = service.count()
-            source = memconfig.source(os.environ, Path(args.dir))
+            source = memconfig.source(os.environ)
             print("database: answers\nproject: %s\nmemories: %d\nconnection string: from %s"
                   % (service.project, count, source))
         elif args.command == "index":

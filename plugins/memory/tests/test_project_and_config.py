@@ -111,9 +111,9 @@ class ConfigTests(unittest.TestCase):
 
     def test_save_and_load_and_the_file_is_the_users_only(self):
         self.assertEqual(memconfig.load(self.env), {})
-        self.assertIsNone(memconfig.uri(self.env, Path(self.tmp.name)))
+        self.assertIsNone(memconfig.uri(self.env))
         memconfig.save({"uri": self.URI}, self.env)
-        self.assertEqual(memconfig.uri(self.env, Path(self.tmp.name)), self.URI)
+        self.assertEqual(memconfig.uri(self.env), self.URI)
         if os.name == "posix":
             self.assertEqual(stat.S_IMODE(memconfig.config_path(self.env).stat().st_mode), 0o600)
         self.assertEqual([p.name for p in memconfig.config_path(self.env).parent.iterdir()], ["memory.json"])
@@ -121,7 +121,7 @@ class ConfigTests(unittest.TestCase):
     def test_the_environment_variable_wins(self):
         memconfig.save({"uri": self.URI}, self.env)
         env = dict(self.env, AI_AGENCY_MEMORY_URI="postgresql://other/db")
-        self.assertEqual(memconfig.uri(env, Path(self.tmp.name)), "postgresql://other/db")
+        self.assertEqual(memconfig.uri(env), "postgresql://other/db")
 
     def test_the_driver_setup_installed_becomes_importable_in_both_layouts(self):
         for layout in (("lib", "python3.99", "site-packages"), ("Lib", "site-packages")):
@@ -146,7 +146,7 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(text=text[:20]):
                 path.write_text(text, encoding="utf-8")
                 with self.assertRaises(memconfig.ConfigError) as caught:
-                    memconfig.uri(self.env, Path(self.tmp.name))
+                    memconfig.uri(self.env)
                 self.assertNotIn("pw-123456", str(caught.exception))
 
     def test_redaction_removes_a_password_given_as_a_setting(self):
@@ -167,7 +167,7 @@ class ConfigTests(unittest.TestCase):
 
 
 class EnvFileTests(unittest.TestCase):
-    """#259: the project's .env always wins, then the environment, then the saved config file."""
+    """#259: the ai_agency_plugins root's .env always wins, then the environment, then the saved config file."""
     FILE_URI = "postgresql://a:" + "env-file-pw@ep-a.neon.tech/db"
     ENV_URI = "postgresql://b:" + "env-var-pw@ep-b.neon.tech/db"
     SAVED_URI = "postgresql://c:" + "saved-pw@ep-c.neon.tech/db"
@@ -175,37 +175,45 @@ class EnvFileTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.project = Path(self.tmp.name) / "project"
-        self.project.mkdir()
-        self.env = isolated_env(Path(self.tmp.name))
+        self.repo = Path(self.tmp.name) / "ai_agency_plugins"
+        self.repo.mkdir()
+        self.env = isolated_env(Path(self.tmp.name), AI_AGENCY_PLUGINS_DIR=str(self.repo))
         memconfig.save({"uri": self.SAVED_URI}, self.env)
 
-    def write(self, text):
-        (self.project / ".env").write_text(text, encoding="utf-8")
+    def write(self, text, folder=None):
+        ((folder or self.repo) / ".env").write_text(text, encoding="utf-8")
 
     def test_the_env_file_wins_over_the_environment_and_the_config(self):
         self.write("AI_AGENCY_MEMORY_URI=%s\n" % self.FILE_URI)
         env = dict(self.env, AI_AGENCY_MEMORY_URI=self.ENV_URI)
-        self.assertEqual(memconfig.uri(env, self.project), self.FILE_URI)
-        self.assertEqual(memconfig.source(env, self.project), str(self.project / ".env"))
+        self.assertEqual(memconfig.uri(env), self.FILE_URI)
+        self.assertEqual(memconfig.source(env), str(self.repo / ".env"))
 
     def test_without_the_key_the_environment_then_the_config_is_used(self):
         self.write("OTHER=1\nAI_AGENCY_MEMORY_URI=\n")
         env = dict(self.env, AI_AGENCY_MEMORY_URI=self.ENV_URI)
-        self.assertEqual(memconfig.uri(env, self.project), self.ENV_URI)
-        self.assertEqual(memconfig.source(env, self.project), "environment")
-        self.assertEqual(memconfig.uri(self.env, self.project), self.SAVED_URI)
-        self.assertEqual(memconfig.source(self.env, self.project), str(memconfig.config_path(self.env)))
+        self.assertEqual(memconfig.uri(env), self.ENV_URI)
+        self.assertEqual(memconfig.source(env), "environment")
+        self.assertEqual(memconfig.uri(self.env), self.SAVED_URI)
+        self.assertEqual(memconfig.source(self.env), str(memconfig.config_path(self.env)))
 
-    def test_claude_project_dir_names_the_project_when_no_directory_is_given(self):
+    def test_the_working_projects_env_file_is_never_read(self):
+        project = Path(self.tmp.name) / "project"
+        project.mkdir()
+        self.write("AI_AGENCY_MEMORY_URI=%s\n" % self.FILE_URI, project)
+        env = dict(self.env, CLAUDE_PROJECT_DIR=str(project))
+        self.assertEqual(memconfig.uri(env), self.SAVED_URI)
+
+    def test_with_no_plugins_repo_known_the_environment_then_the_config_is_used(self):
         self.write("AI_AGENCY_MEMORY_URI=%s\n" % self.FILE_URI)
-        env = dict(self.env, CLAUDE_PROJECT_DIR=str(self.project))
-        self.assertEqual(memconfig.uri(env), self.FILE_URI)
+        env = isolated_env(Path(self.tmp.name))
+        self.assertEqual(memconfig.uri(env), self.SAVED_URI)
+        self.assertEqual(memconfig.uri(dict(env, AI_AGENCY_MEMORY_URI=self.ENV_URI)), self.ENV_URI)
 
     def test_nothing_anywhere_is_none(self):
         empty = isolated_env(Path(self.tmp.name) / "other")
-        self.assertIsNone(memconfig.uri(empty, self.project))
-        self.assertIsNone(memconfig.source(empty, self.project))
+        self.assertIsNone(memconfig.uri(empty))
+        self.assertIsNone(memconfig.source(empty))
 
 
 class ConnectionTests(unittest.TestCase):

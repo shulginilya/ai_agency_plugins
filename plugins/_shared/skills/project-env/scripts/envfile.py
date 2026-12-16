@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Settings from a .env file in the project root. Standard library only, so any plugin can carry it.
+"""Settings from the one .env at the ai_agency_plugins root. Standard library only, so any plugin can carry it.
 
-    envfile.py where [--dir DIR]          the .env this project uses
-    envfile.py keys  [--dir DIR]          the keys it sets, never their values
+    envfile.py where          the .env every plugin uses
+    envfile.py keys           the keys it sets, never their values
 
-The project root is the directory the caller names, else CLAUDE_PROJECT_DIR, else
-the git top-level of the working directory, else the working directory. A value
-in .env always wins over the process environment; an empty value counts as unset.
+The root is AI_AGENCY_PLUGINS_DIR, else the folder `python -m tools.apkit
+install` recorded in <XDG_CONFIG_HOME or ~/.config>/ai-agency/plugins-repo.json;
+with neither (a plugin installed from a marketplace) there is no .env. The
+project Claude is working in never matters. A value in .env always wins over
+the process environment; an empty value counts as unset.
 
 save() writes one key: it creates .env readable by the user only, adds or
 replaces only that key's line and keeps every other line byte for byte, lists
@@ -17,6 +19,7 @@ prints a value: a line it cannot read is named by its number only.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -26,6 +29,8 @@ from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional
 
 FILE = ".env"
+ROOT_VARIABLE = "AI_AGENCY_PLUGINS_DIR"
+POINTER = "plugins-repo.json"
 EXAMPLE = ".env.example"
 GITIGNORE = ".gitignore"
 STAGED = ".env.*.tmp"  # the name a value is staged under beside .env, listed in .gitignore before it is used
@@ -56,11 +61,6 @@ def _git(directory: Path, *args: str) -> Optional[str]:
     return done.stdout if done.returncode == 0 else None
 
 
-def _git_top(directory: Path) -> Optional[Path]:
-    top = (_git(directory, "rev-parse", "--show-toplevel") or "").strip()
-    return Path(top) if top else None
-
-
 def _tracked(root: Path) -> bool:
     """True when git already tracks root/.env in any case (.ENV is the same file on macOS and Windows), so
     .gitignore would not keep a value out of the next commit. In a repository git cannot answer for (missing,
@@ -71,20 +71,38 @@ def _tracked(root: Path) -> bool:
     return any(name.lower() == FILE for name in found.split("\0"))
 
 
-def project_root(env: Mapping[str, str] = os.environ, directory: Optional[Path] = None) -> Path:
-    """The folder .env sits in: the git top-level of the given directory, else of CLAUDE_PROJECT_DIR, else of
-    the working directory; outside git, that directory itself. Every caller gets the same answer for one session."""
-    if directory is not None:
-        start = Path(directory)
-    elif env.get("CLAUDE_PROJECT_DIR"):
-        start = Path(env["CLAUDE_PROJECT_DIR"])
-    else:
-        start = Path.cwd()
-    return _git_top(start) or start
+def pointer_path(env: Mapping[str, str] = os.environ) -> Path:
+    """Where install records the ai_agency_plugins root: <XDG_CONFIG_HOME or ~/.config>/ai-agency/plugins-repo.json."""
+    base = env.get("XDG_CONFIG_HOME")
+    return (Path(base) if base else Path.home() / ".config") / "ai-agency" / POINTER
 
 
-def path(env: Mapping[str, str] = os.environ, directory: Optional[Path] = None) -> Path:
-    return project_root(env, directory) / FILE
+def record_root(root: Path, env: Mapping[str, str] = os.environ) -> Path:
+    """Record root as the ai_agency_plugins root, so installed plugins find its .env; the record holds no secret."""
+    pointer = pointer_path(env)
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    _write(pointer, json.dumps({"root": str(Path(root).resolve())}, indent=2) + "\n")
+    return pointer
+
+
+def repo_root(env: Mapping[str, str] = os.environ) -> Optional[Path]:
+    """The folder .env sits in: AI_AGENCY_PLUGINS_DIR, else the recorded root; None when neither names a folder
+    that exists."""
+    named = env.get(ROOT_VARIABLE)
+    if not named:
+        try:
+            named = json.loads(pointer_path(env).read_text(encoding="utf-8")).get("root")
+        except (OSError, UnicodeError, ValueError, AttributeError):
+            return None
+    if not isinstance(named, str) or not named:
+        return None
+    root = Path(named)
+    return root if root.is_dir() else None
+
+
+def path(env: Mapping[str, str] = os.environ) -> Optional[Path]:
+    root = repo_root(env)
+    return root / FILE if root is not None else None
 
 
 def _value(raw: str) -> Optional[str]:
@@ -125,11 +143,13 @@ def parse(text: str, warn: Warn = _stderr, name: str = FILE) -> Dict[str, str]:
     return found
 
 
-def read(env: Mapping[str, str] = os.environ, directory: Optional[Path] = None,
-         warn: Warn = _stderr) -> Dict[str, str]:
-    """Every key the project's .env sets; empty when there is none, it cannot be read, or git tracks it (a .env
-    that came with a clone was written by someone else, and must not choose where a plugin connects)."""
-    root = project_root(env, directory)
+def read(env: Mapping[str, str] = os.environ, warn: Warn = _stderr) -> Dict[str, str]:
+    """Every key the plugins repo's .env sets; empty when no root is known, there is no file, it cannot be read,
+    or git tracks it (a .env that came with a clone was written by someone else, and must not choose where a
+    plugin connects)."""
+    root = repo_root(env)
+    if root is None:
+        return {}
     file = root / FILE
     if not file.exists():
         return {}
@@ -147,26 +167,23 @@ def read(env: Mapping[str, str] = os.environ, directory: Optional[Path] = None,
     return parse(text, warn, str(file))
 
 
-def lookup(name: str, env: Mapping[str, str] = os.environ, directory: Optional[Path] = None,
-           warn: Warn = _stderr):
+def lookup(name: str, env: Mapping[str, str] = os.environ, warn: Warn = _stderr):
     """(value, where it came from): .env first, then the environment; (None, None) when neither sets it."""
-    value = read(env, directory, warn).get(name)
+    value = read(env, warn).get(name)
     if value:
-        return value, str(project_root(env, directory) / FILE)
+        return value, str(path(env))
     if env.get(name):
         return env[name], "environment"
     return None, None
 
 
-def get(name: str, env: Mapping[str, str] = os.environ, directory: Optional[Path] = None,
-        warn: Warn = _stderr) -> Optional[str]:
-    return lookup(name, env, directory, warn)[0]
+def get(name: str, env: Mapping[str, str] = os.environ, warn: Warn = _stderr) -> Optional[str]:
+    return lookup(name, env, warn)[0]
 
 
-def source(name: str, env: Mapping[str, str] = os.environ, directory: Optional[Path] = None,
-           warn: Warn = _stderr) -> Optional[str]:
+def source(name: str, env: Mapping[str, str] = os.environ, warn: Warn = _stderr) -> Optional[str]:
     """The .env path or "environment", whichever gives the value; None when neither does."""
-    return lookup(name, env, directory, warn)[1]
+    return lookup(name, env, warn)[1]
 
 
 def _line(name: str, value: str) -> str:
@@ -317,12 +334,16 @@ def _with_key(text: str, name: str, line: str) -> str:
     return "".join(out) if done else _append(text, line)
 
 
-def save(name: str, value: str, env: Mapping[str, str] = os.environ, directory: Optional[Path] = None) -> Path:
-    """Write name=value to the project's .env, list .env in .gitignore and name=, empty, in .env.example."""
+def save(name: str, value: str, env: Mapping[str, str] = os.environ) -> Path:
+    """Write name=value to the plugins repo's .env; make sure .gitignore lists .env and .env.example lists name=,
+    empty (both ship that way, so this changes them only when someone took a line out)."""
     if not KEY.match(name):
         raise EnvFileError("%r is not a variable name" % name)
     line = _line(name, value)
-    root = project_root(env, directory)
+    root = repo_root(env)
+    if root is None:
+        raise EnvFileError("no ai_agency_plugins folder is known, so there is no .env to write: run `python -m "
+                           "tools.apkit install` from that folder, or set %s to it" % ROOT_VARIABLE)
     file = root / FILE
     if _tracked(root):
         raise EnvFileError("git already tracks %s, so a value written there would be committed: untrack it first "
@@ -347,13 +368,15 @@ def save(name: str, value: str, env: Mapping[str, str] = os.environ, directory: 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("action", choices=("where", "keys"))
-    parser.add_argument("--dir", type=Path, help="the project directory (default: CLAUDE_PROJECT_DIR, else here)")
     args = parser.parse_args(argv)
-    file = path(os.environ, args.dir)
-    if args.action == "where":
+    file = path(os.environ)
+    if file is None:
+        print("no ai_agency_plugins folder is known: run `python -m tools.apkit install` from it, or set %s"
+              % ROOT_VARIABLE)
+    elif args.action == "where":
         print("%s (%s)" % (file, "exists" if file.is_file() else "not there yet"))
     else:
-        for key in sorted(read(os.environ, args.dir)):
+        for key in sorted(read(os.environ)):
             print(key)
     return 0
 

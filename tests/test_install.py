@@ -3,13 +3,17 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import _helpers  # noqa: F401
-from tools.apkit import install
+from tools.apkit import cli, install
 from tools.apkit.build import build
 from tools.apkit.model import load_plugin
 from tools.apkit.targets import load_targets
@@ -133,6 +137,27 @@ class LedgerTest(InstallTestCase):
         self.assertTrue(removed)
         self.assertFalse(any(skills.iterdir()))
         self.assertEqual(install.read_ledger(ledger_root)["installs"], [])
+
+
+class PluginsRootTest(InstallTestCase):
+    """#259: install records this repository's root, so installed plugins read its .env."""
+
+    def run_install(self, *extra):
+        config = Path(self._tmp.name) / "config"
+        self.bundle("agents")
+        argv = ["install", "scrum-master", "--target", "agents", "--scope", "project", "--into", str(self.project),
+                "--dist-dir", str(self.dist), *extra]
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(config)}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(argv), 0)
+        return config / "ai-agency" / "plugins-repo.json"
+
+    def test_install_records_the_repository_root(self):
+        pointer = self.run_install()
+        self.assertEqual(json.loads(pointer.read_text(encoding="utf-8")), {"root": str(ROOT.resolve())})
+
+    def test_a_dry_run_records_nothing(self):
+        self.assertFalse(self.run_install("--dry-run").exists())
 
 
 if __name__ == "__main__":

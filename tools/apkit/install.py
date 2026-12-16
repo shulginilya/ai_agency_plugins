@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 from .targets import Target
 
 LEDGER_NAME = ".apkit.local.json"
+PROJECT_ENV = Path("plugins") / "_shared" / "skills" / "project-env" / "scripts"
 
 
 class InstallError(Exception):
@@ -211,3 +212,17 @@ def uninstall(project_root: Path, plugin_name: str, target_id: Optional[str] = N
         json.dumps(ledger, indent=2) + "\n", encoding="utf-8"
     )
     return removed
+
+
+def record_plugins_root(repo_root: Path) -> Optional[Path]:
+    """Record repo_root where installed plugins look for its .env (#259), with the project-env skill's own code,
+    so the reader and the writer agree on the place. None when this tree has no project-env skill."""
+    scripts = repo_root / PROJECT_ENV
+    if not (scripts / "envfile.py").is_file():
+        return None
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_apkit_envfile", str(scripts / "envfile.py"))
+    envfile = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(envfile)
+    return envfile.record_root(repo_root, os.environ)

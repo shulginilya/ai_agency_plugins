@@ -150,6 +150,7 @@ def cmd_install(args) -> int:
     project = Path(args.into).resolve() if args.into else Path.cwd()
 
     exit_code = 0
+    installed = False
     for target in targets:
         dist_root = Path(args.dist_dir).resolve() if args.dist_dir else root / DIST_DIR
         bundle = dist_root / target.id / plugin.name
@@ -169,6 +170,11 @@ def cmd_install(args) -> int:
         for line in installer.apply(actions, link=args.link, dry_run=False):
             print("  %s" % line)
         installer.record(root, plugin.name, target.id, args.scope, actions)
+        installed = True
+    if installed:
+        pointer = installer.record_plugins_root(root)
+        if pointer is not None:
+            print("plugins read their settings from %s (recorded in %s)" % (root.resolve() / ".env", pointer))
     return exit_code
 
 
