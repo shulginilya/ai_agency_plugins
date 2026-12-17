@@ -182,7 +182,7 @@ class CiTests(unittest.TestCase):
     @unittest.skipUnless(WORKFLOW.is_file(), "not inside the plugins repository")
     def test_a_linux_job_runs_the_database_tests_against_postgres_and_requires_them(self):
         job = self.job()
-        for phrase in ("ubuntu", "image: postgres:17", "requirements.txt", "AI_AGENCY_MEMORY_TEST_URI",
+        for phrase in ("ubuntu", "image: public.ecr.aws/docker/library/postgres:17", "requirements.txt", "AI_AGENCY_MEMORY_TEST_URI",
                        "AI_AGENCY_MEMORY_TEST_REQUIRED", "plugins/memory/tests/test_postgres.py"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, job)

@@ -62,7 +62,9 @@ jobs:
             python: "3.12"
     services:
       postgres:
-        image: postgres:17
+        # the official image, from Amazon's public mirror of Docker's library: Docker Hub refused
+        # GitHub's runners on 2026-12-16 and every database job went red (#266)
+        image: public.ecr.aws/docker/library/postgres:17
         ports:
           - 5432:5432
         options: >-
@@ -230,7 +232,9 @@ jobs:
             python: "3.12"
     services:
       postgres:
-        image: postgres:17
+        # the official image, from Amazon's public mirror of Docker's library: Docker Hub refused
+        # GitHub's runners on 2026-12-16 and every database job went red (#266)
+        image: public.ecr.aws/docker/library/postgres:17
         ports:
           - 5432:5432
         options: >-
