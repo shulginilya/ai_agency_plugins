@@ -64,9 +64,57 @@ class WorkflowTests(unittest.TestCase):
 
     def test_the_database_jobs_use_the_mirror(self):
         by_job = dict(self.found)
-        for job in ("memory-db", "postgres-db"):
-            with self.subTest(job=job):
-                self.assertEqual(by_job.get(job), MIRROR)
+        self.assertEqual(by_job.get("db"), MIRROR)
+        self.assertEqual(len(self.found), 1, "one throwaway Postgres for every plugin's database tests (#268)")
+
+
+def job(text: str, name: str) -> str:
+    """The text of one top-level job, up to the next one."""
+    start = text.index("\n  %s:\n" % name)
+    rest = re.search(r"\n  [A-Za-z0-9_-]+:\n", text[start + 1:])
+    return text[start:start + 1 + rest.start()] if rest else text[start:]
+
+
+def step(job_text: str, marker: str) -> str:
+    """The step whose text holds marker."""
+    for part in job_text.split("\n      - ")[1:]:
+        if marker in part:
+            return part
+    raise AssertionError("no step holds %s" % marker)
+
+
+class DatabaseJobTests(unittest.TestCase):
+    """One db job runs every plugin's database tests, each on its own driver, and gates publishing (#268)."""
+    PLUGINS = (
+        ("plugins/memory/tests/test_postgres.py", "plugins/memory/skills/memory-keeping/scripts/requirements.txt",
+         "driver", "AI_AGENCY_MEMORY_TEST"),
+        ("plugins/postgres/tests/test_postgres.py", "plugins/_shared/skills/postgres-layer/scripts/requirements.txt",
+         "pgdriver", "AI_AGENCY_PG_TEST"),
+    )
+
+    def setUp(self):
+        self.text = CI.read_text(encoding="utf-8")
+        self.db = job(self.text, "db")
+
+    def test_the_old_jobs_are_gone(self):
+        for name in ("memory-db", "postgres-db"):
+            self.assertNotIn("\n  %s:" % name, self.text)
+
+    def test_each_plugin_runs_on_its_own_driver_and_must_not_skip(self):
+        for tests, requirements, folder, env in self.PLUGINS:
+            with self.subTest(tests=tests):
+                install = step(self.db, requirements)
+                self.assertIn('--target "$RUNNER_TEMP/%s"' % folder, install)
+                run = step(self.db, "run: python %s" % tests)
+                self.assertIn("PYTHONPATH: ${{ runner.temp }}/%s\n" % folder, run + "\n")
+                self.assertIn("%s_URI: postgresql://ci:throwaway@127.0.0.1:5432/postgres" % env, run)
+                self.assertIn('%s_REQUIRED: "1"' % env, run)
+        self.assertNotIn("continue-on-error", self.db)
+
+    def test_nothing_is_published_unless_the_db_job_passed(self):
+        for name in ("marketplace", "publish"):
+            with self.subTest(job=name):
+                self.assertIn("needs: [check, db]", job(self.text, name))
 
 
 if __name__ == "__main__":

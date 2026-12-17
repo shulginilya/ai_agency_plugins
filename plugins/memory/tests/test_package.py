@@ -175,7 +175,8 @@ class SkillTests(unittest.TestCase):
 class CiTests(unittest.TestCase):
     def job(self) -> str:
         text = WORKFLOW.read_text(encoding="utf-8")
-        start = text.index("\n  memory-db:")
+        # the one database job every plugin shares (#268); this plugin's part is its own steps in it
+        start = text.index("\n  db:")
         end = text.index("\n  marketplace:")
         return text[start:end]
 
@@ -200,10 +201,12 @@ class CiTests(unittest.TestCase):
     def test_the_driver_is_installed_for_the_database_tests_only(self):
         # the other tests run on a Python without psycopg, so they prove the private environment is used
         job = self.job()
-        installs = [line.strip() for line in job.splitlines() if "pip install" in line]
+        installs = [line.strip() for line in job.splitlines()
+                    if "pip install" in line and "plugins/memory/" in line]
         self.assertEqual(len(installs), 1)
         self.assertIn('--target "$RUNNER_TEMP/driver"', installs[0])
-        self.assertIn("PYTHONPATH: ${{ runner.temp }}/driver", job.split("test_postgres.py", 1)[1])
+        step = job.split("plugins/memory/tests/test_postgres.py", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("PYTHONPATH: ${{ runner.temp }}/driver", step)
 
     def test_the_database_test_fails_rather_than_skips_where_required(self):
         env = dict(os.environ, AI_AGENCY_MEMORY_TEST_REQUIRED="1", AI_AGENCY_MEMORY_TEST_URI="")
@@ -214,7 +217,7 @@ class CiTests(unittest.TestCase):
     @unittest.skipUnless(WORKFLOW.is_file(), "not inside the plugins repository")
     def test_nothing_is_published_when_the_database_job_fails(self):
         text = WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(text.count("needs: [check, memory-db]"), 2)
+        self.assertEqual(text.count("needs: [check, db]"), 2)
 
 
 if __name__ == "__main__":
