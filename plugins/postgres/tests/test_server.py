@@ -12,13 +12,16 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
 SERVER = PLUGIN / "mcp" / "server.py"
 SCRIPT = PLUGIN / "skills" / "registry" / "scripts" / "registry.py"
 sys.path.insert(0, str(SCRIPT.parent))
+sys.path.insert(0, str(SERVER.parent))
 import registry  # noqa: E402
+import server  # noqa: E402
 
 UNREACHABLE = "postgresql://someone:p4ssw0rd@127.0.0.1:1/x"
 
@@ -71,13 +74,26 @@ class ProtocolTests(Case):
         self.assertTrue(path.is_file())
         servers = json.loads(path.read_text(encoding="utf-8"))["mcpServers"]
         self.assertEqual(list(servers), ["registry"])
-        self.assertEqual(servers["registry"]["args"][-1], "{{PLUGIN_ROOT}}/mcp/server.py")
+        self.assertEqual(servers["registry"]["command"], "sh")
+        self.assertEqual(servers["registry"]["args"], [
+            "-c", 'exec "$(command -v python3 || command -v python)" "$@"', "sh", "{{PLUGIN_ROOT}}/mcp/server.py"])
 
     def test_an_unknown_tool_is_an_error(self):
         for name in ("delete", None, ["get"]):
             reply = self.talk({"id": 1, "method": "tools/call", "params": {"name": name}})[0]
             self.assertEqual(reply["error"]["code"], -32602)
         self.assertEqual(self.talk({"id": 1, "method": "tools/call", "params": []})[0]["error"]["code"], -32602)
+
+
+class UnexpectedTests(unittest.TestCase):
+    def test_an_unexpected_error_is_reported_by_its_type_only(self):
+        def broken(_):
+            raise RuntimeError("p4ssw0rd")
+        with mock.patch.dict(server.HANDLERS, {"list": broken}):
+            reply = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list"}})
+        self.assertTrue(reply["result"]["isError"])
+        self.assertIn("RuntimeError", reply["result"]["content"][0]["text"])
+        self.assertNotIn("p4ssw0rd", json.dumps(reply))
 
 
 class FailureTests(Case):
@@ -101,8 +117,22 @@ class FailureTests(Case):
     def test_no_connection_points_at_setup(self):
         self.fails(("list", "skill"), "/postgres:setup")
 
+    def test_a_missing_driver_points_at_setup(self):
+        broken = Path(self.env["XDG_DATA_HOME"]).parent / "broken"
+        broken.mkdir()
+        (broken / "psycopg.py").write_text("raise ImportError('none')\n", encoding="utf-8")
+        self.fails(("list", "skill"), "driver is not installed", "/postgres:setup",
+                   AI_AGENCY_PG_URI=UNREACHABLE, PYTHONPATH=str(broken))
+
+    def test_the_script_names_a_missing_argument(self):
+        self.fails(("list",), "type", AI_AGENCY_PG_URI=UNREACHABLE)
+        self.fails(("get",), "type", AI_AGENCY_PG_URI=UNREACHABLE)
+        self.fails(("get", "skill"), "name", AI_AGENCY_PG_URI=UNREACHABLE)
+
     def test_a_connection_string_that_cannot_be_used_is_reported(self):
         self.fails(("list", "skill"), "registry cannot be read", "percent-encoded", AI_AGENCY_PG_URI="postgresql://u:p4ssw0rd/x@h/d")
+        done = self.script("list", "skill", AI_AGENCY_PG_URI="postgresql://u:p4ssw0rd/x@h/d")
+        self.assertTrue(done.stderr.rstrip().endswith("."), done.stderr)  # seed.py adds a sentence after it
 
     def test_arguments_that_are_missing_or_not_text_are_refused(self):
         for arguments in ({}, {"type": 5}, {"type": ["skill"]}, {"type": None}, [], "skill"):

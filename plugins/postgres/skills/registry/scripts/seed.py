@@ -51,15 +51,38 @@ def find_repo(start: Path) -> Optional[Path]:
     return None
 
 
-def _parts(text: str) -> List[str]:
-    """A comma-separated list's items; a comma inside parentheses, as in Bash(a, b), is part of its item."""
-    parts, depth = [""], 0
-    for char in text:
-        if char == "," and not depth:
+def _parts(text: str, inline: bool = False) -> List[str]:
+    """A comma-separated list's items. A comma in quotes or in parentheses, as in Bash(a, b), is part of its item.
+    An inline text is what follows a list's "[": its "]" ends the list, and only a comment may come after it.
+    ValueError when a quote, a parenthesis or the list is left open: the items cannot be told apart."""
+    parts, depth, quote, escaped = [""], 0, "", False
+    for at, char in enumerate(text):
+        if quote:
+            if escaped or char == "\\" and quote == '"':
+                escaped = not escaped
+            elif char == quote:
+                quote = ""
+        elif char in "\"'" and not text[at - 1:at].isalnum():  # not the apostrophe in don't
+            quote = char
+        elif char in "()":
+            depth += 1 if char == "(" else -1
+            if depth < 0:
+                break
+        elif char == "," and not depth:
             parts.append("")
             continue
-        depth = max(0, depth + (char == "(") - (char == ")"))
+        elif inline and char == "[" and not parts[-1].strip():
+            raise ValueError("a list inside a list is not supported here")
+        elif inline and char == "]" and not depth:
+            if not re.match(r"\s*\Z|\s+#", text[at + 1:]):
+                raise ValueError("text after a list's closing bracket")
+            inline = False
+            break
         parts[-1] += char
+    if depth or quote:
+        raise ValueError("a quote or a parenthesis without its pair")
+    if inline:
+        raise ValueError("a list that is never closed")
     return [part.strip() for part in parts if part.strip()]
 
 
@@ -78,12 +101,9 @@ def _scalar(raw: str) -> Any:
             return json.loads(quoted.group(1))  # YAML's double-quoted escapes used here are JSON's
         except ValueError:
             raise ValueError("a quoted value with an escape that is not supported here")
-    if raw[:1] == "[" and raw[-1:] == "]":
-        parts = _parts(raw[1:-1])
-        if any(part.startswith("[") for part in parts):
-            raise ValueError("a list inside a list is not supported here")
-        return [_scalar(part) for part in parts]
-    if raw[:1] in ("|", ">", "&", "*", "{", "["):
+    if raw[:1] == "[":
+        return [_scalar(part) for part in _parts(raw[1:], inline=True)]
+    if raw[:1] in ("|", ">", "&", "*", "{"):
         raise ValueError("a value starting with %s is not supported here" % raw[0])
     return re.split(r"\s#", raw, maxsplit=1)[0].rstrip()
 
@@ -120,7 +140,10 @@ def frontmatter(text: str) -> Dict[str, Any]:
             if depth != indent:
                 raise ValueError("/%s: more than one level under it is not supported here" % key)
             if item.startswith("- ") and not isinstance(out[key], dict):
-                out[key] = (out[key] or []) + [value_of(item[2:], "/%s/%d" % (key, len(out[key] or [])))]
+                path = "/%s/%d" % (key, len(out[key] or []))
+                if item[2:].lstrip().startswith(("- ", "[")):
+                    raise ValueError("%s: a list inside a list is not supported here" % path)
+                out[key] = (out[key] or []) + [value_of(item[2:], path)]
                 continue
             name, colon, value = item.partition(":")
             if not colon or isinstance(out[key], list):
@@ -233,7 +256,11 @@ class _Source:
             if meta is not None:
                 tools = meta.get("tools")
                 if isinstance(tools, str):
-                    tools = _parts(tools)
+                    try:
+                        tools = _parts(tools)
+                    except ValueError as exc:
+                        self.problem(path, "/tools: %s" % exc)
+                        continue
                 added = self.add("agent", {"name": meta.get("name"), "description": meta.get("description"),
                                            "model": meta.get("model"), "tools": tools}, path)
                 self.agents[name] += [added] if added else []

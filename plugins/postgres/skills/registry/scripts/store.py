@@ -45,7 +45,7 @@ def session(env: Mapping[str, str] = os.environ) -> Iterator[Any]:
         found = pgconfig.uri(env)
         uri = pgconfig.connection(found, env) if found else None
     except pgconfig.ConfigError as exc:
-        raise Unavailable(str(exc))
+        raise Unavailable("%s." % str(exc).rstrip("."))
     if uri is None:
         raise Unavailable("no database is connected yet. Run /postgres:setup, then run this again.")
     pgconfig.add_driver_path(env)
@@ -60,6 +60,8 @@ def session(env: Mapping[str, str] = os.environ) -> Iterator[Any]:
         raise Unavailable("the registry tables do not exist yet. Run /postgres:setup, then run this again.") from exc
     except psycopg.Error as exc:
         first = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+        # libpq quotes a string it cannot parse, from its first word on
+        first = first.replace(uri.strip(), "the connection string")
         raise Unavailable("%s." % pgconfig.redact(first, uri).rstrip(".")) from exc
 
 
@@ -95,6 +97,8 @@ def stored(connection: Any) -> Records:
 
 
 def _kind(kind: Any) -> str:
+    if kind is None:
+        raise Refused("name the type: one of %s" % ", ".join(registry.KINDS))
     if not isinstance(kind, str) or kind not in registry.KINDS:
         raise Refused("no such type %s: use one of %s" % (json.dumps(kind), ", ".join(registry.KINDS)))
     return kind

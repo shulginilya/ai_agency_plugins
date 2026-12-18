@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -483,17 +484,51 @@ class ReadTests(unittest.TestCase):
         self.assertTrue(is_error)
         self.assertIn("/postgres:setup", text)
 
-    def test_an_unreachable_database_is_reported_without_the_password(self):
-        self.env["AI_AGENCY_PG_URI"] = "postgresql://someone:%s@127.0.0.1:1/x" % SECRET
-        done = self.script("get", "skill", "building")
-        self.assertEqual((done.returncode, done.stdout), (1, ""))
-        is_error, text = self.tool("get", type="skill", name="building")
-        self.assertTrue(is_error)
-        for message in (done.stderr, text):
-            self.assertIn("the registry cannot be read: ", message)
-            self.assertNotIn(SECRET, message)
-            self.assertNotIn("postgresql://", message)
-            self.assertNotIn("Traceback", message)
+    def test_an_unusable_connection_is_reported_without_the_connection_string(self):
+        # libpq quotes part of the second, and all of the third, back in its message
+        for uri in ("postgresql://someone:%s@127.0.0.1:1/x", "postgresql://someone:ab%%zz%s@127.0.0.1:1/x",
+                    "POSTGRESQL://someone:%s@localhost:1/x", " postgresql://someone:%s@localhost:1/x"):
+            with self.subTest(uri=uri):
+                self.env["AI_AGENCY_PG_URI"] = uri % SECRET
+                done = self.script("get", "skill", "building")
+                self.assertEqual((done.returncode, done.stdout), (1, ""))
+                is_error, text = self.tool("get", type="skill", name="building")
+                self.assertTrue(is_error)
+                for message in (done.stderr, text):
+                    self.assertIn("the registry cannot be read: ", message)
+                    for leak in (SECRET, "someone", "://", "Traceback"):
+                        self.assertNotIn(leak, message)
+
+    def test_list_and_get_read_where_postgres_refuses_a_write(self):
+        import psycopg
+        real = store.stored
+
+        def writes(connection):
+            connection.execute("INSERT INTO registry.crew (name) VALUES ('x')")
+            return real(connection)
+        for read in (lambda: store.list_records("crew", self.env), lambda: store.get_record("crew", "x", self.env)):
+            with mock.patch.object(store, "stored", writes), self.assertRaises(store.Unavailable) as caught:
+                read()
+            self.assertIsInstance(caught.exception.__cause__, psycopg.errors.ReadOnlySqlTransaction)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM registry.crew").fetchone()[0], 0)
+
+    def test_a_read_sees_one_moment(self):
+        with store.reading(self.env) as connection:
+            self.assertEqual(connection.execute("SHOW transaction_isolation").fetchone()[0], "repeatable read")
+
+    def test_links_come_back_in_name_order_however_they_are_stored(self):
+        self.seeded()
+        for table, field, kind in (("role_skill", "skill", "skill"), ("role_agent", "agent", "agent")):
+            names = sorted(seed.collect(self.repo)[kind])
+            self.db.execute("DELETE FROM registry.%s" % table)
+            for name in reversed(names):
+                self.db.execute("INSERT INTO registry.%s (role, %s) VALUES ('qa', %%s)" % (table, field), (name,))
+            self.assertEqual(self.read("get", "role", "qa")["item"][field + "s"], names)
+        self.db.execute("DELETE FROM registry.crew_role")
+        for role in ("qa", "developer"):
+            self.db.execute("INSERT INTO registry.crew_role (crew, role, member) VALUES ('default', %s, %s)", (role, role))
+        self.assertEqual([entry["role"] for entry in self.read("get", "crew", "default")["item"]["roles"]],
+                         ["developer", "qa"])
 
     def test_the_database_refuses_a_write_on_the_connection_reads_use(self):
         import psycopg

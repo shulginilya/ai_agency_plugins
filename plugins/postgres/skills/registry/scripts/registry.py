@@ -98,7 +98,7 @@ def printable(text: str) -> str:
     return text.encode(encoding, "backslashreplace").decode(encoding)
 
 
-def _read(kind: str, name: Optional[str], command: str) -> int:
+def _read(kind: Optional[str], name: Optional[str], command: str) -> int:
     import store  # here, not above: it imports this module
     try:
         found = store.list_records(kind) if command == "list" else store.get_record(kind, name)
@@ -120,9 +120,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     check.add_argument("file", type=Path)
     for name, about in (("list", "print every record of a type"), ("get", "print one record")):
         reader = sub.add_parser(name, help=about)
-        reader.add_argument("kind", metavar="type", help="one of %s" % ", ".join(KINDS))
+        reader.add_argument("kind", metavar="type", nargs="?", help="one of %s" % ", ".join(KINDS))
         if name == "get":
-            reader.add_argument("name", help="the record's exact name")
+            reader.add_argument("name", nargs="?", help="the record's exact name")
     args = parser.parse_args(argv)
     if args.command != "check":
         return _read(args.kind, getattr(args, "name", None), args.command)

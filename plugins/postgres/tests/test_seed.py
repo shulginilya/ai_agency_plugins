@@ -112,9 +112,29 @@ class SourceTests(unittest.TestCase):
 
     def test_a_tool_keeps_the_commas_in_its_parentheses(self):
         fixture.write(self.root / "plugins/qa/agents/runner.md",
-                      "---\nname: runner\ndescription: Runs.\ntools: Bash(a, f(b)), Read\n---\n")
-        self.assertEqual(seed.collect(self.root)["agent"]["runner"]["tools"], ["Bash(a, f(b))", "Read"])
+                      "---\nname: runner\ndescription: Runs.\ntools: Bash(a, f(b), c), Read\n---\n")
+        self.assertEqual(seed.collect(self.root)["agent"]["runner"]["tools"], ["Bash(a, f(b), c)", "Read"])
         self.assertEqual(seed.frontmatter('---\ntools: [Bash(a, b), "Read"]\n---\n'), {"tools": ["Bash(a, b)", "Read"]})
+
+    def test_a_parenthesis_or_comma_in_quotes_does_not_count(self):
+        for tools, expected in (('Bash(echo "(":*), Read', ['Bash(echo "(":*)', "Read"]),
+                                ("Bash(echo ')', x), Read", ["Bash(echo ')', x)", "Read"]),
+                                ("Bash(echo don't), Read", ["Bash(echo don't)", "Read"])):
+            with self.subTest(tools=tools):
+                fixture.write(self.root / "plugins/qa/agents/runner.md",
+                              "---\nname: runner\ndescription: Runs.\ntools: %s\n---\n" % tools)
+                self.assertEqual(seed.collect(self.root)["agent"]["runner"]["tools"], expected)
+        self.assertEqual(seed.frontmatter("---\ntools: ['a, b', \"c]\", d] # [x]\n---\n"), {"tools": ["a, b", "c]", "d"]})
+
+    def test_tools_that_cannot_be_told_apart_are_refused(self):
+        for tools in ("Bash(a, Read, Grep", "Bash(a)), Read", "a), (b", 'Bash(echo "x), Read', 'Read, "Grep', "[Bash(a, Read]", "[a, b", "[a] b",
+                      "[a, [b]]", "\n  - - Read", "\n  - [a, b]", "\n  -  - Read"):
+            with self.subTest(tools=tools):
+                fixture.write(self.root / "plugins/qa/agents/runner.md",
+                              "---\nname: runner\ndescription: Runs.\ntools: %s\n---\n" % tools)
+                self.refused("agents/runner.md: /tools")
+        with self.assertRaisesRegex(ValueError, "a list inside a list"):
+            seed.frontmatter("---\ntools: [a, [b]]\n---\n")
 
     def test_a_value_that_is_only_a_comment_is_empty(self):
         self.assertEqual(seed.frontmatter("---\nmodel: # inherit\nmetadata: # note\n  version: 1 # one\n  up: # none\n---\n"),
