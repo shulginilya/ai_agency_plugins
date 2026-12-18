@@ -1,10 +1,11 @@
-"""The registry's connection, and the read API over it: what registry.py list/get and the MCP server both give.
+"""The registry's connection, the read API over it, and the one way a record is written.
 
-Every response is {"api_version": 1, "type": <kind>, ...}: list_records adds "items", get_record adds "item",
-and for a crew also the full "roles" on it and their "skills" and "agents". Each record is valid against its
-kind's JSON Schema. Reads run in one read-only transaction, so the database itself refuses a write and every
-part of a response is from the same moment. A failure is a Refused or an Unavailable, whose message is safe
-to show: never the connection string.
+The read API is what registry.py list/get and the MCP server both give. Every response is
+{"api_version": 1, "type": <kind>, ...}: list_records adds "items", get_record adds "item", and for a crew
+also the full "roles" on it and their "skills" and "agents". Each record is valid against its kind's JSON
+Schema. Reads run in one read-only transaction, so the database itself refuses a write and every part of a
+response is from the same moment. lock and write are for seed.py and transfer.py. A failure is a Refused or
+an Unavailable, whose message is safe to show: never the connection string.
 """
 
 from __future__ import annotations
@@ -14,13 +15,14 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping
+from typing import Any, Dict, Iterator, List, Mapping, Tuple
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import registry  # noqa: E402  (puts the postgres-layer skill's scripts on the path)
 import pgconfig  # noqa: E402
+import pgmigrate  # noqa: E402
 
 API_VERSION = 1  # raised only when a field is removed or changes its meaning, never when one is added
 # the columns of each kind's own table; the links are read and written beside them
@@ -95,6 +97,36 @@ def stored(connection: Any) -> Records:
     return out
 
 
+def _links(kind: str, record: Dict[str, Any]) -> Iterator[Tuple[str, str, List[Tuple[str, ...]]]]:
+    """(table, its columns, its rows) for the links a record holds."""
+    name = record["name"]
+    if kind == "role":
+        yield "role_skill", "role, skill", [(name, skill) for skill in record.get("skills", [])]
+        yield "role_agent", "role, agent", [(name, agent) for agent in record.get("agents", [])]
+    elif kind == "crew":
+        yield "crew_role", "crew, role, member", [(name, entry["role"], entry["member"]) for entry in record["roles"]]
+
+
+def write(connection: Any, kind: str, record: Dict[str, Any]) -> None:
+    """Insert or replace one record, and its links."""
+    columns = COLUMNS[kind]
+    values = [record.get(field, [] if field == "tools" else None) for field in columns]
+    connection.execute(
+        "INSERT INTO registry.%s (%s) VALUES (%s) ON CONFLICT (name) DO UPDATE SET %s, updated_at = now()" % (
+            kind, ", ".join(columns), ", ".join(["%s"] * len(columns)),
+            ", ".join("%s = EXCLUDED.%s" % (field, field) for field in columns[1:])), values)
+    for table, names, rows in _links(kind, record):
+        connection.execute("DELETE FROM registry.%s WHERE %s = %%s" % (table, kind), (record["name"],))
+        for row in rows:
+            connection.execute("INSERT INTO registry.%s (%s) VALUES (%s)" % (
+                table, names, ", ".join(["%s"] * len(row))), row)
+
+
+def lock(connection: Any) -> None:
+    """Hold the migrations' own lock until this transaction ends: no two seeds, imports or setups run at once."""
+    connection.execute("SELECT pg_advisory_xact_lock(%s)", (pgmigrate._lock(registry.SCHEMA),))
+
+
 def _kind(kind: Any) -> str:
     if kind is None:
         raise Refused("name the type: one of %s" % ", ".join(registry.KINDS))
@@ -111,20 +143,35 @@ def list_records(kind: Any, env: Mapping[str, str] = os.environ) -> Dict[str, An
     return {"api_version": API_VERSION, "type": kind, "items": [records[name] for name in sorted(records)]}
 
 
-def get_record(kind: Any, name: Any, env: Mapping[str, str] = os.environ) -> Dict[str, Any]:
-    """One record; with a crew, the roles on it and the skills and agents those roles use."""
+def with_links(records: Records, kind: str, name: str) -> Dict[str, List[Dict[str, Any]]]:
+    """{kind: its records, by name}: the named record and every record it links to, however far. Refused when
+    there is no such record."""
+    if name not in records[kind]:
+        raise Refused("there is no %s named %s in the registry" % (kind, json.dumps(name)))
+    names: Dict[str, Any] = {each: set() for each in registry.KINDS}
+    names[kind].add(name)
+    for crew in names["crew"]:
+        names["role"].update(entry["role"] for entry in records["crew"][crew]["roles"])
+    for role in names["role"]:
+        names["skill"].update(records["role"][role].get("skills", []))
+        names["agent"].update(records["role"][role].get("agents", []))
+    return {each: [records[each][one] for one in sorted(names[each])] for each in registry.KINDS}
+
+
+def wanted(kind: Any, name: Any) -> Tuple[str, str]:
+    """The kind and name asked for, or Refused: checked before any connection."""
     kind = _kind(kind)
     if not isinstance(name, str) or not name:
         raise Refused("name the %s to get: name must be text" % kind)
+    return kind, name
+
+
+def get_record(kind: Any, name: Any, env: Mapping[str, str] = os.environ) -> Dict[str, Any]:
+    """One record; with a crew, the roles on it and the skills and agents those roles use."""
+    kind, name = wanted(kind, name)
     with reading(env) as connection:
-        records = stored(connection)
-    if name not in records[kind]:
-        raise Refused("there is no %s named %s in the registry" % (kind, json.dumps(name)))
-    item = records[kind][name]
-    out: Dict[str, Any] = {"api_version": API_VERSION, "type": kind, "item": item}
+        found = with_links(stored(connection), kind, name)
+    out: Dict[str, Any] = {"api_version": API_VERSION, "type": kind, "item": found[kind][0]}
     if kind == "crew":
-        out["roles"] = [records["role"][entry["role"]] for entry in item["roles"]]
-        for field, linked in (("skills", "skill"), ("agents", "agent")):
-            names: List[str] = sorted({one for role in out["roles"] for one in role.get(field, [])})
-            out[field] = [records[linked][one] for one in names]
+        out.update(roles=found["role"], skills=found["skill"], agents=found["agent"])
     return out

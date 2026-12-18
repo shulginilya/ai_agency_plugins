@@ -81,6 +81,41 @@ Both give the same JSON. `<type>` is `skill`, `agent`, `role` or `crew`.
 - `api_version` goes up only when a field is removed or changes its meaning. New fields may appear
   without that, so ignore the ones you don't know.
 
+## Share it
+
+```
+/postgres:export crew default            # writes crew-default.json; or: role, skill, agent
+/postgres:import crew-default.json       # lists what would change, then asks
+```
+
+The file is JSON and complete on its own: a crew brings its roles and their skills and agents, and a
+role brings its skills and agents. `skills/registry/schemas/export.json` describes it, and each
+record in it matches its own kind's schema.
+
+```json
+{"format_version": 1, "type": "skill", "name": "shipping",
+ "skills": [{"name": "shipping", "description": "Ships a change."}], "agents": [], "roles": [], "crews": []}
+```
+
+- **Export** never replaces a file. It is refused when a record's text looks like it holds a
+  connection string, a password, a token or a private key; the record is named, the secret is not shown.
+  It is a check for known forms, so still read a file before you share it.
+- **Import** checks the whole file first: an invalid one, or one of another `format_version`, names
+  each problem and writes nothing. It then lists each record as insert, update (with the fields that
+  change) or skip, and writes nothing until you approve. You can skip any record a written one does
+  not need.
+- An approval is for exactly what was listed. When the file or those records in the registry have
+  changed since, it asks for a new preview.
+- The write is one transaction. A record the file does not hold is left alone.
+
+A script or another project runs the same thing:
+
+```bash
+python skills/registry/scripts/transfer.py export crew default crew.json
+python skills/registry/scripts/transfer.py import crew.json                      # prints the code
+python skills/registry/scripts/transfer.py import crew.json --approved <code>
+```
+
 ## Use it from another plugin
 
 List the layer in your `plugin.json`:
@@ -92,9 +127,3 @@ List the layer in your `plugin.json`:
 Your plugin then ships its own copy of `skills/postgres-layer/` and of `skills/project-env/`, which
 reads `.env`. See that skill's `SKILL.md` for the
 calls: `pgconfig`, `pgmigrate` and `jsonschema_lite`.
-
-## Coming next
-
-The epic is #252:
-
-- export and import (#257)
