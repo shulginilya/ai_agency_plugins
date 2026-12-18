@@ -66,10 +66,15 @@ class ManifestTests(unittest.TestCase):
         self.assertIn('python "{{PLUGIN_ROOT}}/skills/registry/scripts/transfer.py" export', text)
         self.assertIn("Never delete, move or overwrite a file", text)
 
+    def test_export_and_import_run_on_the_same_model(self):
+        for name in ("export", "import"):
+            self.assertIn("\nmodel: sonnet\n", (PLUGIN / "commands" / (name + ".md")).read_text(encoding="utf-8"), name)
+
     def test_import_previews_and_waits_for_a_yes_before_it_writes(self):
         text = " ".join((PLUGIN / "commands" / "import.md").read_text(encoding="utf-8").split())
         preview = text.index('python "{{PLUGIN_ROOT}}/skills/registry/scripts/transfer.py" import <file>')
         self.assertIn("Never add `--approved` to this run", text)
+        self.assertIn("When your tool cut the output, get the rest and show it before you ask", text)
         self.assertLess(preview, text.index("Wait for the answer"))
         self.assertLess(text.index("Wait for the answer"), text.index("Only after a yes"))
         self.assertLess(text.index("Only after a yes"), text.index("with `--approved <code>`"))

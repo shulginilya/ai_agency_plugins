@@ -102,9 +102,8 @@ record in it matches its own kind's schema.
   It is a check for known forms, so still read a file before you share it.
 - **Import** checks the whole file first: an invalid one, or one of another `format_version`, names
   each problem and writes nothing. It then lists each record it would insert, update or skip, with
-  the text it would write (long text is cut, and says so), counts the unchanged ones, and writes
-  nothing until you approve. You can skip any record a written one does
-  not need.
+  the whole text it would write, counts the unchanged ones, and writes nothing until you approve.
+  You can skip any record a written one does not need.
 - An approval is for exactly what was listed. When the file or those records in the registry have
   changed since, it asks for a new preview.
 - The write is one transaction. A record the file does not hold is left alone.

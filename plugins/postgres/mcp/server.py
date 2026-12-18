@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 SERVER_NAME = "registry"
-SERVER_VERSION = "0.5.0"
+SERVER_VERSION = "0.5.1"
 DEFAULT_PROTOCOL = "2025-06-18"
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
