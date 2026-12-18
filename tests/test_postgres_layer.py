@@ -354,7 +354,8 @@ class HardeningTests(unittest.TestCase):
         # a raw & or ? in the password, or a string cut off before its @host whose password is all digits
         for bad in ("postgresql://u@localhost/db?password=ab&%s", "postgresql://owner:54?%s",
                     "postgresql://u:p@h/db?password=ab=%s", "postgresql://localhost:94837261?user=%s",
-                    "postgresql://localhost:0?user=%s"):
+                    "postgresql://localhost:0?user=%s", "postgresql://localhost:65536?user=%s",
+                    "postgresql://localhost:100000?user=%s"):
             with self.subTest(bad=bad), self.assertRaises(pgconfig.ConfigError) as caught:
                 pgconfig.connection(bad % SECRET, {})
             for part in (SECRET, "94837261"):
@@ -378,6 +379,11 @@ class HardeningTests(unittest.TestCase):
         uri = "postgresql://me:ab%%zz%s@host/db" % SECRET
         self.assertNotIn(SECRET, pgconfig.redact('invalid percent-encoded token: "ab%%zz%s"' % SECRET, uri))
         self.assertNotIn(SECRET, pgconfig.redact("could not connect to %s" % URI))
+
+    def test_redact_removes_the_setting_the_driver_refuses(self):
+        # libpq names it, and a raw & in a password makes the rest of the password such a name
+        for text in ('invalid URI query parameter: "%s"', 'invalid URI query parameter: "a"b%s"'):
+            self.assertEqual(pgconfig.redact(text % SECRET + "\nmore", URI), "invalid URI query parameter: ***\nmore")
 
 
 class SetupTests(Temp):

@@ -1,7 +1,7 @@
 ---
 description: Export a crew, with every role, skill and agent it uses, or one role, skill or agent, to a JSON file you can share.
 argument_hint: "<crew|role|skill|agent> <name> [file]"
-model: haiku
+model: sonnet
 allowed_tools: Bash(python:*)
 ---
 

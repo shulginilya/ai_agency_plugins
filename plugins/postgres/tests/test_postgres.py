@@ -724,14 +724,19 @@ class TransferTests(unittest.TestCase):
         self.db.execute("DELETE FROM registry.agent WHERE name = 'implementer'")
         self.db.execute("UPDATE registry.crew_role SET member = 'old' WHERE role = 'qa'")
         data = json.loads(self.file.read_text(encoding="utf-8"))
-        data["skills"][0]["description"] = "New\n\x1b[31m" + "x" * 500
+        data["skills"][0]["description"] = "New\n\x1b[31m" + "x" * 500 + " end"
+        data["agents"][0]["tools"] = ["Read", "Grep", "Glob"]
+        data["skills"].append({"name": "late", "description": "y" * 900 + " end"})
+        data["roles"].append({"name": "writer", "title": "Writer", "skills": ["late", data["skills"][0]["name"]]})
         self.file.write_text(json.dumps(data), encoding="utf-8")
         out = self.preview()[0]
         self.assertIn("      description: Does one pass: reads only.\n", out)
-        self.assertIn("      tools: Read, Grep\n", out)
+        self.assertIn("      tools: Read, Grep, Glob\n", out)
+        self.assertIn("insert  role writer\n      title: Writer\n      skills: %s\n" % ", ".join(
+            sorted(["late", data["skills"][0]["name"]])), out)
         self.assertIn("      roles: developer=developer, qa=old -> developer=developer, qa=qa\n", out)
-        self.assertIn("      description: Does a thing. -> New\\u000a\\u001b[31mxxx", out)
-        self.assertIn("more characters: read the file)\n", out)
+        self.assertIn("      description: Does a thing. -> New\\u000a\\u001b[31m%s end\n" % ("x" * 500), out)
+        self.assertIn("      description: %s end\n" % ("y" * 900), out)  # whole: nothing is approved unseen
 
     def test_the_preview_names_each_change_and_approval_makes_it(self):
         self.seeded()
@@ -759,6 +764,7 @@ class TransferTests(unittest.TestCase):
         self.exported("crew", "default")
         self.db.execute("UPDATE registry.role SET title = 'Other' WHERE name = 'qa'")
         _, code = self.preview()
+        self.assertRegex(code, r"\A[0-9a-f]{32,}\Z")  # long enough that no other change shares it
         self.assertIn("preview", self.refused("import", self.file, "--approved", "000000000000"))
         self.assertIn("preview", self.refused("import", self.file, "--approved", ""))
         self.assertIn("preview", self.refused("import", self.file, "--approved", code, "--skip", "role/qa"))
@@ -817,6 +823,14 @@ class TransferTests(unittest.TestCase):
         self.db.execute("ALTER TABLE registry.crew ADD CONSTRAINT no_crew CHECK (name <> 'default')")
         self.refused("import", self.file, "--approved", code)
 
+    def test_a_setting_the_driver_refuses_is_not_quoted(self):
+        # a raw & in a password= setting: what follows it, with one = in it, reads as a setting's name
+        self.env["AI_AGENCY_PG_URI"] = "postgresql://u@127.0.0.1:1/x?password=ab&%s=z" % SECRET
+        done = self.transfer("export", "skill", "building")
+        self.assertEqual((done.returncode, done.stderr), (1, ""))
+        self.assertIn("invalid URI query parameter", done.stdout)
+        self.assertNotIn(SECRET, done.stdout)
+
     def test_an_import_waits_for_a_seed_that_is_running_and_then_sees_what_it_wrote(self):
         self.seeded()
         self.exported("crew", "default")
@@ -826,7 +840,8 @@ class TransferTests(unittest.TestCase):
         with psycopg.connect(self.uri) as other:
             store.lock(other)
             running = subprocess.Popen([sys.executable, str(REGISTRY.parent / "scripts" / "transfer.py"), "import",
-                                        str(self.file), "--approved", code], env=self.env, stdout=subprocess.DEVNULL)
+                                        str(self.file), "--approved", code], env=self.env, stdout=subprocess.PIPE,
+                                       universal_newlines=True)
             self.addCleanup(running.kill)
             for _ in range(100):
                 if self.db.execute("SELECT count(*) FROM pg_locks JOIN pg_database d ON d.oid = database WHERE "
@@ -836,7 +851,9 @@ class TransferTests(unittest.TestCase):
             else:
                 self.fail("the import did not wait")
             other.execute("UPDATE registry.role SET title = 'Third' WHERE name = 'qa'")
-        self.assertEqual(running.wait(30), 1)  # not what was approved any more
+        out = running.communicate(timeout=30)[0]
+        self.assertEqual(running.returncode, 1, out)  # not what was approved any more
+        self.assertIn("Preview it again", out)
         self.assertEqual(self.db.execute("SELECT title FROM registry.role WHERE name = 'qa'").fetchone(), ("Third",))
 
     def test_without_the_tables_or_a_database_it_says_so_and_shows_no_password(self):

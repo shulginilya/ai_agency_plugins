@@ -41,15 +41,17 @@ SHOWN = 20  # problems listed before the rest are only counted
 LINKS = {"role": (("skills", None, "skill"), ("agents", None, "agent")), "crew": (("roles", "role", "role"),)}
 MAX_BYTES = 8_000_000  # a larger file is not read
 MAX_RECORDS = 1000  # more than anyone can approve in one listing
-WIDTH = 200  # characters of one problem or one value shown
+WIDTH = 200  # characters of one problem shown; a text to approve is shown whole
+# $PGPASSWORD or ${DB_PASSWORD}: names a variable, so it is not the secret itself
+VARIABLE = r"""["']?\$(?-i:[A-Z_][A-Z0-9_]*|\{[A-Z_][A-Z0-9_]*\})(?![^\s"'&.,;)`]|[.,]\S)"""
 SECRETS = (
     ("a connection string", r"(?i)\bpostgres(?:ql)?://[\w\[%]"),
-    # any scheme's user:password@, where a port and a path (http://localhost:80/@x) is no password
-    ("a password in a URL", r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@]*:(?!\d+/)[^\s@]+@"),
-    ("a password", r"(?i)(?:password|passwd|pwd)\s*=\s*[^\s&]"),
+    # any scheme's user:password@, where a port and a path or query (http://localhost:80/@x) is no password
+    ("a password in a URL", r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@]*:(?!\d+[/?])[^\s@]+@"),
+    ("a password", r"(?i)(?:password|passwd|pwd)\s*=\s*(?!" + VARIABLE + r")[^\s&]"),
     # PGPASSWORD, "password": "...", API_KEY, aws_secret_access_key: a value with a digit, so prose is not one
-    ("a password or key", r"""(?i)(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*[:=]\s*["']?"""
-                          r"""(?=[^\s"'&]*\d)[^\s"'&]{8,}"""),
+    ("a password or key", r"""(?i)(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*[:=]\s*(?!"""
+                          + VARIABLE + r""")["']?(?=[^\s"'&]*\d)[^\s"'&]{8,}"""),
     ("a private key", r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"),
     ("a token", r"\b(?:npg_\w{8,}|napi_\w{20,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|npm_\w{20,}|"
                 r"hf_\w{20,}|sk-[\w-]{20,}|[sr]k_(?:live|test)_\w{10,}|A[KS]IA[0-9A-Z]{16}|xox[abeoprs]-[\w-]{10,}|"
@@ -231,12 +233,12 @@ def _code(before: Records, records: Records, steps: Sequence[Step]) -> str:
 
 
 def _shown(value: Any) -> str:
-    """A field's value as one short line."""
+    """A field's whole value as one line: what is cut could not be approved."""
     if value is None:
         return "(none)"
     if isinstance(value, list):
         value = ", ".join("%s=%s" % (one["role"], one["member"]) if isinstance(one, dict) else one for one in value)
-    return _short(value)
+    return _plain(value)
 
 
 def _listed(step: Step, old: Optional[Dict[str, Any]], new: Dict[str, Any]) -> List[str]:

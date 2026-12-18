@@ -225,8 +225,10 @@ def passwords(connection: str) -> List[str]:
 
 def redact(text: str, connection: Optional[str] = None) -> str:
     """The text with connection-string passwords removed: the connection's own password wherever it is quoted,
-    as written and decoded, and any user:password@ in the text."""
+    as written and decoded, any user:password@ in the text, and the setting libpq names when it refuses one:
+    a raw & in a password makes the rest of it such a setting."""
     if connection:
         for password in passwords(connection):
             text = text.replace(password, "***")
+    text = re.sub(r"(URI query parameter: ).*", r"\1***", text)
     return re.sub(r"(://[^\s/:@]*:)[^\s/]*@", r"\1***@", text)
