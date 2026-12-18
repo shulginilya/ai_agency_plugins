@@ -54,6 +54,13 @@ class ManifestTests(unittest.TestCase):
         self.assertIn("outside", text)
         self.assertIn("never suggest creating or editing a Claude settings file", " ".join(text.split()))
 
+    def test_the_seed_command_runs_the_seed_and_reports_it(self):
+        path = PLUGIN / "commands" / "seed.md"
+        self.assertTrue(path.is_file(), "commands/seed.md is missing")
+        text = path.read_text(encoding="utf-8")
+        self.assertIn('python "{{PLUGIN_ROOT}}/skills/registry/scripts/seed.py"', text)
+        self.assertIn("/postgres:setup", text)
+
 
 class AloneTests(unittest.TestCase):
     def test_the_built_bundle_works_copied_alone(self):
@@ -67,7 +74,7 @@ class AloneTests(unittest.TestCase):
                 self.assertTrue((scripts / name).is_file(), name)
             self.assertTrue((alone / "skills" / "project-env" / "scripts" / "envfile.py").is_file())
             registry = alone / "skills" / "registry"
-            for name in ("SKILL.md", "scripts/registry.py", "migrations/0001_registry.sql", "schemas/skill.json",
+            for name in ("SKILL.md", "scripts/registry.py", "scripts/seed.py", "migrations/0001_registry.sql", "schemas/skill.json",
                          "schemas/agent.json", "schemas/role.json", "schemas/crew.json"):
                 self.assertTrue((registry / name).is_file(), name)
             record = Path(tmp) / "skill.json"
@@ -75,6 +82,10 @@ class AloneTests(unittest.TestCase):
             done = subprocess.run([sys.executable, "-I", str(registry / "scripts" / "registry.py"), "check", "skill",
                                    str(record)], capture_output=True, text=True, cwd=str(alone), timeout=60)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            done = subprocess.run([sys.executable, "-I", str(registry / "scripts" / "seed.py")], capture_output=True,
+                                  text=True, cwd=tmp, timeout=60)
+            self.assertEqual(done.returncode, 1, done.stderr)
+            self.assertIn("not inside the ai_agency_plugins repository", done.stdout)
             for script in ("pg_setup.py", "pgmigrate.py"):
                 done = subprocess.run([sys.executable, str(scripts / script), "--help"], capture_output=True,
                                       text=True, cwd=str(alone), timeout=60)

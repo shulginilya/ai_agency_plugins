@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Reading the plugins repo into registry records (#255). No database is needed here: what the seed writes
+is tested in test_postgres.py."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+PLUGIN = Path(__file__).resolve().parent.parent
+ROOT = PLUGIN.parent.parent
+SCRIPTS = PLUGIN / "skills" / "registry" / "scripts"
+for folder in (SCRIPTS, Path(__file__).resolve().parent, ROOT):
+    sys.path.insert(0, str(folder))
+import fixture_repo as fixture  # noqa: E402
+import registry  # noqa: E402
+import seed  # noqa: E402
+from tools.apkit import frontmatter  # noqa: E402
+
+
+class SourceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(tmp), True)
+        self.root = fixture.make(tmp / "repo")
+
+    def refused(self, *parts):
+        with self.assertRaises(seed.SourceError) as caught:
+            seed.collect(self.root)
+        for part in parts:
+            self.assertIn(part, str(caught.exception))
+        return str(caught.exception)
+
+    def test_every_resource_is_read_and_the_template_is_not(self):
+        found = seed.collect(self.root)
+        self.assertEqual(sorted(found["skill"]), ["building", "crew-workflow", "other-testing", "testing", "tickets"])
+        self.assertEqual(found["skill"]["building"], {"name": "building", "description": "Does a thing.",
+                                                      "license": "MIT", "version": "0.1.0"})
+        self.assertEqual(sorted(found["agent"]), ["checker", "implementer"])
+        self.assertEqual(found["agent"]["implementer"], {
+            "name": "implementer", "description": "Does one pass: reads only.", "model": "sonnet",
+            "tools": ["Read", "Grep"]})
+
+    def test_a_role_has_its_members_skills_shared_ones_included_and_agents(self):
+        found = seed.collect(self.root)
+        self.assertEqual(found["role"]["developer"], {
+            "name": "developer", "title": "Developer", "description": "The developer plugin.",
+            "skills": ["building", "tickets"], "agents": ["implementer"]})
+        self.assertEqual(found["crew"]["default"]["roles"], [{"role": "developer", "member": "developer"},
+                                                             {"role": "qa", "member": "qa"}])
+
+    def test_the_repos_roster_replaces_a_member_and_turns_a_role_off(self):
+        fixture.roster(self.root, {"qa": "other-qa", "developer": "off"})
+        found = seed.collect(self.root)
+        self.assertEqual(found["crew"]["default"]["roles"], [{"role": "qa", "member": "other-qa"}])
+        self.assertEqual(found["role"]["qa"]["skills"], ["other-testing"])
+        self.assertEqual(found["role"]["qa"]["agents"], ["checker"])
+        self.assertIn("developer", found["role"])  # still a role, only not on this crew
+
+    def test_a_roster_naming_an_unknown_role_or_member_is_refused(self):
+        for roles, field in (({"cook": "off"}, "/roles/cook"), ({"qa": "developer"}, "/roles/qa"), ([], "/roles"),
+                             ({"qa": 5}, "/roles/qa")):
+            with self.subTest(roles=roles):
+                fixture.roster(self.root, roles)
+                self.refused(".claude/crew.json", field)
+
+    def test_an_invalid_file_is_refused_naming_the_file_and_the_field(self):
+        fixture.write(self.root / "plugins/qa/skills/testing/SKILL.md", "---\nname: testing\n---\n")
+        fixture.skill(self.root, "developer", "building", version="1" * 65)
+        message = self.refused("plugins/qa/skills/testing/SKILL.md", "/description",
+                               "plugins/developer/skills/building/SKILL.md", "/version")
+        self.assertNotIn(str(self.root), message)
+
+    def test_a_file_that_cannot_be_read_is_refused_by_name(self):
+        for path, text in (("plugins/qa/plugin.json", "{"), ("plugins/qa/plugin.json", "[]"),
+                           ("plugins/qa/skills/testing/SKILL.md", "no frontmatter"),
+                           ("plugins/qa/skills/testing/SKILL.md", "---\nname: testing\n"),
+                           ("plugins/qa/skills/testing/SKILL.md", "---\nname: testing\ndescription: >\n  x\n---\n"),
+                           ("plugins/other-qa/agents/checker.md", "---\nname: checker\n---\n"),
+                           (".claude/crew.json", "{")):
+            with self.subTest(path=path, text=text):
+                target = self.root / path
+                before = target.read_bytes() if target.exists() else None
+                fixture.write(target, text)
+                self.refused(path)
+                target.unlink() if before is None else target.write_bytes(before)
+        (self.root / "plugins/qa/plugin.json").write_bytes(b"\xff\xfe{")
+        self.refused("plugins/qa/plugin.json")
+
+    def test_a_value_that_cannot_be_read_is_refused_naming_its_field(self):
+        path = "plugins/qa/skills/testing/SKILL.md"
+        for lines, field in (("description: >\n  x\n", "/description: "), ('description: "\\x41"\n', "/description: "),
+                             ("description: 'x\n", "/description: "),
+                             ('description: x\nmetadata:\n  version: "1\n', "/metadata/version: "),
+                             ("description: x\nmetadata:\n  version: 1\n  up:\n    version: 2\n", "/metadata: "),
+                             ('description: x\nmetadata: "0.1"\n', "/metadata: expected an object"),
+                             ("description: x\nmetadata:\n  - version: 1\n", "/metadata: expected an object")):
+            with self.subTest(lines=lines):
+                fixture.write(self.root / path, "---\nname: testing\n%s---\n" % lines)
+                self.assertNotIn("char ", self.refused("%s: %s" % (path, field)))
+
+    def test_a_comment_after_a_quoted_value_is_not_part_of_it(self):
+        self.assertEqual(seed.frontmatter("---\na: \"1\" # x\nb: 'it''s' # y\nc: z # w\n---\n"),
+                         {"a": "1", "b": "it's", "c": "z"})
+
+    def test_a_tool_keeps_the_commas_in_its_parentheses(self):
+        fixture.write(self.root / "plugins/qa/agents/runner.md",
+                      "---\nname: runner\ndescription: Runs.\ntools: Bash(a, b), Read\n---\n")
+        self.assertEqual(seed.collect(self.root)["agent"]["runner"]["tools"], ["Bash(a, b)", "Read"])
+
+    def test_a_role_is_validated_and_named_in_the_problem(self):
+        for role, info, field in (("qa", {"title": "", "default": "qa"}, "/roles/qa/title"),
+                                  ("qa", {"title": 5, "default": "qa"}, "/roles/qa/title"),
+                                  ("qa", {"default": "qa"}, "/roles/qa/title"),
+                                  ("QA", {"title": "QA", "default": "qa"}, "/roles/QA/name")):
+            with self.subTest(info=info):
+                fixture.members(self.root, {"roles": {role: info}})
+                self.refused("members.json: %s: " % field)
+        fixture.members(self.root)
+        fixture.manifest(self.root, "qa", description=7)
+        self.refused("plugins/qa/plugin.json: /description: ")
+
+    def test_the_crew_record_is_validated(self):
+        checked = []
+        real = registry.validate
+        self.addCleanup(setattr, registry, "validate", real)
+        registry.validate = lambda kind, record: (checked.append((kind, record["name"])), real(kind, record))
+        seed.collect(self.root)
+        self.assertIn(("crew", "default"), checked)
+
+    def test_json_nested_too_deep_is_refused_not_crashed_on(self):
+        fixture.write(self.root / "plugins/qa/plugin.json", "[" * 200000)
+        self.refused("plugins/qa/plugin.json: is not valid JSON")
+
+    def test_a_skill_folder_without_its_skill_file_is_refused_but_a_stale_cache_is_not(self):
+        fixture.write(self.root / "plugins/qa/skills/gone/scripts/__pycache__/x.pyc", "")
+        self.assertNotIn("gone", seed.collect(self.root)["skill"])
+        fixture.write(self.root / "plugins/qa/skills/gone/scripts/x.py", "")
+        self.refused("plugins/qa/skills/gone/SKILL.md")
+
+    def test_a_name_used_twice_is_refused_naming_both_files(self):
+        fixture.skill(self.root, "qa", "building")
+        self.refused("plugins/developer/skills/building/SKILL.md", "plugins/qa/skills/building/SKILL.md", "/name")
+
+    def test_a_shared_skill_that_does_not_exist_is_refused(self):
+        fixture.manifest(self.root, "qa", shared_skills=["tickets", "nowhere"])
+        self.refused("plugins/qa/plugin.json", "/shared_skills/1", "nowhere")
+
+    def test_wrongly_shaped_sources_are_refused_not_crashed_on(self):
+        for shared in ("tickets", [5], {"a": 1}):
+            with self.subTest(shared=shared):
+                fixture.manifest(self.root, "qa", shared_skills=shared)
+                self.refused("plugins/qa/plugin.json", "/shared_skills")
+        fixture.manifest(self.root, "qa")
+        for data in ([], {}, {"roles": []}, {"roles": {"qa": 5}}, {"roles": {"qa": {"title": "QA", "default": "no"}}}):
+            with self.subTest(members=data):
+                fixture.members(self.root, data)
+                self.refused("members.json", "/")
+
+
+class ThisRepoTests(unittest.TestCase):
+    def test_this_repo_loads_whole(self):
+        found = seed.collect(ROOT)
+        for kind, records in found.items():
+            for record in records.values():
+                registry.validate(kind, record)
+        files = [p for p in ROOT.glob("plugins/*/skills/*/SKILL.md") if p.parts[-4] != "_template"]
+        agents = [p for p in ROOT.glob("plugins/*/agents/*.md") if p.parts[-3] != "_template"]
+        self.assertEqual(sorted(found["skill"]), sorted(p.parent.name for p in files))
+        self.assertEqual(sorted(found["agent"]), sorted(p.stem for p in agents))
+        self.assertIn("ticket-management", found["role"]["developer"]["skills"])
+
+    def test_the_reader_agrees_with_the_repos_own_frontmatter_reader(self):
+        for path in list(ROOT.glob("plugins/*/skills/*/SKILL.md")) + list(ROOT.glob("plugins/*/agents/*.md")):
+            with self.subTest(path=path.name):
+                text = path.read_text(encoding="utf-8")
+                expected, _ = frontmatter.parse(text)
+                got = seed.frontmatter(text)
+                for field in ("name", "description", "license", "model"):
+                    self.assertEqual(got.get(field), expected.get(field), field)
+                self.assertEqual((got.get("metadata") or {}).get("version"),
+                                 (expected.get("metadata") or {}).get("version"))
+
+
+class CommandTests(unittest.TestCase):
+    def run_in(self, folder, **more):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AI_AGENCY_")}
+        env.update(XDG_CONFIG_HOME=str(self.tmp / "config"), XDG_DATA_HOME=str(self.tmp / "data"), **more)
+        return subprocess.run([sys.executable, str(SCRIPTS / "seed.py")], cwd=str(folder), env=env,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+
+    def test_outside_the_plugins_repo_it_stops_and_says_so(self):
+        done = self.run_in(self.tmp, AI_AGENCY_PG_URI="postgresql://u:p4ss@127.0.0.1:1/x")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("not inside the ai_agency_plugins repository", done.stdout)
+        self.assertIn("Nothing was written", done.stdout)
+
+    def test_a_folder_inside_the_repo_is_enough_and_no_connection_is_explained(self):
+        root = fixture.make(self.tmp / "repo")
+        done = self.run_in(root / "plugins" / "qa")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("/postgres:setup", done.stdout)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_an_invalid_source_is_reported_before_any_connection(self):
+        root = fixture.make(self.tmp / "repo")
+        fixture.write(root / "plugins/qa/skills/testing/SKILL.md", "---\nname: testing\n---\n")
+        done = self.run_in(root, AI_AGENCY_PG_URI="postgresql://u:p4ss@127.0.0.1:1/x")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("plugins/qa/skills/testing/SKILL.md: /description: required", done.stdout)
+        self.assertIn("Nothing was written", done.stdout)
+        self.assertNotIn("p4ss", done.stdout + done.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

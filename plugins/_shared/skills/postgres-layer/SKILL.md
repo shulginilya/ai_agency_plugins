@@ -65,8 +65,9 @@ plain JSON file with a stable `$id`, so any JSON Schema tool can use it.
 
 ## Rules
 
-- Never ask the user to paste the connection string into the conversation. Never read, print or
-  copy `.env` or `postgres.json`.
+- The scripts read the connection string from `.env` themselves. Do not open, print or copy `.env` or
+  `postgres.json` yourself, and never ask the user to paste the string into the conversation: the
+  password would end up there.
 - Never suggest creating, replacing or editing a Claude settings file to set the string.
 - Connect only through `pgconfig.connection(uri)`, which keeps TLS required for any host off this
   machine. Show nothing that has not gone through `pgconfig.redact(text, uri)`.

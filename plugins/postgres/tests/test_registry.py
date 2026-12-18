@@ -5,7 +5,9 @@ refuse, and migrations that stay inside the registry schema. No database is need
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -172,15 +174,34 @@ class ValidationTests(unittest.TestCase):
         lone = json.loads('"x\\ud800y"')
         self.refused("skill", dict(VALID["skill"], description=lone), "/description")
         self.refused("agent", dict(VALID["agent"], tools=["Read", lone]), "/tools/1")
+        self.refused("skill", dict(VALID["skill"], description=json.loads('"\\udfff"')), "/description")
         registry.validate("skill", dict(VALID["skill"], description=json.loads('"\\ud83d\\ude00 ok"')))
+
+    def test_the_command_line_refuses_json_nested_too_deep(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "record.json"
+            path.write_text("[" * 200000, encoding="utf-8")
+            done = subprocess.run([sys.executable, str(SKILL / "scripts" / "registry.py"), "check", "skill", str(path)],
+                                  capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 1)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_the_command_line_reports_a_key_it_cannot_print(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "record.json"
+            path.write_text('{"name": "a", "description": "x", "\\ud800": 1}', encoding="utf-8")
+            done = subprocess.run([sys.executable, str(SKILL / "scripts" / "registry.py"), "check", "skill", str(path)],
+                                  capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 1)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertIn("is not a valid skill", done.stdout)
+        self.assertIn("\\ud800: not allowed", done.stdout)
 
     def test_an_unknown_kind_is_an_error(self):
         with self.assertRaises(ValueError):
             registry.validate("team", {})
 
     def test_the_command_line_checks_a_file(self):
-        import subprocess
-        import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             good, bad = Path(tmp) / "good.json", Path(tmp) / "bad.json"
             good.write_text(json.dumps(VALID["skill"]), encoding="utf-8")

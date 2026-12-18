@@ -88,6 +88,13 @@ def validate(kind: str, record: Any) -> None:
         raise Invalid("%s: %s" % (definition.get("title", kind), "; ".join(problems)))
 
 
+def printable(text: str) -> str:
+    """The text with what this console cannot show written as an escape: a lone surrogate, or on a console that
+    is not UTF-8 any character outside its set. A record's own keys are quoted in messages, so either can come."""
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    return text.encode(encoding, "backslashreplace").decode(encoding)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -97,13 +104,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         record = json.loads(args.file.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:  # RecursionError: nested past what Python reads
         print("cannot read %s: %s" % (args.file, type(exc).__name__), file=sys.stderr)
         return 1
     try:
         validate(args.kind, record)
     except Invalid as exc:
-        print("%s is not a valid %s: %s" % (args.file, args.kind, exc))
+        print(printable("%s is not a valid %s: %s" % (args.file, args.kind, exc)))
         return 1
     print("%s is a valid %s." % (args.file, args.kind))
     return 0
