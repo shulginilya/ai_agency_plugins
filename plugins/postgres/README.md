@@ -25,6 +25,15 @@ run `chmod 600 .env` so only you can read it, and fill it in yourself. When `.en
 and where no ai_agency_plugins folder is known, the string setup saved in
 `~/.config/ai-agency/postgres.json`.
 
+## Registry
+
+Setup also creates the Postgres schema `registry` (on a first run that stops to ask for the
+connection string, run `/postgres:setup` again once the string is saved): tables for skills, agents, roles and crews,
+and the links between them (`crew_role`, `role_skill`, `role_agent`), all with foreign keys.
+Each kind has a draft 2020-12 JSON Schema in `skills/registry/schemas/`, and
+`python skills/registry/scripts/registry.py check <kind> <file.json>` names every field a record
+gets wrong. See the `registry` skill.
+
 ## Use it from another plugin
 
 List the layer in your `plugin.json`:
@@ -41,7 +50,6 @@ calls: `pgconfig`, `pgmigrate` and `jsonschema_lite`.
 
 The epic is #252:
 
-- the registry tables and schemas for skills, crews, agents and roles (#254)
 - seeding (#255)
 - a read API (#256)
 - export and import (#257)

@@ -161,5 +161,97 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(state, "auth")
 
 
+REGISTRY = ROOT / "plugins" / "postgres" / "skills" / "registry" / "migrations"
+REGISTRY_TABLES = ["agent", "crew", "crew_role", "role", "role_agent", "role_skill", "schema_migrations", "skill"]
+
+
+@unittest.skipIf(REASON is not None, "database tests skipped: %s" % REASON)
+class RegistryTests(unittest.TestCase):
+    """The registry tables (#254), applied the way /postgres:setup applies them."""
+
+    def migrate(self):
+        env = dict(self.env, AI_AGENCY_PG_URI=self.uri)
+        return subprocess.run([sys.executable, str(SCRIPTS / "pgmigrate.py"), "--schema", "registry",
+                               "--migrations", str(REGISTRY)], capture_output=True, text=True, env=env,
+                              stdin=subprocess.DEVNULL, timeout=120)
+
+    tables = LayerTests.tables
+
+    def setUp(self):
+        LayerTests.setUp(self)  # its database and environment, not its tests
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_setup_creates_every_table_and_a_second_run_applies_nothing(self):
+        self.assertEqual(self.tables("registry"), REGISTRY_TABLES)
+        again = self.migrate()
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertIn("registry: up to date", again.stdout)
+        self.assertEqual(self.tables("public"), [])
+
+    def test_each_link_is_a_foreign_key(self):
+        links = self.db.execute(
+            "SELECT tc.table_name, ccu.table_name FROM information_schema.table_constraints tc "
+            "JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = tc.constraint_name "
+            "AND ccu.constraint_schema = tc.constraint_schema WHERE tc.constraint_type = 'FOREIGN KEY' "
+            "AND tc.table_schema = 'registry' ORDER BY 1, 2").fetchall()
+        self.assertEqual(links, [("crew_role", "crew"), ("crew_role", "role"), ("role_agent", "agent"),
+                                 ("role_agent", "role"), ("role_skill", "role"), ("role_skill", "skill")])
+
+    def test_a_link_to_a_missing_record_is_refused_and_one_to_existing_records_is_kept(self):
+        import psycopg
+        db = self.db
+        db.execute("INSERT INTO registry.skill (name, description) VALUES ('pdf-tools', 'PDFs')")
+        db.execute("INSERT INTO registry.role (name, title) VALUES ('developer', 'Developer')")
+        db.execute("INSERT INTO registry.role_skill (role, skill) VALUES ('developer', 'pdf-tools')")
+        for statement in ("INSERT INTO registry.role_skill (role, skill) VALUES ('developer', 'gone')",
+                          "INSERT INTO registry.role_agent (role, agent) VALUES ('nobody', 'gone')",
+                          "INSERT INTO registry.crew_role (crew, role, member) VALUES ('none', 'developer', 'x')"):
+            with self.subTest(statement=statement):
+                with self.assertRaises(psycopg.errors.ForeignKeyViolation):
+                    db.execute(statement)
+
+    def test_removing_a_record_removes_its_links(self):
+        db = self.db
+        db.execute("INSERT INTO registry.role (name, title) VALUES ('developer', 'Developer')")
+        db.execute("INSERT INTO registry.crew (name) VALUES ('default')")
+        db.execute("INSERT INTO registry.crew_role (crew, role, member) VALUES ('default', 'developer', 'developer')")
+        db.execute("DELETE FROM registry.crew WHERE name = 'default'")
+        self.assertEqual(db.execute("SELECT count(*) FROM registry.crew_role").fetchone()[0], 0)
+        db.execute("INSERT INTO registry.skill (name, description) VALUES ('pdf-tools', 'PDFs')")
+        db.execute("INSERT INTO registry.agent (name, description) VALUES ('reviewer', 'Reviews')")
+        db.execute("INSERT INTO registry.crew (name) VALUES ('default')")
+        for link in ("INSERT INTO registry.role_skill VALUES ('developer', 'pdf-tools')",
+                     "INSERT INTO registry.role_agent VALUES ('developer', 'reviewer')",
+                     "INSERT INTO registry.crew_role VALUES ('default', 'developer', 'developer')"):
+            db.execute(link)
+        db.execute("DELETE FROM registry.role WHERE name = 'developer'")
+        for table in ("role_skill", "role_agent", "crew_role"):
+            self.assertEqual(db.execute("SELECT count(*) FROM registry.%s" % table).fetchone()[0], 0, table)
+        db.execute("INSERT INTO registry.role (name, title) VALUES ('developer', 'Developer')")
+        db.execute("INSERT INTO registry.role_skill VALUES ('developer', 'pdf-tools')")
+        db.execute("INSERT INTO registry.role_agent VALUES ('developer', 'reviewer')")
+        db.execute("DELETE FROM registry.skill")
+        db.execute("DELETE FROM registry.agent")
+        for table in ("role_skill", "role_agent"):
+            self.assertEqual(db.execute("SELECT count(*) FROM registry.%s" % table).fetchone()[0], 0, table)
+
+    def test_a_name_the_schemas_refuse_is_refused_by_the_table_too(self):
+        import psycopg
+        inserts = {"skill": "INSERT INTO registry.skill (name, description) VALUES (%s, 'x')",
+                   "agent": "INSERT INTO registry.agent (name, description) VALUES (%s, 'x')",
+                   "role": "INSERT INTO registry.role (name, title) VALUES (%s, 'x')",
+                   "crew": "INSERT INTO registry.crew (name) VALUES (%s)"}
+        for table, statement in inserts.items():
+            for name in ("Pdf", "a--b", "-a", "pdf\n", "x" * 65, ""):
+                with self.subTest(table=table, name=name):
+                    with self.assertRaises(psycopg.errors.CheckViolation):
+                        self.db.execute(statement, (name,))
+        self.db.execute("INSERT INTO registry.role (name, title) VALUES ('developer', 'Developer')")
+        self.db.execute("INSERT INTO registry.crew (name) VALUES ('default')")
+        with self.assertRaises(psycopg.errors.CheckViolation):
+            self.db.execute("INSERT INTO registry.crew_role VALUES ('default', 'developer', 'Bad')")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
