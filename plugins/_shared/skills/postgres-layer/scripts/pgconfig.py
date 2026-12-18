@@ -223,12 +223,24 @@ def passwords(connection: str) -> List[str]:
             for form in sorted({password, unquote(password)}, key=len, reverse=True)]
 
 
+def _settings(connection: str) -> List[str]:
+    """Every value after the connection's ?, as written and decoded, longest first."""
+    values = [item.partition("=")[2] for item in connection.partition("?")[2].split("&")]
+    return sorted({form for value in values for form in (value, unquote(value)) if form}, key=len, reverse=True)
+
+
 def redact(text: str, connection: Optional[str] = None) -> str:
     """The text with connection-string passwords removed: the connection's own password wherever it is quoted,
-    as written and decoded, any user:password@ in the text, and the setting libpq names when it refuses one:
-    a raw & in a password makes the rest of it such a setting."""
+    as written and decoded, any user:password@ in the text, and any of the connection's settings the text quotes,
+    whole or a part: a raw & in a password makes the rest of it a setting, which libpq quotes when it refuses it."""
     if connection:
         for password in passwords(connection):
             text = text.replace(password, "***")
+        values = _settings(connection)
+        for value in values:
+            for quote in "\"'":
+                text = text.replace(quote + value + quote, quote + "***" + quote)
+        text = re.sub(r"""(["'])([^"']+)\1""", lambda found: "%s***%s" % (found.group(1), found.group(1))
+                      if any(found.group(2) in value for value in values) else found.group(), text)
     text = re.sub(r"(URI query parameter: ).*", r"\1***", text)
     return re.sub(r"(://[^\s/:@]*:)[^\s/]*@", r"\1***@", text)

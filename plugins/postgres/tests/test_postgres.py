@@ -725,6 +725,9 @@ class TransferTests(unittest.TestCase):
         self.db.execute("UPDATE registry.crew_role SET member = 'old' WHERE role = 'qa'")
         data = json.loads(self.file.read_text(encoding="utf-8"))
         data["skills"][0]["description"] = "New\n\x1b[31m" + "x" * 500 + " end"
+        data["skills"][1]["description"] = "z" * 300 + " new"
+        self.db.execute("UPDATE registry.skill SET description = %s WHERE name = %s",
+                        ("z" * 300 + " old", data["skills"][1]["name"]))
         data["agents"][0]["tools"] = ["Read", "Grep", "Glob"]
         data["skills"].append({"name": "late", "description": "y" * 900 + " end"})
         data["roles"].append({"name": "writer", "title": "Writer", "skills": ["late", data["skills"][0]["name"]]})
@@ -737,6 +740,7 @@ class TransferTests(unittest.TestCase):
         self.assertIn("      roles: developer=developer, qa=old -> developer=developer, qa=qa\n", out)
         self.assertIn("      description: Does a thing. -> New\\u000a\\u001b[31m%s end\n" % ("x" * 500), out)
         self.assertIn("      description: %s end\n" % ("y" * 900), out)  # whole: nothing is approved unseen
+        self.assertIn("      description: %s old -> %s new\n" % ("z" * 300, "z" * 300), out)
 
     def test_the_preview_names_each_change_and_approval_makes_it(self):
         self.seeded()
@@ -825,11 +829,16 @@ class TransferTests(unittest.TestCase):
 
     def test_a_setting_the_driver_refuses_is_not_quoted(self):
         # a raw & in a password= setting: what follows it, with one = in it, reads as a setting's name
-        self.env["AI_AGENCY_PG_URI"] = "postgresql://u@127.0.0.1:1/x?password=ab&%s=z" % SECRET
-        done = self.transfer("export", "skill", "building")
-        self.assertEqual((done.returncode, done.stderr), (1, ""))
-        self.assertIn("invalid URI query parameter", done.stdout)
-        self.assertNotIn(SECRET, done.stdout)
+        # or, after the name of a real one, as its value
+        for rest, said in (("%s=z", "invalid URI query parameter"), ("port=%s", "port"), ("sslmode=%s", "sslmode"),
+                           ("connect_timeout=%s", "connection"), ("target_session_attrs=%s", "target_session_attrs"),
+                           ("require_auth=md5,!%s", "require_auth"), ("channel_binding=a%%22%s", "channel_binding")):
+            with self.subTest(rest=rest):
+                self.env["AI_AGENCY_PG_URI"] = "postgresql://u@127.0.0.1:1/x?password=ab&" + rest % SECRET
+                done = self.transfer("export", "skill", "building")
+                self.assertEqual((done.returncode, done.stderr), (1, ""))
+                self.assertIn(said, done.stdout)
+                self.assertNotIn(SECRET, done.stdout)
 
     def test_an_import_waits_for_a_seed_that_is_running_and_then_sees_what_it_wrote(self):
         self.seeded()

@@ -384,6 +384,12 @@ class HardeningTests(unittest.TestCase):
         # libpq names it, and a raw & in a password makes the rest of the password such a name
         for text in ('invalid URI query parameter: "%s"', 'invalid URI query parameter: "a"b%s"'):
             self.assertEqual(pgconfig.redact(text % SECRET + "\nmore", URI), "invalid URI query parameter: ***\nmore")
+        # or its value, whole or one part of a list, as written or decoded; other quoted words are kept
+        uri = "postgresql://u@h/db?password=ab&port=%s&require_auth=md5,!x%%22y%s&b=" % (SECRET, SECRET)
+        for text, kept in (('invalid integer value "%s" for "port"' % SECRET, 'invalid integer value "***" for "port"'),
+                           ("bad value: '%s'" % SECRET, "bad value: '***'"), ('is "x%%22y%s"' % SECRET, 'is "***"'),
+                           ('value: "md5,!x"y%s"' % SECRET, 'value: "***"'), ('role "me" and ""', 'role "me" and ""')):
+            self.assertEqual(pgconfig.redact(text, uri), kept)
 
 
 class SetupTests(Temp):

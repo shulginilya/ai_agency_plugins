@@ -43,11 +43,11 @@ MAX_BYTES = 8_000_000  # a larger file is not read
 MAX_RECORDS = 1000  # more than anyone can approve in one listing
 WIDTH = 200  # characters of one problem shown; a text to approve is shown whole
 # $PGPASSWORD or ${DB_PASSWORD}: names a variable, so it is not the secret itself
-VARIABLE = r"""["']?\$(?-i:[A-Z_][A-Z0-9_]*|\{[A-Z_][A-Z0-9_]*\})(?![^\s"'&.,;)`]|[.,]\S)"""
+VARIABLE = r"""["']?\$(?-i:[A-Z_][A-Z0-9_]*|\{[A-Z_][A-Z0-9_]*\})(?=["'&.,;)`}\]]*(?:\s|\Z))"""
 SECRETS = (
     ("a connection string", r"(?i)\bpostgres(?:ql)?://[\w\[%]"),
     # any scheme's user:password@, where a port and a path or query (http://localhost:80/@x) is no password
-    ("a password in a URL", r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@]*:(?!\d+[/?])[^\s@]+@"),
+    ("a password in a URL", r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@]*:(?!\d+(?:/|\?[^\s@=]*=))[^\s@]+@"),
     ("a password", r"(?i)(?:password|passwd|pwd)\s*=\s*(?!" + VARIABLE + r")[^\s&]"),
     # PGPASSWORD, "password": "...", API_KEY, aws_secret_access_key: a value with a digit, so prose is not one
     ("a password or key", r"""(?i)(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*[:=]\s*(?!"""

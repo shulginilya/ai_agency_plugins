@@ -198,7 +198,10 @@ class SecretTests(unittest.TestCase):
                      "passwd=" + SECRET, "pwd: " + SECRET, "password: " + SECRET, '"password": "%s"' % SECRET,
                      "API_KEY=" + "a1" * 8, "aws_secret_access_key = " + "a1" * 20, "client_secret=" + SECRET,
                      "PASSWORD=hunterhunter", "password = hunterhunter", "passwd=hunterhunter", "pwd=hunterhunter",
-                     "password=$" + SECRET, "password=$ecret", "password=$A." + SECRET, "password=$ECRETs", "token: $" + "a1" * 8,
+                     "password=$" + SECRET, "password=$ecret", "password=$A." + SECRET, "password=$K9;" + SECRET,
+                     "password=$K9&" + SECRET, "password='$K9'" + SECRET, "password=$X)" + SECRET, "password=$X`" + SECRET,
+                     "secret: $K9;" + SECRET, "http://me:12?%s@h/x" % SECRET,
+                     "password=$ECRETs", "token: $" + "a1" * 8,
                      "ghs_" + "a1" * 18, "xoxa-" + "1234567890-abcdef", "rk_test_" + "a1" * 12, "apikey=" + "a1" * 8,
                      "accessKey=" + "a1" * 8, "bearer " + "a1" * 10, "http://me:80%s@h/x" % SECRET,
                      "token='%s'" % SECRET, "Authorization: Bearer " + "a1" * 10, "eyJ" + "a1" * 10 + ".eyJ" + "b2" * 10 + ".c"):
@@ -238,6 +241,7 @@ class SecretTests(unittest.TestCase):
                      "Reads the API key from the environment.", "Bearer tokens are refused.", "Token: required-by-default.",
                      "Bearer authentication-required", "Run PGPASSWORD=$PGPASSWORD psql.", "password=${DB_PASSWORD}",
                      'export PGPASSWORD="$DB_PASSWORD"', "API_KEY=$MY_API_KEY_2", "Set token: ${TOKEN_2}.",
+                     "(password=$ABC).", "Runs `PGPASSWORD=$ABC`; then stops.", '{"password": "$DB_PASS_1"}',
                      "Opens http://localhost:3000?u=me@x.com."):
             with self.subTest(text=text):
                 self.assertEqual(self.found(text, "postgresql://postgres:postgres@h/db"), [])
