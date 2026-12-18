@@ -31,6 +31,7 @@ sys.path.insert(0, str(ROOT / "plugins" / "postgres" / "skills" / "registry" / "
 import registry  # noqa: E402
 import seed  # noqa: E402
 import store  # noqa: E402
+import transfer  # noqa: E402
 
 SERVER_URI = os.environ.get("AI_AGENCY_PG_TEST_URI")
 REQUIRED = bool(os.environ.get("AI_AGENCY_PG_TEST_REQUIRED"))
@@ -671,6 +672,67 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(os.listdir(str(self.out)), [])
         self.exported("skill", "building")  # one it does not touch
 
+    def test_the_password_of_the_database_itself_is_never_exported(self):
+        records = {"skill": {"a": {"name": "a", "description": "it is My-Pa55word."}}, "agent": {}, "role": {}, "crew": {}}
+        env = dict(self.env, AI_AGENCY_PG_URI="postgresql://u:My-Pa55word@h/db")
+        with mock.patch.object(store, "reading"), mock.patch.object(store, "stored", return_value=records), \
+                self.assertRaises(transfer.Refused) as caught:
+            transfer.export("skill", "a", self.out / "a.json", env)
+        self.assertNotIn("My-Pa55word", str(caught.exception))
+        self.assertEqual(os.listdir(str(self.out)), [])
+
+    def test_a_stored_record_its_schema_refuses_is_not_exported(self):
+        self.seeded()
+        self.db.execute("UPDATE registry.agent SET tools = '{\"\"}' WHERE name = 'implementer'")  # the table takes it
+        self.assertIn("/agents/0/tools/0", self.refused("export", "crew", "default"))
+        self.assertEqual(os.listdir(str(self.out)), [])
+
+    def test_a_write_that_fails_leaves_no_file_and_deletes_it_only_once_closed(self):
+        self.seeded()
+        real, opened = open, []
+
+        def failing(*args, **kwargs):
+            out = real(*args, **kwargs)
+            if "x" in args[1:2]:
+                opened.append(out)
+                out.write = mock.Mock(side_effect=OSError(28, "full"))
+            return out
+
+        def unlink(path, real=os.unlink):  # as on Windows, which refuses to delete an open file
+            self.assertTrue(opened[0].closed)
+            real(path)
+        with mock.patch("builtins.open", failing), mock.patch.object(os, "unlink", unlink), \
+                self.assertRaises(transfer.Refused):
+            transfer.export("skill", "building", self.out / "a.json", self.env)
+        self.assertEqual((len(opened), os.listdir(str(self.out))), (1, []))
+
+    def test_a_field_only_the_registry_has_is_an_update_that_clears_it(self):
+        self.seeded()
+        self.db.execute("UPDATE registry.role SET description = NULL WHERE name = 'qa'")
+        self.exported("crew", "default")
+        wanted = self.everything()
+        self.db.execute("UPDATE registry.role SET description = 'Local.' WHERE name = 'qa'")
+        out, code = self.preview()
+        self.assertIn("update  role qa (description)\n", out)
+        self.assertIn("description: Local. -> (none)\n", out)
+        self.assertEqual(self.transfer("import", self.file, "--approved", code).returncode, 0)
+        self.assertEqual(self.everything(), wanted)
+
+    def test_the_preview_shows_the_text_that_is_approved(self):
+        self.seeded()
+        self.exported("crew", "default")
+        self.db.execute("DELETE FROM registry.agent WHERE name = 'implementer'")
+        self.db.execute("UPDATE registry.crew_role SET member = 'old' WHERE role = 'qa'")
+        data = json.loads(self.file.read_text(encoding="utf-8"))
+        data["skills"][0]["description"] = "New\n\x1b[31m" + "x" * 500
+        self.file.write_text(json.dumps(data), encoding="utf-8")
+        out = self.preview()[0]
+        self.assertIn("      description: Does one pass: reads only.\n", out)
+        self.assertIn("      tools: Read, Grep\n", out)
+        self.assertIn("      roles: developer=developer, qa=old -> developer=developer, qa=qa\n", out)
+        self.assertIn("      description: Does a thing. -> New\\u000a\\u001b[31mxxx", out)
+        self.assertIn("more characters: read the file)\n", out)
+
     def test_the_preview_names_each_change_and_approval_makes_it(self):
         self.seeded()
         self.exported("crew", "default")
@@ -755,10 +817,10 @@ class TransferTests(unittest.TestCase):
         self.db.execute("ALTER TABLE registry.crew ADD CONSTRAINT no_crew CHECK (name <> 'default')")
         self.refused("import", self.file, "--approved", code)
 
-    def test_an_import_waits_for_a_seed_that_is_running(self):
+    def test_an_import_waits_for_a_seed_that_is_running_and_then_sees_what_it_wrote(self):
         self.seeded()
         self.exported("crew", "default")
-        self.emptied()
+        self.db.execute("UPDATE registry.role SET title = 'Other' WHERE name = 'qa'")
         code = self.preview()[1]
         import psycopg
         with psycopg.connect(self.uri) as other:
@@ -773,9 +835,9 @@ class TransferTests(unittest.TestCase):
                 time.sleep(0.1)
             else:
                 self.fail("the import did not wait")
-            self.assertEqual(self.everything()["crew"], [])
-        self.assertEqual(running.wait(30), 0)
-        self.assertEqual(len(self.everything()["crew"]), 1)
+            other.execute("UPDATE registry.role SET title = 'Third' WHERE name = 'qa'")
+        self.assertEqual(running.wait(30), 1)  # not what was approved any more
+        self.assertEqual(self.db.execute("SELECT title FROM registry.role WHERE name = 'qa'").fetchone(), ("Third",))
 
     def test_without_the_tables_or_a_database_it_says_so_and_shows_no_password(self):
         self.seeded()

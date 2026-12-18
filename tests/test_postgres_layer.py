@@ -350,6 +350,17 @@ class HardeningTests(unittest.TestCase):
                      "postgresql://[::1]/db", "postgresql://localhost:1,127.0.0.1:2/db"):
             self.assertEqual(pgconfig.connection(good, {}), good)
 
+    def test_a_setting_or_port_libpq_would_quote_back_is_refused(self):
+        # a raw & or ? in the password, or a string cut off before its @host whose password is all digits
+        for bad in ("postgresql://u@localhost/db?password=ab&%s", "postgresql://owner:54?%s",
+                    "postgresql://u:p@h/db?password=ab=%s", "postgresql://localhost:94837261?user=%s",
+                    "postgresql://localhost:0?user=%s"):
+            with self.subTest(bad=bad), self.assertRaises(pgconfig.ConfigError) as caught:
+                pgconfig.connection(bad % SECRET, {})
+            for part in (SECRET, "94837261"):
+                self.assertNotIn(part, str(caught.exception))
+        self.assertTrue(pgconfig.connection("postgresql://u:p@localhost:65535/db?a=1&&b=", {}))
+
     def test_the_settings_are_added_to_the_string_as_it_is_written(self):
         tls = "sslmode=require&channel_binding=require"
         for given, expected in (("postgresql:///db?host=ep.neon.tech&user=u", "postgresql:///db?host=ep.neon.tech&user=u&" + tls),

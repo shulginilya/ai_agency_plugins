@@ -125,6 +125,23 @@ class FileTests(unittest.TestCase):
         self.assertIn("/skills/1/description", text)
         self.assertIn("/roles/0/title", text)
 
+    def test_a_long_list_of_problems_is_cut_and_the_rest_counted(self):
+        data = changed("skills", to=[{"name": "a%d" % at} for at in range(25)])
+        lines = self.refused(data).splitlines()
+        self.assertEqual((len(lines), lines[-1].strip()), (22, "... and 5 more"))
+
+    def test_a_file_cannot_flood_the_output(self):
+        self.assertLess(len(self.refused(changed("x" * 100000, to=1))), 1000)
+        self.assertIn("more than 1000 records", self.refused(changed("skills", to=[{}] * 1001)))
+        self.file.write_bytes(b" " * (transfer.MAX_BYTES + 1))
+        with self.assertRaisesRegex(transfer.Refused, "too large"):
+            transfer.read(self.file)
+
+    def test_a_skip_is_quoted_without_its_control_characters(self):
+        with self.assertRaises(transfer.Refused) as caught:
+            transfer._skips(["a\x1b[31m"], {})
+        self.assertNotIn("\x1b", str(caught.exception))
+
     def test_text_from_the_file_cannot_write_lines_or_colors_of_its_own(self):
         text = self.refused(changed("skills", 0, "x\n\x1b[31mImported: all\u202e", to=1))
         self.assertNotIn("\x1b", text)
@@ -170,13 +187,28 @@ class SecretTests(unittest.TestCase):
                      "https://me:%s@example.com/x" % SECRET, "host=h password=%s" % SECRET,
                      "npg_" + "a1B2c3D4e5F6", "ghp_" + "a1" * 18, "github_pat_" + "a1" * 20, "sk-ant-" + "a1" * 20,
                      "AKIA" + "ABCD1234" * 2, "xoxb-" + "1234567890-abcdef", "AIza" + "a1" * 18,
-                     "-----BEGIN " + "RSA PRIVATE KEY-----", "eyJ" + "a1" * 10 + ".eyJ" + "b2" * 10 + ".c"):
+                     "-----BEGIN " + "RSA PRIVATE KEY-----", "-----BEGIN " + "PRIVATE KEY-----",
+                     "-----BEGIN " + "OPENSSH PRIVATE KEY-----", "-----BEGIN " + "PGP PRIVATE KEY BLOCK-----",
+                     "gho_" + "a1" * 18, "xoxp-" + "1234567890-abcdef", "xapp-" + "1-A1B2C3D4E5", "ASIA" + "ABCD1234" * 2,
+                     "glpat-" + "a1" * 10, "sk_live_" + "a1" * 12, "npm_" + "a1" * 18, "hf_" + "a1" * 17,
+                     "napi_" + "a1" * 20, "https://hooks.slack.com/services/" + "T0/B0/x1",
+                     "redis://:%s@h" % SECRET, "mysql://u:ab/%s@h/db" % SECRET, "postgresql://[::1]/db",
+                     "postgresql://%2Frun/db", "PASSWORD = " + SECRET, "PGPASSWORD=" + SECRET, "DB_PASSWORD=" + SECRET,
+                     "passwd=" + SECRET, "pwd: " + SECRET, "password: " + SECRET, '"password": "%s"' % SECRET,
+                     "API_KEY=" + "a1" * 8, "aws_secret_access_key = " + "a1" * 20, "client_secret=" + SECRET,
+                     "token='%s'" % SECRET, "Authorization: Bearer " + "a1" * 10, "eyJ" + "a1" * 10 + ".eyJ" + "b2" * 10 + ".c"):
             with self.subTest(text=text[:12]):
                 problems = self.found("Before. %s after" % text)
                 self.assertEqual(len(problems), 1, problems)
                 self.assertTrue(problems[0].startswith("skill a: /description: "), problems)
                 self.assertNotIn(text, problems[0])
                 self.assertNotIn(SECRET, problems[0])
+
+    def test_every_secret_in_a_record_is_named(self):
+        records = {"skill": {"a": {"name": "a", "description": "password=x", "license": "password=y"}}, "agent": {},
+                   "role": {}, "crew": {}}
+        self.assertEqual([problem.split(": ")[1] for problem in transfer.secrets_in(records, None)],
+                         ["/description", "/license"])
 
     def test_a_secret_in_a_list_is_found(self):
         records = {"skill": {}, "agent": {"a": {"name": "a", "tools": ["Read", "npg_" + "a1B2c3D4e5F6"]}},
@@ -189,10 +221,16 @@ class SecretTests(unittest.TestCase):
             self.assertEqual(len(self.found(text, uri)), 1, text)
         self.assertEqual(len(self.found("it is p@ss-w0rd9.", "postgresql:///db?host=h&password=p%40ss-w0rd9")), 1)
 
+    def test_a_password_that_is_an_ordinary_word_is_not_looked_for_but_a_passphrase_is(self):
+        for word, found in (("throwaway", 0), ("ab1", 0), ("Throwaway", 1), ("throwaway1", 1), ("correcthorsebattery", 1)):
+            with self.subTest(word=word):
+                self.assertEqual(len(self.found("It is %s." % word, "postgresql://u:%s@h/db" % word)), found)
+
     def test_ordinary_text_is_not_taken_for_a_secret(self):
         for text in ("Connects with a connection string (postgresql://...).", "Asks for a password.",
                      "Reviews the task-management-and-planning-of-everything skill.", "See https://example.com/a:b@c",
-                     "Uses postgres."):
+                     "Uses postgres.", "Secret: never print one. Token: ask for it.", "Runs http://localhost:8080/@scope/x.",
+                     "Reads the API key from the environment.", "Bearer tokens are refused.", "Token: required-by-default."):
             with self.subTest(text=text):
                 self.assertEqual(self.found(text, "postgresql://postgres:postgres@h/db"), [])
 

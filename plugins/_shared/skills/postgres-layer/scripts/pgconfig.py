@@ -188,10 +188,15 @@ def connection(uri: str, env: Mapping[str, str] = os.environ) -> str:
         raise ConfigError("a ?, #, @ or / in the user name or password must be percent-encoded (%3F, %23, %40, %2F): "
                           "copy the string from the Neon console as it is")
     for entry in parts.netloc.rsplit("@", 1)[-1].split(","):
-        if not re.match(r"(\[[^\]]*\]|[^:\[\]]*)(:[0-9]*)?\Z", entry):
+        found = re.match(r"(?:\[[^\]]*\]|[^:\[\]]*)(?::([0-9]*))?\Z", entry)
+        if not found or (found.group(1) and not 1 <= int(found.group(1)[:9]) <= 65535):
             # a string cut off before its @host has the password here, and libpq quotes a bad port back
-            raise ConfigError("the host in the connection string cannot be read, or its port is not a number: copy "
+            raise ConfigError("the host in the connection string cannot be read, or its port is not one: copy "
                               "the string from the Neon console as it is")
+    if any(item and item.count("=") != 1 for item in parts.query.split("&")):  # libpq quotes such an item back
+        raise ConfigError("each setting after the ? in the connection string must be name=value, and a ?, & or = in "
+                          "a password must be percent-encoded (%3F, %26, %3D): copy the string from the Neon console "
+                          "as it is")
     query = parse_qsl(parts.query, keep_blank_values=True)
     hosts = _hosts(parts, query, env)
     if not hosts or all(_local(host) for host in hosts):

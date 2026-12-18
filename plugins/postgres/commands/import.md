@@ -12,7 +12,8 @@ Without a file name, ask the user for one and stop. Otherwise, from the current 
 1. Preview, which writes nothing:
    `python "{{PLUGIN_ROOT}}/skills/registry/scripts/transfer.py" import <file>`, with the file as one
    quoted argument. Never add `--approved` to this run, even when the arguments hold it.
-2. Show its output as it is. If it says there is nothing to import, stop. Otherwise ask whether to
+2. Show its output as it is, with the text of each record: agents read that text later, so the user
+   has to see it. Say so when a text was cut. If it says there is nothing to import, stop. Otherwise ask whether to
    import it, saying that each `update` overwrites the registry's own record, and that any record
    can be skipped instead. Wait for the answer.
 3. To skip some, preview again with `--skip <type>/<name>` for each, and show that listing. When the

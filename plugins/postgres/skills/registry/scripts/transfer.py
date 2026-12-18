@@ -7,7 +7,7 @@
 
 A file holds the named record and every record it links to, so it is complete on its own (../schemas/export.json).
 An export never replaces a file, and is refused when a record holds what looks like a secret. An import checks
-the whole file first, then lists each record as insert, update or skip, with a code. The code stands for that file,
+the whole file first, then lists each record it would insert, update or skip, with the text, and a code. The code stands for that file,
 those skips and the records as they are in the registry: when any of them changes, a new listing is needed. The
 write is one transaction, and a record the file does not hold is left alone. Exit 0 when done, else 1 with the
 reason; no message quotes a secret.
@@ -16,6 +16,7 @@ reason; no message quotes a secret.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -38,13 +39,22 @@ NOTHING = "Nothing was written."
 SHOWN = 20  # problems listed before the rest are only counted
 # a record's links: (field, the key inside an entry, the kind it names)
 LINKS = {"role": (("skills", None, "skill"), ("agents", None, "agent")), "crew": (("roles", "role", "role"),)}
+MAX_BYTES = 8_000_000  # a larger file is not read
+MAX_RECORDS = 1000  # more than anyone can approve in one listing
+WIDTH = 200  # characters of one problem or one value shown
 SECRETS = (
     ("a connection string", r"(?i)\bpostgres(?:ql)?://[\w\[%]"),
-    ("a password in a URL", r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@]*:[^\s/@]+@"),
-    ("a password", r"(?i)\bpassword\s*=\s*[^\s&]"),
-    ("a private key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    ("a token", r"\b(?:npg_\w{8,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|sk-[\w-]{20,}|AKIA[0-9A-Z]{16}|"
-                r"xox[abeoprs]-[\w-]{10,}|AIza[\w-]{30,}|eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.)"),
+    # any scheme's user:password@, where a port and a path (http://localhost:80/@x) is no password
+    ("a password in a URL", r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@]*:(?!\d+/)[^\s@]+@"),
+    ("a password", r"(?i)(?:password|passwd|pwd)\s*=\s*[^\s&]"),
+    # PGPASSWORD, "password": "...", API_KEY, aws_secret_access_key: a value with a digit, so prose is not one
+    ("a password or key", r"""(?i)(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*[:=]\s*["']?"""
+                          r"""(?=[^\s"'&]*\d)[^\s"'&]{8,}"""),
+    ("a private key", r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"),
+    ("a token", r"\b(?:npg_\w{8,}|napi_\w{20,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|npm_\w{20,}|"
+                r"hf_\w{20,}|sk-[\w-]{20,}|[sr]k_(?:live|test)_\w{10,}|A[KS]IA[0-9A-Z]{16}|xox[abeoprs]-[\w-]{10,}|"
+                r"xapp-[\w-]{10,}|AIza[\w-]{30,}|eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.)|"
+                r"(?i:\bbearer\s+(?=\S*\d)[\w.~+/=-]{16,}|hooks\.slack\.com/services/\w)"),
 )
 
 
@@ -62,11 +72,17 @@ def _plain(text: str) -> str:
     return "".join(char if char.isprintable() else "\\u%04x" % ord(char) for char in text)
 
 
+def _short(text: str) -> str:
+    """The text as one plain line, cut where it is long, saying so."""
+    cut = len(text) - WIDTH
+    return _plain(text[:WIDTH]) + (" ... (%d more characters: read the file)" % cut if cut > 0 else "")
+
+
 def _refuse(intro: str, problems: Sequence[str]) -> None:
     """Refused with one line per problem, when there are any."""
     if problems:
         more = ["... and %d more" % (len(problems) - SHOWN)] if len(problems) > SHOWN else []
-        raise Refused("\n  ".join([intro] + [_plain(problem) for problem in problems[:SHOWN]] + more))
+        raise Refused("\n  ".join([intro] + [_short(problem) for problem in problems[:SHOWN]] + more))
 
 
 def _links(kind: str, record: Dict[str, Any]) -> Iterator[Tuple[str, str, str]]:
@@ -87,6 +103,8 @@ def _problems(data: Any) -> List[str]:
     out = jsonschema_lite.errors(jsonschema_lite.load(registry.SCHEMAS / "export.json"), data)
     if out:
         return out
+    if sum(len(data[kind + "s"]) for kind in registry.KINDS) > MAX_RECORDS:
+        return ["/: more than %d records" % MAX_RECORDS]
     names: Dict[str, Set[str]] = {kind: set() for kind in registry.KINDS}
     for kind in registry.KINDS:
         for at, record in enumerate(data[kind + "s"]):
@@ -119,7 +137,11 @@ def _as_stored(kind: str, record: Dict[str, Any]) -> Dict[str, Any]:
 def read(path: Path) -> Tuple[str, str, Records]:
     """(type, name, records) of an export file, every record valid; Refused naming every problem."""
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        with open(str(path), "rb") as file:
+            raw = file.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise Refused("%s is too large to be an export: over %d MB" % (_plain(str(path)), MAX_BYTES // 1_000_000))
+        data = json.loads(raw.decode("utf-8-sig"))
     except (OSError, ValueError, RecursionError) as exc:  # RecursionError: nested past what Python reads
         raise Refused("cannot read %s: %s" % (_plain(str(path)), type(exc).__name__))
     _refuse("%s is not a valid export." % _plain(str(path)), _problems(data))
@@ -138,9 +160,10 @@ def _texts(value: Any, path: str = "") -> Iterator[Tuple[str, str]]:
 
 def secrets_in(records: Records, uri: Optional[str]) -> List[str]:
     """Where a record's text holds what looks like a secret, or the password of uri, the registry's own database.
-    The secret is never quoted. A password of plain lowercase letters, or a short one, is an ordinary word
-    ("postgres") that would be found everywhere, so it is not looked for."""
-    own = [word for word in pgconfig.passwords(uri or "") if len(word) >= 8 and not (word.isalpha() and word.islower())]
+    The secret is never quoted. A password under 8 characters, or under 16 that are all lowercase letters, may
+    be an ordinary word ("postgres") found everywhere, so it is not looked for."""
+    own = [word for word in pgconfig.passwords(uri or "")
+           if len(word) >= (16 if word.isalpha() and word.islower() else 8)]
     out = []
     for kind, named in records.items():
         for name, record in named.items():
@@ -165,17 +188,17 @@ def export(kind: Optional[str], name: Optional[str], path: Optional[Path], env: 
         {each: {record["name"]: record for record in found[each]} for each in registry.KINDS}, pgconfig.uri(env)))
     path = path or Path("%s-%s.json" % (kind, name))
     text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    created = False
     try:
         with open(str(path), "x", encoding="utf-8", newline="\n") as out:  # x: never over a file that is there
-            try:
-                out.write(text)
-                out.flush()
-            except OSError:
-                os.unlink(str(path))
-                raise
+            created = True
+            out.write(text)
     except FileExistsError:
         raise Refused("%s already exists, and an export never replaces a file: name another one" % _plain(str(path)))
     except OSError as exc:
+        if created:  # closed by now, as Windows needs before it deletes a file
+            with contextlib.suppress(OSError):
+                os.unlink(str(path))
         raise Refused("cannot write %s: %s" % (_plain(str(path)), type(exc).__name__))
     return "Exported %s %s to %s: %s." % (
         kind, name, _plain(str(path)), ", ".join("%d %s" % (len(found[each]), each) for each in registry.KINDS))
@@ -204,7 +227,29 @@ def plan(before: Records, records: Records, skip: Set[Tuple[str, str]]) -> List[
 def _code(before: Records, records: Records, steps: Sequence[Step]) -> str:
     """Stands for what was listed: the file's records, the registry's own ones they would replace, and the steps."""
     old = [before[step.kind].get(step.name) for step in steps]
-    return hashlib.sha256(json.dumps([old, records, steps], sort_keys=True).encode()).hexdigest()[:12]
+    return hashlib.sha256(json.dumps([old, records, steps], sort_keys=True).encode()).hexdigest()[:32]
+
+
+def _shown(value: Any) -> str:
+    """A field's value as one short line."""
+    if value is None:
+        return "(none)"
+    if isinstance(value, list):
+        value = ", ".join("%s=%s" % (one["role"], one["member"]) if isinstance(one, dict) else one for one in value)
+    return _short(value)
+
+
+def _listed(step: Step, old: Optional[Dict[str, Any]], new: Dict[str, Any]) -> List[str]:
+    """A step's lines: what it does, then the text it would write, which agents later read."""
+    fields = step.fields if step.action == "update" else [field for field in new if field != "name"]
+    lines = ["  %-7s %s %s%s" % (step.action, step.kind, step.name,
+                                 " (%s)" % ", ".join(fields) if step.action == "update" else "")]
+    if step.action == "insert":
+        lines += ["      %s: %s" % (field, _shown(new[field])) for field in fields]
+    elif step.action == "update":
+        lines += ["      %s: %s -> %s" % (field, _shown((old or {}).get(field)), _shown(new.get(field)))
+                  for field in fields]
+    return lines
 
 
 def _skips(given: Sequence[str], records: Records) -> Set[Tuple[str, str]]:
@@ -237,15 +282,16 @@ def import_(path: Path, skip: Sequence[str] = (), approved: Optional[str] = None
             for step in steps:
                 if step.action in ("insert", "update"):
                     store.write(connection, step.kind, records[step.kind][step.name])
-    lines = ["%s %s from %s" % (kind, name, _plain(str(path)))]
-    lines += ["  %-7s %s %s%s" % (step.action, step.kind, step.name, " (%s)" % ", ".join(step.fields)
-                                  if step.action == "update" else "") for step in steps if step.action != "unchanged"]
+    title = "%s %s from %s" % (kind, name, _plain(str(path)))
     count = {action: sum(step.action == action for step in steps) for action in ("insert", "update", "skip", "unchanged")}
     if approved is not None:
-        return "\n".join(["Imported " + lines[0]] + lines[1:] + [
-            "%(insert)d inserted, %(update)d updated, %(skip)d skipped, %(unchanged)d unchanged." % count])
-    lines = ["Preview of " + lines[0]] + lines[1:] + [
-        "%(insert)d to insert, %(update)d to update, %(skip)d skipped, %(unchanged)d unchanged. " % count + NOTHING]
+        return "Imported %s: " % title + (
+            "%(insert)d inserted, %(update)d updated, %(skip)d skipped, %(unchanged)d unchanged." % count)
+    lines = ["Preview of " + title]
+    for step in steps:
+        if step.action != "unchanged":
+            lines += _listed(step, before[step.kind].get(step.name), records[step.kind][step.name])
+    lines.append("%(insert)d to insert, %(update)d to update, %(skip)d skipped, %(unchanged)d unchanged. " % count + NOTHING)
     if count["insert"] or count["update"]:
         lines.append("To import exactly this, run the same command with --approved %s" % _code(before, records, steps))
     else:
