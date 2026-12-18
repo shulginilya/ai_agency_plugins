@@ -293,7 +293,7 @@ class SeedTests(unittest.TestCase):
     def test_every_record_and_link_is_loaded(self):
         self.assertEqual(self.migrate().returncode, 0)
         out = self.seeded()
-        self.assertIn("10 inserted, 0 updated, 0 unchanged", out)
+        self.assertIn("Registry: 10 inserted, 0 updated, 0 unchanged", out)
         self.assertEqual(self.rows("SELECT name, description, license, version FROM registry.skill "
                                    "WHERE name = 'building'"), [("building", "Does a thing.", "MIT", "0.1.0")])
         self.assertEqual(self.rows("SELECT name, model, tools FROM registry.agent ORDER BY 1"),
@@ -306,30 +306,35 @@ class SeedTests(unittest.TestCase):
 
     def test_this_repo_loads_and_a_second_run_changes_nothing(self):
         self.assertEqual(self.migrate().returncode, 0)
-        self.assertIn(" 0 updated, 0 unchanged", self.seeded(ROOT))
+        self.assertRegex(self.seeded(ROOT), r"Registry: [1-9]\d* inserted, 0 updated, 0 unchanged")
         before = self.stamps()
-        self.assertIn("0 inserted, 0 updated", self.seeded(ROOT))
+        self.assertIn("Registry: 0 inserted, 0 updated", self.seeded(ROOT))
         self.assertEqual(self.changed(before), [])
+
+    def test_the_consoles_client_encoding_does_not_change_what_is_read(self):
+        self.ready()
+        self.env["PGCLIENTENCODING"] = "SQL_ASCII"
+        self.assertIn("Registry: 0 inserted, 0 updated, 10 unchanged", self.seeded())
 
     def test_one_changed_version_updates_only_that_row(self):
         self.ready()
         before = self.stamps()
         fixture.skill(self.repo, "developer", "building", version="0.2.0")
-        self.assertIn("0 inserted, 1 updated", self.seeded())
+        self.assertIn("Registry: 0 inserted, 1 updated", self.seeded())
         self.assertEqual(self.changed(before), [("skill", "building")])
         self.assertEqual(self.rows("SELECT version FROM registry.skill WHERE name = 'building'"), [("0.2.0",)])
 
     def test_a_field_that_was_removed_is_cleared(self):
         self.ready()
         fixture.write(self.repo / "plugins/qa/skills/testing/SKILL.md", "---\nname: testing\ndescription: Tests.\n---\n")
-        self.assertIn("1 updated", self.seeded())
+        self.assertIn("Registry: 0 inserted, 1 updated", self.seeded())
         self.assertEqual(self.rows("SELECT license, version FROM registry.skill WHERE name = 'testing'"), [(None, None)])
 
     def test_a_changed_member_updates_the_role_and_the_crew_with_their_links(self):
         self.ready()
         before = self.stamps()
         fixture.roster(self.repo, {"qa": "other-qa", "developer": "off"})
-        self.assertIn("0 inserted, 2 updated", self.seeded())
+        self.assertIn("Registry: 0 inserted, 2 updated", self.seeded())
         self.assertEqual(self.changed(before), [("crew", "default"), ("role", "qa")])
         self.assertEqual(self.rows("SELECT role, member FROM registry.crew_role"), [("qa", "other-qa")])
         self.assertEqual(self.rows("SELECT skill FROM registry.role_skill WHERE role = 'qa'"), [("other-testing",)])
@@ -339,7 +344,7 @@ class SeedTests(unittest.TestCase):
         self.ready()
         shutil.rmtree(str(self.repo / "plugins" / "other-qa" / "skills"))
         out = self.seeded()
-        self.assertIn("0 inserted, 0 updated", out)
+        self.assertIn("Registry: 0 inserted, 0 updated", out)
         self.assertIn("skill other-testing", out)
         self.assertEqual(self.rows("SELECT count(*) FROM registry.skill WHERE name = 'other-testing'"), [(1,)])
 

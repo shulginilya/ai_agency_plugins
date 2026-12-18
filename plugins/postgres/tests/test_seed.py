@@ -93,6 +93,51 @@ class SourceTests(unittest.TestCase):
         (self.root / "plugins/qa/plugin.json").write_bytes(b"\xff\xfe{")
         self.refused("plugins/qa/plugin.json")
 
+    def test_a_value_that_cannot_be_read_is_refused_naming_its_field(self):
+        path = "plugins/qa/skills/testing/SKILL.md"
+        for lines, field in (("description: >\n  x\n", "/description: "), ('description: "\\x41"\n', "/description: "),
+                             ("description: 'x\n", "/description: "),
+                             ('description: x\nmetadata:\n  version: "1\n', "/metadata/version: "),
+                             ("description: x\nmetadata:\n  version: 1\n  up:\n    version: 2\n", "/metadata: "),
+                             ('description: x\nmetadata: "0.1"\n', "/metadata: expected an object"),
+                             ("description: x\nmetadata:\n  - version: 1\n", "/metadata: expected an object")):
+            with self.subTest(lines=lines):
+                fixture.write(self.root / path, "---\nname: testing\n%s---\n" % lines)
+                self.assertNotIn("char ", self.refused("%s: %s" % (path, field)))
+
+    def test_a_comment_after_a_quoted_value_is_not_part_of_it(self):
+        self.assertEqual(seed.frontmatter("---\na: \"1\" # x\nb: 'it''s' # y\nc: z # w\n---\n"),
+                         {"a": "1", "b": "it's", "c": "z"})
+
+    def test_a_tool_keeps_the_commas_in_its_parentheses(self):
+        fixture.write(self.root / "plugins/qa/agents/runner.md",
+                      "---\nname: runner\ndescription: Runs.\ntools: Bash(a, b), Read\n---\n")
+        self.assertEqual(seed.collect(self.root)["agent"]["runner"]["tools"], ["Bash(a, b)", "Read"])
+
+    def test_a_role_is_validated_and_named_in_the_problem(self):
+        for role, info, field in (("qa", {"title": "", "default": "qa"}, "/roles/qa/title"),
+                                  ("qa", {"title": 5, "default": "qa"}, "/roles/qa/title"),
+                                  ("qa", {"default": "qa"}, "/roles/qa/title"),
+                                  ("QA", {"title": "QA", "default": "qa"}, "/roles/QA/name")):
+            with self.subTest(info=info):
+                fixture.members(self.root, {"roles": {role: info}})
+                self.refused("members.json: %s: " % field)
+        fixture.members(self.root)
+        fixture.manifest(self.root, "qa", description=7)
+        self.refused("plugins/qa/plugin.json: /description: ")
+
+    def test_the_crew_record_is_validated(self):
+        checked = []
+        real = registry.validate
+        self.addCleanup(setattr, registry, "validate", real)
+        registry.validate = lambda kind, record: (checked.append((kind, record["name"])), real(kind, record))
+        seed.collect(self.root)
+        self.assertIn(("crew", "default"), checked)
+
+    def test_json_nested_too_deep_is_refused_not_crashed_on(self):
+        fixture.write(self.root / "plugins/qa/plugin.json", "[" * 200000)
+        self.refused("plugins/qa/plugin.json: is not valid JSON")
+
     def test_a_skill_folder_without_its_skill_file_is_refused_but_a_stale_cache_is_not(self):
         fixture.write(self.root / "plugins/qa/skills/gone/scripts/__pycache__/x.pyc", "")
         self.assertNotIn("gone", seed.collect(self.root)["skill"])

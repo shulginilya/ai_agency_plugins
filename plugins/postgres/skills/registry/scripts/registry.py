@@ -104,7 +104,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         record = json.loads(args.file.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:  # RecursionError: nested past what Python reads
         print("cannot read %s: %s" % (args.file, type(exc).__name__), file=sys.stderr)
         return 1
     try:

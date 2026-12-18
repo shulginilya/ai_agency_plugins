@@ -32,6 +32,8 @@ CREW = "default"
 MEMBERS = Path("plugins") / "_shared" / "skills" / "crew-workflow" / "scripts" / "members.json"
 ROSTER = Path(".claude") / "crew.json"
 OFF = "off"
+# a whole quoted value, then at most a comment
+QUOTED = re.compile(r'''("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')\s*(?:(?<=\s)#.*)?\Z''')
 NOTHING = "Nothing was written."
 NO_TABLES = "Not done: the registry tables do not exist yet. Run /postgres:setup, then run this again."
 # the columns of each kind's own table; the links are read and written beside them
@@ -54,19 +56,25 @@ def find_repo(start: Path) -> Optional[Path]:
     return None
 
 
+def _parts(text: str) -> List[str]:
+    """A comma-separated list's items; a comma inside parentheses, as in Bash(a, b), is part of its item."""
+    return [part.strip() for part in re.split(r",(?![^()]*\))", text) if part.strip()]
+
+
 def _scalar(raw: str) -> Any:
     raw = raw.strip()
-    if raw[:1] == '"':
-        value = json.loads(raw)  # YAML's double-quoted escapes used here are JSON's
-        if not isinstance(value, str):
-            raise ValueError("expected one quoted value")
-        return value
-    if raw[:1] == "'":
-        if len(raw) < 2 or raw[-1] != "'":
-            raise ValueError("a quote is never closed")
-        return raw[1:-1].replace("''", "'")
+    if raw[:1] in ("'", '"'):
+        quoted = QUOTED.match(raw)
+        if not quoted:
+            raise ValueError("not one whole quoted value")
+        if raw[0] == "'":
+            return quoted.group(1)[1:-1].replace("''", "'")
+        try:
+            return json.loads(quoted.group(1))  # YAML's double-quoted escapes used here are JSON's
+        except ValueError:
+            raise ValueError("a quoted value with an escape that is not supported here")
     if raw[:1] == "[" and raw[-1:] == "]":
-        return [_scalar(part) for part in raw[1:-1].split(",") if part.strip()]
+        return [_scalar(part) for part in _parts(raw[1:-1])]
     if raw[:1] in ("|", ">", "&", "*", "{", "["):
         raise ValueError("a value starting with %s is not supported here" % raw[0])
     return re.split(r"\s#", raw, maxsplit=1)[0].rstrip()
@@ -74,7 +82,7 @@ def _scalar(raw: str) -> Any:
 
 def frontmatter(text: str) -> Dict[str, Any]:
     """The --- block's fields, as text: 'key: value', a list, or one level of nested 'key: value'. Anything else
-    is a ValueError, never a guess. Read here so the plugin needs neither PyYAML nor the repository's code."""
+    is a ValueError, never a guess; its message starts with the field's path when one field is at fault. Read here so the plugin needs neither PyYAML nor the repository's code."""
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         raise ValueError("no --- frontmatter at the top")
@@ -82,27 +90,39 @@ def frontmatter(text: str) -> Dict[str, Any]:
     if not ends:
         raise ValueError("the --- frontmatter is never closed")
     out: Dict[str, Any] = {}
-    key = None
+    key = indent = None
+
+    def value_of(raw: str, path: str) -> Any:
+        try:
+            return _scalar(raw)
+        except ValueError as exc:
+            raise ValueError("%s: %s" % (path, exc))
+
     for line in lines[1:ends[0]]:
         item = line.strip()
         if not item or item.startswith("#"):
             continue
         if line[:1].isspace() or item.startswith("- "):
             if key is None or not (out[key] is None or isinstance(out[key], (dict, list))):
-                raise ValueError("a line that continues a value is not supported here")
+                raise ValueError("%sa line that continues a value is not supported here" % (
+                    "/%s: " % key if key else ""))
+            depth = len(line) - len(line.lstrip())
+            indent = depth if indent is None else indent
+            if depth != indent:
+                raise ValueError("/%s: more than one level under it is not supported here" % key)
             if item.startswith("- ") and not isinstance(out[key], dict):
-                out[key] = (out[key] or []) + [_scalar(item[2:])]
+                out[key] = (out[key] or []) + [value_of(item[2:], "/%s/%d" % (key, len(out[key] or [])))]
                 continue
             name, colon, value = item.partition(":")
             if not colon or isinstance(out[key], list):
-                raise ValueError("a line under %s is not 'key: value'" % key)
-            out[key] = dict(out[key] or {}, **{name.strip(): _scalar(value)})
+                raise ValueError("/%s: a line under it is not 'key: value'" % key)
+            out[key] = dict(out[key] or {}, **{name.strip(): value_of(value, "/%s/%s" % (key, name.strip()))})
             continue
         key, colon, value = line.partition(":")
-        key = key.strip()
+        key, indent = key.strip(), None
         if not colon:
             raise ValueError("a line is not 'key: value'")
-        out[key] = _scalar(value) if value.strip() else None
+        out[key] = value_of(value, "/%s" % key) if value.strip() else None
     return out
 
 
@@ -139,7 +159,7 @@ class _Source:
             return None
         try:
             data = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):  # RecursionError: nested past what Python reads
             self.problem(path, "is not valid JSON")
             return None
         if not isinstance(data, dict):
@@ -147,12 +167,13 @@ class _Source:
             return None
         return data
 
-    def valid(self, kind: str, record: Dict[str, Any], path: Path) -> bool:
+    def valid(self, kind: str, record: Dict[str, Any], path: Path, at: str = "") -> bool:
+        """Whether the record is valid; each problem is named by its field, under at when the file holds several."""
         try:
             registry.validate(kind, record)
         except registry.Invalid as exc:
             for problem in str(exc).split(": ", 1)[1].split("; "):
-                self.problem(path, problem)
+                self.problem(path, at + problem)
             return False
         return True
 
@@ -177,7 +198,7 @@ class _Source:
         try:
             return frontmatter(text)
         except ValueError as exc:
-            self.problem(path, "frontmatter: %s" % exc)
+            self.problem(path, str(exc) if str(exc).startswith("/") else "frontmatter: %s" % exc)
             return None
 
     def plugin(self, folder: Path) -> None:
@@ -192,6 +213,8 @@ class _Source:
             meta = self.meta(path)
             if meta is not None:
                 about = meta.get("metadata")
+                if about is not None and not isinstance(about, dict):
+                    self.problem(path, "/metadata: expected an object")
                 version = about.get("version") if isinstance(about, dict) else None
                 added = self.add("skill", {"name": meta.get("name"), "description": meta.get("description"),
                                            "license": meta.get("license"), "version": version}, path)
@@ -201,7 +224,7 @@ class _Source:
             if meta is not None:
                 tools = meta.get("tools")
                 if isinstance(tools, str):
-                    tools = [tool.strip() for tool in tools.split(",") if tool.strip()]
+                    tools = _parts(tools)
                 added = self.add("agent", {"name": meta.get("name"), "description": meta.get("description"),
                                            "model": meta.get("model"), "tools": tools}, path)
                 self.agents[name] += [added] if added else []
@@ -237,7 +260,7 @@ class _Source:
             elif not isinstance(info.get("default"), str) or info["default"] not in self.manifests:
                 self.problem(path, "/roles/%s/default: no such plugin" % role)
             elif self.valid("role", {k: v for k, v in (("name", role), ("title", info.get("title"))) if v is not None},
-                            path):
+                            path, "/roles/%s" % role):
                 out[role] = info["default"]
         self.titles = {role: roles[role]["title"] for role in out}
         return out
@@ -385,7 +408,7 @@ def run(start: Path, env: Mapping[str, str] = os.environ, log=print) -> int:
         log("Not done: the Postgres driver is not installed. Run /postgres:setup, then run this again.")
         return 1
     try:
-        with psycopg.connect(uri, connect_timeout=10, autocommit=True) as connection:
+        with psycopg.connect(uri, connect_timeout=10, autocommit=True, client_encoding="utf8") as connection:
             counts, extra = load(connection, records)
     except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName):
         log(NO_TABLES)

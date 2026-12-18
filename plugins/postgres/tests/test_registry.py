@@ -177,6 +177,15 @@ class ValidationTests(unittest.TestCase):
         self.refused("skill", dict(VALID["skill"], description=json.loads('"\\udfff"')), "/description")
         registry.validate("skill", dict(VALID["skill"], description=json.loads('"\\ud83d\\ude00 ok"')))
 
+    def test_the_command_line_refuses_json_nested_too_deep(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "record.json"
+            path.write_text("[" * 200000, encoding="utf-8")
+            done = subprocess.run([sys.executable, str(SKILL / "scripts" / "registry.py"), "check", "skill", str(path)],
+                                  capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 1)
+        self.assertNotIn("Traceback", done.stderr)
+
     def test_the_command_line_reports_a_key_it_cannot_print(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "record.json"
