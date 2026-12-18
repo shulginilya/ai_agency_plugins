@@ -1,0 +1,18 @@
+---
+description: Load this repository's skills, agents, crew roles and crew into the registry. Safe to run again - only what changed is written.
+model: haiku
+allowed_tools: Bash(python:*)
+---
+
+Load the registry from the ai_agency_plugins repository: {{ARGS}}
+
+Run `python "{{PLUGIN_ROOT}}/skills/registry/scripts/seed.py"` from the current project directory.
+It takes no arguments: it always loads the whole repository.
+
+- Exit 0: report what it printed: the counts, and any record that is in the registry but not in the
+  repository. Those are kept. Never delete one unless the user asks for that.
+- Exit 1: report its message as it is and stop. It names what to do: run it from the
+  ai_agency_plugins repository, fix the files it lists, or run `/postgres:setup` first. Do not
+  change the listed files unless the user asks for that.
+
+Never read, print or copy `.env` or the config file.

@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parent.parent.parent.parent
 SCRIPTS = ROOT / "plugins" / "_shared" / "skills" / "postgres-layer" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import pg_setup  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fixture_repo as fixture  # noqa: E402
 
 SERVER_URI = os.environ.get("AI_AGENCY_PG_TEST_URI")
 REQUIRED = bool(os.environ.get("AI_AGENCY_PG_TEST_REQUIRED"))
@@ -251,6 +253,119 @@ class RegistryTests(unittest.TestCase):
         self.db.execute("INSERT INTO registry.crew (name) VALUES ('default')")
         with self.assertRaises(psycopg.errors.CheckViolation):
             self.db.execute("INSERT INTO registry.crew_role VALUES ('default', 'developer', 'Bad')")
+
+
+@unittest.skipIf(REASON is not None, "database tests skipped: %s" % REASON)
+class SeedTests(unittest.TestCase):
+    """/postgres:seed against a real registry (#255)."""
+
+    migrate = RegistryTests.migrate
+
+    def setUp(self):
+        LayerTests.setUp(self)
+        self.repo = fixture.make(self.folder.parent / "repo")
+
+    def seed(self, repo=None):
+        return subprocess.run([sys.executable, str(REGISTRY.parent / "scripts" / "seed.py")], capture_output=True,
+                              text=True, env=self.env, cwd=str(repo or self.repo), stdin=subprocess.DEVNULL,
+                              timeout=120)
+
+    def seeded(self, repo=None):
+        result = self.seed(repo)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def rows(self, sql):
+        return self.db.execute(sql).fetchall()
+
+    def stamps(self):
+        return {(kind, name): at for kind in ("skill", "agent", "role", "crew")
+                for name, at in self.rows("SELECT name, updated_at FROM registry.%s" % kind)}
+
+    def changed(self, before):
+        after = self.stamps()
+        return sorted(key for key in after if after[key] != before.get(key))
+
+    def ready(self):
+        self.assertEqual(self.migrate().returncode, 0)
+        self.seeded()
+
+    def test_every_record_and_link_is_loaded(self):
+        self.assertEqual(self.migrate().returncode, 0)
+        out = self.seeded()
+        self.assertIn("10 inserted, 0 updated, 0 unchanged", out)
+        self.assertEqual(self.rows("SELECT name, description, license, version FROM registry.skill "
+                                   "WHERE name = 'building'"), [("building", "Does a thing.", "MIT", "0.1.0")])
+        self.assertEqual(self.rows("SELECT name, model, tools FROM registry.agent ORDER BY 1"),
+                         [("checker", "sonnet", ["Read", "Grep"]), ("implementer", "sonnet", ["Read", "Grep"])])
+        self.assertEqual(self.rows("SELECT crew, role, member FROM registry.crew_role ORDER BY 2"),
+                         [("default", "developer", "developer"), ("default", "qa", "qa")])
+        self.assertEqual(self.rows("SELECT role, skill FROM registry.role_skill ORDER BY 1, 2"),
+                         [("developer", "building"), ("developer", "tickets"), ("qa", "testing"), ("qa", "tickets")])
+        self.assertEqual(self.rows("SELECT role, agent FROM registry.role_agent"), [("developer", "implementer")])
+
+    def test_this_repo_loads_and_a_second_run_changes_nothing(self):
+        self.assertEqual(self.migrate().returncode, 0)
+        self.assertIn(" 0 updated, 0 unchanged", self.seeded(ROOT))
+        before = self.stamps()
+        self.assertIn("0 inserted, 0 updated", self.seeded(ROOT))
+        self.assertEqual(self.changed(before), [])
+
+    def test_one_changed_version_updates_only_that_row(self):
+        self.ready()
+        before = self.stamps()
+        fixture.skill(self.repo, "developer", "building", version="0.2.0")
+        self.assertIn("0 inserted, 1 updated", self.seeded())
+        self.assertEqual(self.changed(before), [("skill", "building")])
+        self.assertEqual(self.rows("SELECT version FROM registry.skill WHERE name = 'building'"), [("0.2.0",)])
+
+    def test_a_field_that_was_removed_is_cleared(self):
+        self.ready()
+        fixture.write(self.repo / "plugins/qa/skills/testing/SKILL.md", "---\nname: testing\ndescription: Tests.\n---\n")
+        self.assertIn("1 updated", self.seeded())
+        self.assertEqual(self.rows("SELECT license, version FROM registry.skill WHERE name = 'testing'"), [(None, None)])
+
+    def test_a_changed_member_updates_the_role_and_the_crew_with_their_links(self):
+        self.ready()
+        before = self.stamps()
+        fixture.roster(self.repo, {"qa": "other-qa", "developer": "off"})
+        self.assertIn("0 inserted, 2 updated", self.seeded())
+        self.assertEqual(self.changed(before), [("crew", "default"), ("role", "qa")])
+        self.assertEqual(self.rows("SELECT role, member FROM registry.crew_role"), [("qa", "other-qa")])
+        self.assertEqual(self.rows("SELECT skill FROM registry.role_skill WHERE role = 'qa'"), [("other-testing",)])
+        self.assertEqual(self.rows("SELECT agent FROM registry.role_agent WHERE role = 'qa'"), [("checker",)])
+
+    def test_a_removed_resource_is_kept_and_reported(self):
+        self.ready()
+        shutil.rmtree(str(self.repo / "plugins" / "other-qa" / "skills"))
+        out = self.seeded()
+        self.assertIn("0 inserted, 0 updated", out)
+        self.assertIn("skill other-testing", out)
+        self.assertEqual(self.rows("SELECT count(*) FROM registry.skill WHERE name = 'other-testing'"), [(1,)])
+
+    def test_an_invalid_source_writes_nothing_at_all(self):
+        self.ready()
+        before = self.stamps()
+        fixture.skill(self.repo, "developer", "building", version="9.9.9")
+        fixture.write(self.repo / "plugins/qa/skills/testing/SKILL.md", "---\nname: testing\n---\n")
+        result = self.seed()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("plugins/qa/skills/testing/SKILL.md: /description", result.stdout)
+        self.assertEqual(self.changed(before), [])
+
+    def test_a_write_that_fails_part_way_leaves_nothing_behind(self):
+        self.assertEqual(self.migrate().returncode, 0)
+        self.db.execute("ALTER TABLE registry.crew ADD CONSTRAINT no_crew CHECK (name <> 'default')")
+        result = self.seed()
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stdout.startswith("Not done:"), result.stdout)
+        self.assertEqual(self.stamps(), {})
+
+    def test_without_the_tables_it_says_to_run_setup(self):
+        result = self.seed()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("/postgres:setup", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":

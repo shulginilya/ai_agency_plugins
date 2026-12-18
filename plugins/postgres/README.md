@@ -34,6 +34,16 @@ Each kind has a draft 2020-12 JSON Schema in `skills/registry/schemas/`, and
 `python skills/registry/scripts/registry.py check <kind> <file.json>` names every field a record
 gets wrong. See the `registry` skill.
 
+Fill it from the ai_agency_plugins repository, in a session opened there:
+
+```
+/postgres:seed
+```
+
+It loads every skill, agent, crew role and the crew, each checked first. If any file is invalid it
+names the file and field and writes nothing. Run it again after a change: only what changed is
+written, and a record the repository no longer has is reported, never deleted.
+
 ## Use it from another plugin
 
 List the layer in your `plugin.json`:
@@ -50,6 +60,5 @@ calls: `pgconfig`, `pgmigrate` and `jsonschema_lite`.
 
 The epic is #252:
 
-- seeding (#255)
 - a read API (#256)
 - export and import (#257)
