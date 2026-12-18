@@ -4,7 +4,7 @@ description: A PostgreSQL layer any plugin can use to keep data in the agency's 
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.1.0"
+  version: "0.1.1"
 ---
 
 # PostgreSQL layer

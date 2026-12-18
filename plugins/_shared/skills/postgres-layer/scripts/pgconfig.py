@@ -224,15 +224,19 @@ def passwords(connection: str) -> List[str]:
 
 
 def _settings(connection: str) -> List[str]:
-    """Every value after the connection's ?, as written and decoded, longest first."""
+    """Every value after the connection's ? and each item of one that is a list, longest first: as written, as
+    decoded, and with each backslash doubled, as Python quotes one."""
     values = [item.partition("=")[2] for item in connection.partition("?")[2].split("&")]
-    return sorted({form for value in values for form in (value, unquote(value)) if form}, key=len, reverse=True)
+    forms = {form for value in values for whole in (value, unquote(value)) for form in [whole] + whole.split(",")}
+    forms |= {form.replace("\\", "\\\\") for form in forms}
+    return sorted(forms - {""}, key=len, reverse=True)
 
 
 def redact(text: str, connection: Optional[str] = None) -> str:
     """The text with connection-string passwords removed: the connection's own password wherever it is quoted,
     as written and decoded, any user:password@ in the text, and any of the connection's settings the text quotes,
-    whole or a part: a raw & in a password makes the rest of it a setting, which libpq quotes when it refuses it."""
+    whole or a part, or holds unquoted when it is 8 characters or more: a raw & in a password makes the rest of it
+    a setting, which libpq repeats when it refuses it."""
     if connection:
         for password in passwords(connection):
             text = text.replace(password, "***")
@@ -242,5 +246,8 @@ def redact(text: str, connection: Optional[str] = None) -> str:
                 text = text.replace(quote + value + quote, quote + "***" + quote)
         text = re.sub(r"""(["'])([^"']+)\1""", lambda found: "%s***%s" % (found.group(1), found.group(1))
                       if any(found.group(2) in value for value in values) else found.group(), text)
+        for value in values:
+            if len(value) >= 8:  # a shorter one may be an ordinary word of the message
+                text = text.replace(value, "***")
     text = re.sub(r"(URI query parameter: ).*", r"\1***", text)
     return re.sub(r"(://[^\s/:@]*:)[^\s/]*@", r"\1***@", text)

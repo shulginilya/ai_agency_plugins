@@ -127,7 +127,7 @@ _LEX = re.compile(r"""
 
 
 _ESCAPE = re.compile(r"''|\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[0-7]{1,3}|.)", re.DOTALL)
-_UNICODE = re.compile(r"\\\\|\\([0-9A-Fa-f]{4})|\\\+([0-9A-Fa-f]{6})")
+_UNICODE = r"%s(?:%s|([0-9A-Fa-f]{4})|\+([0-9A-Fa-f]{6}))"  # each %s the escape character
 _LETTERS = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 
 
@@ -147,9 +147,9 @@ def _escaped(match) -> str:
 
 
 def _unicode(match) -> str:
-    """One U&-string escape as Postgres decodes it (with the default escape character)."""
+    """One U&-string escape as Postgres decodes it."""
     if match.group(1) is None and match.group(2) is None:
-        return "\\"
+        return match.group(0)[0]
     try:
         return chr(int(match.group(1) or match.group(2), 16))
     except (ValueError, OverflowError):
@@ -173,10 +173,13 @@ def _lex(text: str) -> List[tuple]:
             value = value[value.index("'") + 1:-1]  # after E' or U&' as after '
             # the text Postgres reads, so SQL in it (a body, an EXECUTE string) is read again as it runs
             value = _ESCAPE.sub(_escaped, value) if kind == "estring" else value.replace("''", "'")
-            if unicode:
-                value = _UNICODE.sub(_unicode, value)
-            kind = "string"
+            kind = "unicode" if unicode else "string"
         out.append((kind, value))
+    for at, (kind, value) in enumerate(out):
+        if kind == "unicode":  # its escape character is \, or the one a UESCAPE after it names
+            custom = _up(out, at + 1) == "UESCAPE" and at + 2 < len(out) and len(out[at + 2][1]) == 1
+            escape = re.escape(out[at + 2][1] if custom else "\\")
+            out[at] = ("string", re.sub(_UNICODE % (escape, escape), _unicode, value))
     return out
 
 
@@ -184,17 +187,23 @@ _TARGET_WORDS = {"TABLE", "VIEW", "TYPE", "SEQUENCE", "FUNCTION", "PROCEDURE", "
 # kinds of object named right after CREATE [OR REPLACE] or ALTER; not target words anywhere else, since
 # STATISTICS, for one, is also a column setting (ALTER COLUMN c SET STATISTICS 100)
 _OBJECT_KINDS = {"DOMAIN", "COLLATION", "CONVERSION", "STATISTICS", "AGGREGATE", "OPERATOR"}
+_DROPS = {"DROP", "TRUNCATE", "DELETE", "GRANT", "REVOKE", "SEARCH_PATH"}  # refused wherever they stand
 # a statement in a function body that acts beyond the schema without naming a table in it
-_BODY_DENIED = {"COPY", "SET", "RESET", "LOAD"}
+_BODY_DENIED = {"COPY", "SET", "RESET", "LOAD", "REASSIGN"}
 _ALTER_DENIED = {"ROLE", "USER", "GROUP", "SYSTEM", "DATABASE", "DEFAULT", "EXTENSION", "SERVER", "TABLESPACE",
                  "LARGE", "SCHEMA", "LANGUAGE", "PUBLICATION", "SUBSCRIPTION", "EVENT", "FOREIGN"}
-_CREATE_DENIED = _ALTER_DENIED - {"SYSTEM", "DEFAULT", "LARGE"} | {"CAST", "TRANSFORM", "OPERATOR", "ACCESS"}
+_CREATE_DENIED = _ALTER_DENIED - {"SYSTEM", "DEFAULT", "LARGE"} | {"CAST", "TRANSFORM", "ACCESS"}
+# what COMMENT ON may name besides a target word: the name follows, or for the second set follows its own ON
+_COMMENTED = _OBJECT_KINDS | {"COLUMN", "INDEX", "ROUTINE"}
+_COMMENTED_ON = {"TRIGGER", "POLICY", "RULE", "CONSTRAINT"}
 _NOT_A_NAME = {"ON", "CASCADE", "NULL", "IF"}
 _ON_SKIP = {"DELETE", "UPDATE", "COMMIT", "CONFLICT", "CONSTRAINT"}  # foreign-key actions, ON COMMIT, upserts
 _RULE_EVENTS = {"SELECT", "INSERT", "UPDATE", "DELETE"}
-_STARTS = {";", "BEGIN", "THEN", "ELSE", "LOOP"}
+_STARTS = {"BEGIN", "THEN", "ELSE", "LOOP"}  # where a statement can start inside a body
+# before UPDATE: a trigger's or rule's event, a row lock or a foreign-key action, not a statement
+_UPDATE_AFTER = {"OR", "BEFORE", "AFTER", "ON", "FOR", "KEY"}
 _FROM_ENDS = {"WHERE", "GROUP", "ORDER", "HAVING", "WINDOW", "LIMIT", "OFFSET", "UNION", "EXCEPT", "INTERSECT",
-              "RETURNING", "SET", "DO", "CONFLICT", "FETCH", "FOR"}  # where a statement can start inside a body
+              "RETURNING", "SET", "DO", "CONFLICT", "FETCH", "FOR"}
 _NOT_TABLE = ("extract", "substring", "trim", "overlay", "position")  # FROM inside these is an argument
 _CLAUSE = {"WHERE", "JOIN", "ON", "USING", "GROUP", "ORDER", "LIMIT", "OFFSET", "LEFT", "RIGHT", "INNER", "FULL",
            "CROSS", "NATURAL", "UNION", "EXCEPT", "INTERSECT", "HAVING", "WINDOW", "RETURNING", "FOR", "LATERAL",
@@ -202,11 +211,11 @@ _CLAUSE = {"WHERE", "JOIN", "ON", "USING", "GROUP", "ORDER", "LIMIT", "OFFSET", 
 
 
 def _up(tokens: List[tuple], at: int) -> str:
-    return tokens[at][1].upper() if at < len(tokens) and tokens[at][0] == "word" else ""
+    return tokens[at][1].upper() if 0 <= at < len(tokens) and tokens[at][0] == "word" else ""
 
 
 def _is(tokens: List[tuple], at: int, value: str) -> bool:
-    return at < len(tokens) and tokens[at] == ("sym", value)
+    return 0 <= at < len(tokens) and tokens[at] == ("sym", value)
 
 
 def _name(tokens: List[tuple], at: int):
@@ -217,6 +226,28 @@ def _name(tokens: List[tuple], at: int):
     while _is(tokens, at, ".") and at + 1 < len(tokens) and tokens[at + 1][0] in ("word", "quoted"):
         name, at = name + "." + tokens[at + 1][1], at + 2
     return name, at
+
+
+def _operator(tokens: List[tuple], at: int) -> Tuple[str, int]:
+    """The (possibly qualified) operator name starting at tokens[at], as text, and the index after it."""
+    name = ""
+    while at < len(tokens) and not _is(tokens, at, "(") and not _is(tokens, at, ")"):
+        name, at = name + tokens[at][1], at + 1
+    return name, at
+
+
+def _operator_options(tokens: List[tuple], at: int) -> Tuple[List[str], int]:
+    """The names a CREATE OPERATOR's list at tokens[at] points at, and the index after it: its function, qualified
+    or not, and any other name that is qualified. A type or a selectivity function may be a built-in one."""
+    names, end = [], _closing(tokens, at)
+    for index in range(at, end):
+        if _is(tokens, index, "="):
+            name, after = _name(tokens, index + 1)
+            if _up(tokens, index + 1) == "OPERATOR" and _is(tokens, after, "("):
+                names.append(_operator(tokens, after + 1)[0])
+            elif name and ("." in name or _up(tokens, index - 1) in ("FUNCTION", "PROCEDURE")):
+                names.append(name)
+    return names, end
 
 
 def _closing(tokens: List[tuple], at: int) -> int:
@@ -270,26 +301,39 @@ def _from_list(tokens: List[tuple], at: int, join: bool) -> List[str]:
     return found
 
 
-def _denied(tokens: List[tuple], at: int) -> bool:
-    """A statement starting at tokens[at] in a function body that acts beyond the schema without naming
-    a table: COPY, SET ROLE, ALTER ROLE, ALTER SYSTEM, CREATE EXTENSION and the like."""
+def _denied(tokens: List[tuple], at: int, body: bool) -> bool:
+    """A statement starting at tokens[at] that acts beyond the schema without naming a table: COPY, SET ROLE,
+    ALTER ROLE, ALTER SYSTEM, CREATE EXTENSION and the like. CREATE SCHEMA is for the top level only."""
     upper, following = _up(tokens, at), _up(tokens, at + 1)
+    if upper == "CREATE" and following == "OR":  # OR REPLACE
+        following = _up(tokens, at + 3)
     return (upper in _BODY_DENIED or (upper == "ALTER" and following in _ALTER_DENIED)
-            or (upper == "CREATE" and following in _CREATE_DENIED))
+            or (upper == "CREATE" and following in _CREATE_DENIED and (body or following != "SCHEMA")))
 
 
 def _references(tokens: List[tuple], body: bool = False):
     """Every name a statement's tokens point at, and the schemas it names with SCHEMA. SQL in a function body
-    (a string or $tag$ body after AS) or in an EXECUTE string is read too; in it, a statement that acts beyond
+    (a string or $tag$ body after AS or DO) or in an EXECUTE string is read too. A statement that acts beyond
     the schema without naming a table counts as an empty name, which no schema vouches for."""
     names, schemas, opened, joined, listing = [], [], [""], [False], [False]
+    start = skipped = 0  # where the current statement starts; the index before which all is read already
     for at, (kind, value) in enumerate(tokens):
+        if at < skipped:
+            continue
         upper = _up(tokens, at)
         previous = _up(tokens, at - 1) if at else ""
-        if body and (at == 0 or previous in _STARTS or _is(tokens, at - 1, ";")) and _denied(tokens, at):
+        if at == 0 or previous in _STARTS or _is(tokens, at - 1, ";"):
+            start = at
+            if _denied(tokens, at, body):
+                names.append("")
+        # in a body, as outside() refuses them at the top level: an escape may have hidden the word until now
+        if body and upper in _DROPS and not (upper == "DELETE" and previous == "ON"):
             names.append("")
+        if value.strip('"').lower() == "set_config" and _is(tokens, at + 1, "(") and not _is(tokens, at - 1, "."):
+            names.append("")  # it does what SET does, and what it sets may be a variable
         executed = previous == "EXECUTE" or (_is(tokens, at - 1, "(") and _up(tokens, at - 2) == "EXECUTE")
-        if kind in ("string", "body") and (previous == "AS" or executed):
+        done = previous == "DO" or (previous and _up(tokens, at - 2) == "LANGUAGE" and _up(tokens, at - 3) == "DO")
+        if kind in ("string", "body") and (previous == "AS" or executed or done):
             inner, inner_schemas = _references(_lex(value), True)
             names += inner
             schemas += inner_schemas
@@ -308,15 +352,22 @@ def _references(tokens: List[tuple], body: bool = False):
             names += _from_list(tokens, at + 1, True)
         elif upper in _FROM_ENDS:
             listing[-1] = False
+        elif upper == "OPERATOR" and at == start + 1 and _up(tokens, start) in ("CREATE", "ALTER"):
+            name, skipped = _operator(tokens, at + 1)
+            names.append(name)
+            if _up(tokens, start) == "CREATE":
+                found, skipped = _operator_options(tokens, skipped)
+                names += found
         elif (upper in _TARGET_WORDS or upper == "SCHEMA" or (upper == "OF" and previous == "PARTITION")
-              or (upper in _OBJECT_KINDS and previous in ("CREATE", "REPLACE", "ALTER"))):
+              or (upper in _OBJECT_KINDS and previous in ("CREATE", "REPLACE", "ALTER"))
+              or (upper == "CONVERSION" and previous == "DEFAULT") or (upper == "INDEX" and previous == "ALTER")):
             after = at + 1
             if _up(tokens, after) == "IF":
                 after += 3 if _up(tokens, after + 1) == "NOT" else 2
             name, _ = _name(tokens, after)
             if name:
                 (schemas if upper == "SCHEMA" else names).append(name)
-        elif upper == "UPDATE" and (at == 0 or previous in _STARTS or _is(tokens, at - 1, ";")):
+        elif upper == "UPDATE" and previous not in _UPDATE_AFTER and _up(tokens, at + 1) != "SET":  # not an upsert's
             name, _ = _name(tokens, at + 2 if _up(tokens, at + 1) == "ONLY" else at + 1)
             if name:
                 names.append(name)
@@ -324,6 +375,19 @@ def _references(tokens: List[tuple], body: bool = False):
             joined[-1] = upper == "JOIN"
             listing[-1] = True
             names += _from_list(tokens, at + 1, True)
+        elif upper == "USING" and _up(tokens, start) == "MERGE":  # its other table, whose ON is a condition
+            joined[-1] = True
+            names += _from_list(tokens, at + 1, True)
+        elif upper == "ON" and _up(tokens, start) == "COMMENT" and at == start + 1:
+            commented = _up(tokens, at + 1)
+            if commented == "OPERATOR":
+                names.append(_operator(tokens, at + 2)[0])
+            elif commented in _COMMENTED:
+                names.append(_name(tokens, at + 2)[0] or "")
+            elif commented not in _COMMENTED_ON | _TARGET_WORDS | {"SCHEMA", "MATERIALIZED"}:
+                names.append("")  # a role, a database, an extension
+        elif upper == "ON" and _up(tokens, start) == "CREATE" and _up(tokens, start + 1) == "STATISTICS":
+            pass  # its columns; the table follows FROM
         elif upper == "ON" and not joined[-1]:  # after a JOIN at this level, ON is the join's condition
             if _up(tokens, at + 1) in _RULE_EVENTS and _up(tokens, at + 2) == "TO":
                 name, _ = _name(tokens, at + 3)
@@ -349,8 +413,9 @@ def _references(tokens: List[tuple], body: bool = False):
 
 def outside(text: str, schema: str) -> List[str]:
     """The statements of a migration that reach outside schema, or that it cannot vouch for: a name not
-    qualified with the schema, a DROP, TRUNCATE, DELETE, GRANT or search_path change, or any statement other
-    than CREATE, ALTER TABLE, COMMENT ON, INSERT INTO and UPDATE. A plugin's tests assert this is []."""
+    qualified with the schema, a DROP, TRUNCATE, DELETE, GRANT, set_config or search_path change, or any
+    statement other than CREATE, ALTER TABLE, COMMENT ON, INSERT INTO and UPDATE. A plugin's tests assert this
+    is []. SQL a function puts together as it runs (format(), ||) cannot be read here."""
     found = []
     quoted = '"%s"' % schema
     for statement in statements(text):
