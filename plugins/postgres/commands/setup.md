@@ -27,6 +27,7 @@ Follow the `postgres-layer` skill:
   `/postgres:setup` again afterwards: that run finds the string and creates the registry tables.
 - Any other exit 1: report the message as it is and stop.
 
-Never ask the user to paste the connection string into the conversation, and never read, print or
-copy `.env` or the config file. Those commands and their own `.env` are the only routes to give: never
-suggest creating or editing a Claude settings file.
+The scripts read the connection string from `.env` themselves. Do not open, print or copy `.env` or
+the config file yourself, and never ask the user to paste the string here: the password would end up in
+the conversation. Those commands and their own `.env` are the only routes to give: never suggest creating
+or editing a Claude settings file.

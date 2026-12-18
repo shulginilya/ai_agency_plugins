@@ -15,4 +15,5 @@ It takes no arguments: it always loads the whole repository.
   ai_agency_plugins repository, fix the files it lists, or run `/postgres:setup` first. Do not
   change the listed files unless the user asks for that.
 
-Never read, print or copy `.env` or the config file.
+The script reads the connection string from `.env` itself. Do not open, print or copy `.env` or the
+config file yourself: the password would end up in the conversation.
