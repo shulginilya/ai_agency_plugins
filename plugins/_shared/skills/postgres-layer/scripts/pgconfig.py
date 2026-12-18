@@ -162,12 +162,19 @@ def connection(uri: str, env: Mapping[str, str] = os.environ) -> str:
     certificate, so a server in the middle cannot take the password). A string that names its sslmode is kept.
 
     The message of a refusal never quotes the string, which holds the password."""
+    uri = uri.strip()
+    if re.search(r"[\x00-\x1f\x7f]", uri):  # urlsplit drops a tab, so redact() would not know the password
+        raise ConfigError("a tab, line break or other control character in the connection string must be "
+                          "percent-encoded (%09, %0A): copy the string from the Neon console as it is")
     try:
         parts = urlsplit(uri)
         scheme = parts.scheme
     except ValueError:
         raise ConfigError("the connection string cannot be read")
-    if scheme not in SCHEMES:
+    uri = scheme + uri[len(scheme):]
+    if scheme not in SCHEMES or not uri.startswith(scheme + "://"):
+        # libpq knows a URI by these exact letters; any other string it reads as "key=value" settings, and quotes
+        # its first word back, with part of the password
         raise ConfigError("that is not a Postgres connection string (postgresql://user:password@host/database)")
     authority = uri.split("://", 1)[1].split("?", 1)[0] if "://" in uri else ""
     userinfo = authority.rsplit("@", 1)[0] if "@" in authority else ""

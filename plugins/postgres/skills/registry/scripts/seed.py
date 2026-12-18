@@ -51,8 +51,9 @@ def find_repo(start: Path) -> Optional[Path]:
     return None
 
 
-def _parts(text: str, inline: bool = False) -> List[str]:
-    """A comma-separated list's items. A comma in quotes or in parentheses, as in Bash(a, b), is part of its item.
+def _parts(text: str, inline: bool = False, tools: bool = True) -> List[str]:
+    """A comma-separated list's items. A comma in a quoted item is part of it, and in a list of tools so is one
+    in parentheses or in quotes anywhere, as in Bash(a, b).
     An inline text is what follows a list's "[": its "]" ends the list, and only a comment may come after it.
     ValueError when a quote, a parenthesis or the list is left open: the items cannot be told apart."""
     parts, depth, quote, escaped = [""], 0, "", False
@@ -62,9 +63,9 @@ def _parts(text: str, inline: bool = False) -> List[str]:
                 escaped = not escaped
             elif char == quote:
                 quote = ""
-        elif char in "\"'" and not text[at - 1:at].isalnum():  # not the apostrophe in don't
-            quote = char
-        elif char in "()":
+        elif char in "\"'" and (not text[at - 1:at].isalnum() if tools else not parts[-1].strip()):
+            quote = char  # not the apostrophe in don't
+        elif tools and char in "()":
             depth += 1 if char == "(" else -1
             if depth < 0:
                 break
@@ -86,7 +87,7 @@ def _parts(text: str, inline: bool = False) -> List[str]:
     return [part.strip() for part in parts if part.strip()]
 
 
-def _scalar(raw: str) -> Any:
+def _scalar(raw: str, tools: bool = False) -> Any:
     """The value as text or a list of texts; None when there is none, or only a comment."""
     raw = raw.strip()
     if not raw or raw.startswith("#"):
@@ -102,7 +103,7 @@ def _scalar(raw: str) -> Any:
         except ValueError:
             raise ValueError("a quoted value with an escape that is not supported here")
     if raw[:1] == "[":
-        return [_scalar(part) for part in _parts(raw[1:], inline=True)]
+        return [_scalar(part) for part in _parts(raw[1:], inline=True, tools=tools)]
     if raw[:1] in ("|", ">", "&", "*", "{"):
         raise ValueError("a value starting with %s is not supported here" % raw[0])
     return re.split(r"\s#", raw, maxsplit=1)[0].rstrip()
@@ -123,7 +124,7 @@ def frontmatter(text: str) -> Dict[str, Any]:
 
     def value_of(raw: str, path: str) -> Any:
         try:
-            return _scalar(raw)
+            return _scalar(raw, tools=path == "/tools")
         except ValueError as exc:
             raise ValueError("%s: %s" % (path, exc))
 

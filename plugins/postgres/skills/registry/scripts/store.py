@@ -60,8 +60,7 @@ def session(env: Mapping[str, str] = os.environ) -> Iterator[Any]:
         raise Unavailable("the registry tables do not exist yet. Run /postgres:setup, then run this again.") from exc
     except psycopg.Error as exc:
         first = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
-        # libpq quotes a string it cannot parse, from its first word on
-        first = first.replace(uri.strip(), "the connection string")
+        first = first.replace(uri, "the connection string")  # libpq quotes a URI it cannot parse
         raise Unavailable("%s." % pgconfig.redact(first, uri).rstrip(".")) from exc
 
 

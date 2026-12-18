@@ -119,12 +119,23 @@ class SourceTests(unittest.TestCase):
     def test_a_parenthesis_or_comma_in_quotes_does_not_count(self):
         for tools, expected in (('Bash(echo "(":*), Read', ['Bash(echo "(":*)', "Read"]),
                                 ("Bash(echo ')', x), Read", ["Bash(echo ')', x)", "Read"]),
+                                ('Bash(grep "a\\"(b":*), Read', ['Bash(grep "a\\"(b":*)', "Read"]),
+                                ("Bash(tr '\\' x), Read", ["Bash(tr '\\' x)", "Read"]),
                                 ("Bash(echo don't), Read", ["Bash(echo don't)", "Read"])):
             with self.subTest(tools=tools):
                 fixture.write(self.root / "plugins/qa/agents/runner.md",
                               "---\nname: runner\ndescription: Runs.\ntools: %s\n---\n" % tools)
                 self.assertEqual(seed.collect(self.root)["agent"]["runner"]["tools"], expected)
         self.assertEqual(seed.frontmatter("---\ntools: ['a, b', \"c]\", d] # [x]\n---\n"), {"tools": ["a, b", "c]", "d"]})
+
+    def test_only_tools_need_their_parentheses_and_quotes_in_pairs(self):
+        self.assertEqual(
+            seed.frontmatter("---\na: [a (b, c]\nb: [a), b]\nc: [the \"x, y]\nd: ['x, (y', z]\nm:\n  tools: [a (b, c]\n---\n"),
+            {"a": ["a (b", "c"], "b": ["a)", "b"], "c": ['the "x', "y"], "d": ["x, (y", "z"],
+             "m": {"tools": ["a (b", "c"]}})
+        for bad in ("['a, b]", "[a, [b]]", "[a, b"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "^/a: "):
+                seed.frontmatter("---\na: %s\n---\n" % bad)
 
     def test_tools_that_cannot_be_told_apart_are_refused(self):
         for tools in ("Bash(a, Read, Grep", "Bash(a)), Read", "a), (b", 'Bash(echo "x), Read', 'Read, "Grep', "[Bash(a, Read]", "[a, b", "[a] b",

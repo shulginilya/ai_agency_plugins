@@ -485,9 +485,11 @@ class ReadTests(unittest.TestCase):
         self.assertIn("/postgres:setup", text)
 
     def test_an_unusable_connection_is_reported_without_the_connection_string(self):
-        # libpq quotes part of the second, and all of the third, back in its message
+        # the password of the second is quoted back by libpq; the others could be, if not read as a URI
         for uri in ("postgresql://someone:%s@127.0.0.1:1/x", "postgresql://someone:ab%%zz%s@127.0.0.1:1/x",
-                    "POSTGRESQL://someone:%s@localhost:1/x", " postgresql://someone:%s@localhost:1/x"):
+                    "POSTGRESQL://someone:%s@localhost:1/x", " postgresql://someone:%s@localhost:1/x",
+                    "POSTGRESQL://someone:%s x@localhost:1/x", "postgresql://someone:ab%%zz%s\tx@localhost:1/x",
+                    "postgresql://someone:%s@[::1]x:1/d"):
             with self.subTest(uri=uri):
                 self.env["AI_AGENCY_PG_URI"] = uri % SECRET
                 done = self.script("get", "skill", "building")
@@ -496,8 +498,16 @@ class ReadTests(unittest.TestCase):
                 self.assertTrue(is_error)
                 for message in (done.stderr, text):
                     self.assertIn("the registry cannot be read: ", message)
-                    for leak in (SECRET, "someone", "://", "Traceback"):
+                    for leak in (SECRET, "someone", "@localhost", "@127.0.0.1", "@[::1]", "Traceback"):
                         self.assertNotIn(leak, message)
+
+    def test_a_message_that_quotes_the_whole_connection_string_does_not_show_it(self):
+        import psycopg
+        uri = self.env["AI_AGENCY_PG_URI"] = "postgresql://someone:%s@localhost:1/x" % SECRET
+        error = psycopg.OperationalError('unexpected character in URI: "%s"' % uri)
+        with mock.patch.object(psycopg, "connect", side_effect=error), self.assertRaises(store.Unavailable) as caught:
+            store.list_records("skill", self.env)
+        self.assertEqual(str(caught.exception), 'unexpected character in URI: "the connection string".')
 
     def test_list_and_get_read_where_postgres_refuses_a_write(self):
         import psycopg
