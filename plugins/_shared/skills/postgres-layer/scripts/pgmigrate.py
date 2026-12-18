@@ -200,8 +200,8 @@ _NOT_A_NAME = {"ON", "CASCADE", "NULL", "IF"}
 _ON_SKIP = {"DELETE", "UPDATE", "COMMIT", "CONFLICT", "CONSTRAINT"}  # foreign-key actions, ON COMMIT, upserts
 _RULE_EVENTS = {"SELECT", "INSERT", "UPDATE", "DELETE"}
 _STARTS = {"BEGIN", "THEN", "ELSE", "LOOP"}  # where a statement can start inside a body
-# before UPDATE: a trigger's or rule's event, a row lock or a foreign-key action, not a statement
-_UPDATE_AFTER = {"OR", "BEFORE", "AFTER", "ON", "FOR", "KEY"}
+_INNER_STARTS = {"DO", "ALSO", "INSTEAD"}  # a rule's action, also in parentheses, as a CTE is after AS
+_UPDATE_AFTER = _STARTS | _INNER_STARTS | {"IN", "QUERY", "EXPLAIN", "ANALYZE"}  # what an UPDATE statement follows
 _FROM_ENDS = {"WHERE", "GROUP", "ORDER", "HAVING", "WINDOW", "LIMIT", "OFFSET", "UNION", "EXCEPT", "INTERSECT",
               "RETURNING", "SET", "DO", "CONFLICT", "FETCH", "FOR"}
 _NOT_TABLE = ("extract", "substring", "trim", "overlay", "position")  # FROM inside these is an argument
@@ -303,12 +303,22 @@ def _from_list(tokens: List[tuple], at: int, join: bool) -> List[str]:
 
 def _denied(tokens: List[tuple], at: int, body: bool) -> bool:
     """A statement starting at tokens[at] that acts beyond the schema without naming a table: COPY, SET ROLE,
-    ALTER ROLE, ALTER SYSTEM, CREATE EXTENSION and the like. CREATE SCHEMA is for the top level only."""
+    ALTER ROLE, ALTER SYSTEM, CREATE EXTENSION and the like. CREATE SCHEMA and FOREIGN TABLE are for the top level."""
     upper, following = _up(tokens, at), _up(tokens, at + 1)
     if upper == "CREATE" and following == "OR":  # OR REPLACE
         following = _up(tokens, at + 3)
     return (upper in _BODY_DENIED or (upper == "ALTER" and following in _ALTER_DENIED)
-            or (upper == "CREATE" and following in _CREATE_DENIED and (body or following != "SCHEMA")))
+            or (upper == "CREATE" and following in _CREATE_DENIED and (body or following not in ("SCHEMA", "FOREIGN"))))
+
+
+def _updates(tokens: List[tuple], at: int) -> bool:
+    """Whether the UPDATE at tokens[at] is a statement: not an upsert's, a trigger's event, a lock or a column."""
+    if _up(tokens, at + 1) == "SET":  # ON CONFLICT DO UPDATE SET, or MERGE's: of a table named already
+        return False
+    if _is(tokens, at - 1, "("):
+        return _up(tokens, at - 2) in _INNER_STARTS | {"AS", "MATERIALIZED"}
+    return (at == 0 or _up(tokens, at - 1) in _UPDATE_AFTER
+            or any(_is(tokens, at - 1, sign) for sign in (";", ")", ">")))  # ) ends a CTE, > a label
 
 
 def _references(tokens: List[tuple], body: bool = False):
@@ -324,7 +334,7 @@ def _references(tokens: List[tuple], body: bool = False):
         previous = _up(tokens, at - 1) if at else ""
         if at == 0 or previous in _STARTS or _is(tokens, at - 1, ";"):
             start = at
-            if _denied(tokens, at, body):
+            if (body or at == 0) and _denied(tokens, at, body):  # at the top level THEN and ELSE are a CASE's
                 names.append("")
         # in a body, as outside() refuses them at the top level: an escape may have hidden the word until now
         if body and upper in _DROPS and not (upper == "DELETE" and previous == "ON"):
@@ -352,12 +362,10 @@ def _references(tokens: List[tuple], body: bool = False):
             names += _from_list(tokens, at + 1, True)
         elif upper in _FROM_ENDS:
             listing[-1] = False
-        elif upper == "OPERATOR" and at == start + 1 and _up(tokens, start) in ("CREATE", "ALTER"):
-            name, skipped = _operator(tokens, at + 1)
-            names.append(name)
-            if _up(tokens, start) == "CREATE":
-                found, skipped = _operator_options(tokens, skipped)
-                names += found
+        elif upper == "OPERATOR" and at == start + 1 and _up(tokens, start) == "CREATE":
+            name, options = _operator(tokens, at + 1)
+            found, skipped = _operator_options(tokens, options)
+            names += [name] + found
         elif (upper in _TARGET_WORDS or upper == "SCHEMA" or (upper == "OF" and previous == "PARTITION")
               or (upper in _OBJECT_KINDS and previous in ("CREATE", "REPLACE", "ALTER"))
               or (upper == "CONVERSION" and previous == "DEFAULT") or (upper == "INDEX" and previous == "ALTER")):
@@ -367,7 +375,7 @@ def _references(tokens: List[tuple], body: bool = False):
             name, _ = _name(tokens, after)
             if name:
                 (schemas if upper == "SCHEMA" else names).append(name)
-        elif upper == "UPDATE" and previous not in _UPDATE_AFTER and _up(tokens, at + 1) != "SET":  # not an upsert's
+        elif upper == "UPDATE" and _updates(tokens, at):
             name, _ = _name(tokens, at + 2 if _up(tokens, at + 1) == "ONLY" else at + 1)
             if name:
                 names.append(name)

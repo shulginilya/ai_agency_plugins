@@ -225,10 +225,11 @@ def passwords(connection: str) -> List[str]:
 
 def _settings(connection: str) -> List[str]:
     """Every value after the connection's ? and each item of one that is a list, longest first: as written, as
-    decoded, and with each backslash doubled, as Python quotes one."""
+    decoded, and as Python quotes one."""
     values = [item.partition("=")[2] for item in connection.partition("?")[2].split("&")]
     forms = {form for value in values for whole in (value, unquote(value)) for form in [whole] + whole.split(",")}
-    forms |= {form.replace("\\", "\\\\") for form in forms}
+    forms |= {form.lstrip("!") for form in forms}  # require_auth=!method is quoted without its !
+    forms |= {repr(form)[1:-1] for form in forms}
     return sorted(forms - {""}, key=len, reverse=True)
 
 
@@ -238,16 +239,16 @@ def redact(text: str, connection: Optional[str] = None) -> str:
     whole or a part, or holds unquoted when it is 8 characters or more: a raw & in a password makes the rest of it
     a setting, which libpq repeats when it refuses it."""
     if connection:
-        for password in passwords(connection):
-            text = text.replace(password, "***")
         values = _settings(connection)
         for value in values:
             for quote in "\"'":
                 text = text.replace(quote + value + quote, quote + "***" + quote)
-        text = re.sub(r"""(["'])([^"']+)\1""", lambda found: "%s***%s" % (found.group(1), found.group(1))
-                      if any(found.group(2) in value for value in values) else found.group(), text)
-        for value in values:
             if len(value) >= 8:  # a shorter one may be an ordinary word of the message
                 text = text.replace(value, "***")
+        text = re.sub(r"""(["'])([^"']+)\1""", lambda found: "%s***%s" % (found.group(1), found.group(1))
+                      if any(found.group(2) in value for value in values) else found.group(), text)
+        # after the settings: a short password may be a part of one
+        for password in passwords(connection):
+            text = text.replace(password, "***")
     text = re.sub(r"(URI query parameter: ).*", r"\1***", text)
     return re.sub(r"(://[^\s/:@]*:)[^\s/]*@", r"\1***@", text)

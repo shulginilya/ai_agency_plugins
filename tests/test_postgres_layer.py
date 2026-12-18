@@ -398,11 +398,16 @@ class HardeningTests(unittest.TestCase):
                 ("md5,a%%22%s", 'value: "a"%s"', 'value: "***"'),
                 ("md5%%2Ca%%22%s", 'value: "a"%s"', 'value: "***"'),
                 ("b%%5C%s", "host 'b\\\\%s'", "host '***'"),
-                ("a.invalid,b%%5C%s", "host b\\\\%s", "host ***")):
+                ("a.invalid,b%%5C%s", "host b\\\\%s", "host ***"),
+                ("/tmp/ab%%22%s", 'socket "/tmp/ab"%s/.s"', 'socket "***/.s"'),
+                ("/tmp/a'b'%s", 'socket "/tmp/a\'b\'%s/.s"', 'socket "***/.s"'),
+                ("a'b%%22%s", "host 'a\\'b\"%s'", "host '***'")):
             with self.subTest(value=value):
                 uri = "postgresql://u@h/db?password=ab&host=" + value % SECRET
                 self.assertEqual(pgconfig.redact(text % SECRET, uri), kept)
         # a short one only where it is quoted: "on" is a word of many messages
+        self.assertEqual(pgconfig.redact("is abcdefgh or abcdefg", "postgresql://h/db?a=abcdefgh"), "is *** or abcdefg")
+        self.assertEqual(pgconfig.redact("is abcdefg", "postgresql://h/db?a=abcdefg"), "is abcdefg")
         self.assertEqual(pgconfig.redact('connection on "on"', "postgresql://h/db?keepalives=on"), 'connection on "***"')
 
 
@@ -597,6 +602,7 @@ class MigrationFileTests(Temp):
         bad = [
             # set_config does what SET does, at any level
             body % "PERFORM set_config('role', 'postgres', false);",
+            body % "PERFORM SET_CONFIG('role', 'postgres', false);",
             body % "PERFORM \"set_config\"('role', 'postgres', false);",
             "INSERT INTO registry.t SELECT set_config('role', 'postgres', false);",
             # SQL that is refused as written is refused once decoded too
@@ -612,12 +618,25 @@ class MigrationFileTests(Temp):
             body % "DO LANGUAGE plpgsql $d$ BEGIN UPDATE public.x SET a = 1; END $d$;",
             body % "EXECUTE U&'INSERT INTO registry.t SELECT 1 FROM !0070ublic.x' UESCAPE '!';",
             body % "EXECUTE U&'INSERT INTO registry.t SELECT 1 FROM !0070ublic.x' /* x */ uescape '!';",
+            body % "EXECUTE U&'INSERT INTO registry.t SELECT 1 FROM |0070ublic.x' UESCAPE '|';",
+            # a doubled escape character is that character: were it a backslash, E'' would not end there
+            body % "EXECUTE U&'INSERT INTO registry.t SELECT E''!!'' FROM public.x WHERE ''a'' = ''''' UESCAPE '!';",
+            body % "ALTER OPERATOR registry.=== (int, int) SET (RESTRICT = public.f);",
             body % "ALTER INDEX public.x RENAME TO y;",
             body % "ALTER INDEX IF EXISTS public.x RENAME TO y;",
             # an UPDATE wherever a statement can stand
             body % "WITH u AS (UPDATE public.x SET a = 1 RETURNING a) INSERT INTO registry.t VALUES (1);",
             body % "WITH u AS (SELECT 1) UPDATE public.x SET a = 1;",
             body % "FOR r IN UPDATE public.x SET a = 1 RETURNING a LOOP RETURN; END LOOP;",
+            body % "WITH u AS MATERIALIZED (UPDATE public.x SET a = 1 RETURNING a) INSERT INTO registry.t VALUES (1);",
+            body % "PERFORM 1; UPDATE public.x SET a = 1;",
+            body % "<<here>> UPDATE public.x SET a = 1;",
+            body % "FOR r IN EXPLAIN UPDATE public.x SET a = 1 LOOP RETURN; END LOOP;",
+            body % "FOR r IN EXPLAIN ANALYZE UPDATE public.x SET a = 1 LOOP RETURN; END LOOP;",
+            "CREATE RULE r AS ON INSERT TO registry.t DO ALSO (UPDATE public.users SET a = 1);",
+            "CREATE RULE r AS ON INSERT TO registry.t DO INSTEAD (UPDATE public.users SET a = 1);",
+            "CREATE RULE r AS ON INSERT TO registry.t DO (UPDATE public.users SET a = 1);",
+            "CREATE RULE r AS ON INSERT TO registry.t DO ALSO UPDATE public.users SET a = 1;",
             body % "RETURN QUERY UPDATE public.x SET a = 1 RETURNING a;",
             "CREATE RULE r AS ON INSERT TO registry.t DO INSTEAD UPDATE public.users SET a = 1;",
             "CREATE RULE r AS ON INSERT TO registry.t DO UPDATE ONLY public.users SET a = 1;",
@@ -659,6 +678,9 @@ class MigrationFileTests(Temp):
             "COMMENT ON FUNCTION registry.f(int) IS 'x';", "COMMENT ON VIEW registry.v IS 'x';",
             "COMMENT ON INDEX registry.i IS 'x';", "COMMENT ON TRIGGER t ON registry.a IS 'x';",
             "COMMENT ON COLUMN registry.a.b IS 'x';", "COMMENT ON DOMAIN registry.d IS 'x';",
+            "COMMENT ON ROUTINE registry.f(int) IS 'x';", "COMMENT ON AGGREGATE registry.f(int) IS 'x';",
+            "COMMENT ON POLICY p ON registry.a IS 'x';", "COMMENT ON RULE r ON registry.a IS 'x';",
+            "COMMENT ON CONSTRAINT c ON registry.a IS 'x';",
             "COMMENT ON OPERATOR registry.=== (int, int) IS 'x';",
             "COMMENT ON SCHEMA registry IS 'x';", "COMMENT ON MATERIALIZED VIEW registry.v IS 'x';",
             "CREATE STATISTICS registry.s ON a, b FROM registry.t;",
@@ -676,6 +698,13 @@ class MigrationFileTests(Temp):
             # each UPDATE here is of the schema's own table, or no statement of its own
             body % "WITH u AS (UPDATE registry.x SET a = 1 RETURNING a) INSERT INTO registry.t VALUES (1);",
             body % "INSERT INTO registry.t VALUES (1) ON CONFLICT (a) DO UPDATE SET a = 2;",
+            body % "UPDATE ONLY registry.t SET a = 1;",
+            body % "LOCK TABLE registry.t IN SHARE UPDATE EXCLUSIVE MODE;",
+            # update, load and copy are names a column may have
+            "CREATE TABLE registry.t (update timestamptz, b int);", "CREATE TABLE registry.t (b int, update int);",
+            "CREATE VIEW registry.v AS SELECT update, t.update FROM registry.t t;",
+            "CREATE VIEW registry.v AS SELECT CASE WHEN a THEN load ELSE copy END FROM registry.t;",
+            "CREATE FOREIGN TABLE registry.t (a int) SERVER s;",
             body % "MERGE INTO registry.t USING registry.s ON true WHEN MATCHED THEN UPDATE SET a = 2;",
             body % "PERFORM 1 FROM registry.t FOR UPDATE OF t; PERFORM 1 FROM registry.t FOR NO KEY UPDATE OF t;",
             "CREATE TRIGGER t BEFORE INSERT OR UPDATE OF a ON registry.t FOR EACH ROW EXECUTE FUNCTION registry.f();",
