@@ -25,8 +25,9 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import registry  # noqa: E402  (puts the postgres-layer skill's scripts on the path)
-import pgconfig  # noqa: E402
 import pgmigrate  # noqa: E402
+import store  # noqa: E402
+from store import COLUMNS, Records, stored  # noqa: E402
 
 CREW = "default"
 MEMBERS = Path("plugins") / "_shared" / "skills" / "crew-workflow" / "scripts" / "members.json"
@@ -35,12 +36,6 @@ OFF = "off"
 # a whole quoted value, then at most a comment
 QUOTED = re.compile(r'''("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')\s*(?:(?<=\s)#.*)?\Z''')
 NOTHING = "Nothing was written."
-NO_TABLES = "Not done: the registry tables do not exist yet. Run /postgres:setup, then run this again."
-# the columns of each kind's own table; the links are read and written beside them
-COLUMNS = {"skill": ("name", "description", "license", "version"), "agent": ("name", "description", "model", "tools"),
-           "role": ("name", "title", "description"), "crew": ("name", "description")}
-
-Records = Dict[str, Dict[str, Dict[str, Any]]]
 
 
 class SourceError(Exception):
@@ -56,13 +51,47 @@ def find_repo(start: Path) -> Optional[Path]:
     return None
 
 
-def _parts(text: str) -> List[str]:
-    """A comma-separated list's items; a comma inside parentheses, as in Bash(a, b), is part of its item."""
-    return [part.strip() for part in re.split(r",(?![^()]*\))", text) if part.strip()]
+def _parts(text: str, inline: bool = False, tools: bool = True) -> List[str]:
+    """A comma-separated list's items. A comma in a quoted item is part of it, and in a list of tools so is one
+    in parentheses or in quotes anywhere, as in Bash(a, b).
+    An inline text is what follows a list's "[": its "]" ends the list, and only a comment may come after it.
+    ValueError when a quote, a parenthesis or the list is left open: the items cannot be told apart."""
+    parts, depth, quote, escaped = [""], 0, "", False
+    for at, char in enumerate(text):
+        if quote:
+            if escaped or char == "\\" and quote == '"':
+                escaped = not escaped
+            elif char == quote:
+                quote = ""
+        elif char in "\"'" and (not text[at - 1:at].isalnum() if tools else not parts[-1].strip()):
+            quote = char  # not the apostrophe in don't
+        elif tools and char in "()":
+            depth += 1 if char == "(" else -1
+            if depth < 0:
+                break
+        elif char == "," and not depth:
+            parts.append("")
+            continue
+        elif inline and char == "[" and not parts[-1].strip():
+            raise ValueError("a list inside a list is not supported here")
+        elif inline and char == "]" and not depth:
+            if not re.match(r"\s*\Z|\s+#", text[at + 1:]):
+                raise ValueError("text after a list's closing bracket")
+            inline = False
+            break
+        parts[-1] += char
+    if depth or quote:
+        raise ValueError("a quote or a parenthesis without its pair")
+    if inline:
+        raise ValueError("a list that is never closed")
+    return [part.strip() for part in parts if part.strip()]
 
 
-def _scalar(raw: str) -> Any:
+def _scalar(raw: str, tools: bool = False) -> Any:
+    """The value as text or a list of texts; None when there is none, or only a comment."""
     raw = raw.strip()
+    if not raw or raw.startswith("#"):
+        return None
     if raw[:1] in ("'", '"'):
         quoted = QUOTED.match(raw)
         if not quoted:
@@ -73,16 +102,17 @@ def _scalar(raw: str) -> Any:
             return json.loads(quoted.group(1))  # YAML's double-quoted escapes used here are JSON's
         except ValueError:
             raise ValueError("a quoted value with an escape that is not supported here")
-    if raw[:1] == "[" and raw[-1:] == "]":
-        return [_scalar(part) for part in _parts(raw[1:-1])]
-    if raw[:1] in ("|", ">", "&", "*", "{", "["):
+    if raw[:1] == "[":
+        return [_scalar(part) for part in _parts(raw[1:], inline=True, tools=tools)]
+    if raw[:1] in ("|", ">", "&", "*", "{"):
         raise ValueError("a value starting with %s is not supported here" % raw[0])
     return re.split(r"\s#", raw, maxsplit=1)[0].rstrip()
 
 
 def frontmatter(text: str) -> Dict[str, Any]:
     """The --- block's fields, as text: 'key: value', a list, or one level of nested 'key: value'. Anything else
-    is a ValueError, never a guess; its message starts with the field's path when one field is at fault. Read here so the plugin needs neither PyYAML nor the repository's code."""
+    is a ValueError, never a guess; its message starts with the field's path when one field is at fault. Read
+    here so the plugin needs neither PyYAML nor the repository's code."""
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         raise ValueError("no --- frontmatter at the top")
@@ -94,7 +124,7 @@ def frontmatter(text: str) -> Dict[str, Any]:
 
     def value_of(raw: str, path: str) -> Any:
         try:
-            return _scalar(raw)
+            return _scalar(raw, tools=path == "/tools")
         except ValueError as exc:
             raise ValueError("%s: %s" % (path, exc))
 
@@ -111,7 +141,10 @@ def frontmatter(text: str) -> Dict[str, Any]:
             if depth != indent:
                 raise ValueError("/%s: more than one level under it is not supported here" % key)
             if item.startswith("- ") and not isinstance(out[key], dict):
-                out[key] = (out[key] or []) + [value_of(item[2:], "/%s/%d" % (key, len(out[key] or [])))]
+                path = "/%s/%d" % (key, len(out[key] or []))
+                if item[2:].lstrip().startswith(("- ", "[")):
+                    raise ValueError("%s: a list inside a list is not supported here" % path)
+                out[key] = (out[key] or []) + [value_of(item[2:], path)]
                 continue
             name, colon, value = item.partition(":")
             if not colon or isinstance(out[key], list):
@@ -122,7 +155,7 @@ def frontmatter(text: str) -> Dict[str, Any]:
         key, indent = key.strip(), None
         if not colon:
             raise ValueError("a line is not 'key: value'")
-        out[key] = value_of(value, "/%s" % key) if value.strip() else None
+        out[key] = value_of(value, "/%s" % key)
     return out
 
 
@@ -224,7 +257,11 @@ class _Source:
             if meta is not None:
                 tools = meta.get("tools")
                 if isinstance(tools, str):
-                    tools = _parts(tools)
+                    try:
+                        tools = _parts(tools)
+                    except ValueError as exc:
+                        self.problem(path, "/tools: %s" % exc)
+                        continue
                 added = self.add("agent", {"name": meta.get("name"), "description": meta.get("description"),
                                            "model": meta.get("model"), "tools": tools}, path)
                 self.agents[name] += [added] if added else []
@@ -243,6 +280,15 @@ class _Source:
                 elif skill not in self.skills[name]:
                     self.skills[name].append(skill)
 
+    def member(self, role: str, member: str, path: Path, at: str) -> bool:
+        """Whether the crew can hold this member; a name it cannot is named at its own place in the file."""
+        try:
+            registry.validate("crew", {"name": CREW, "roles": [{"role": role, "member": member}]})
+        except registry.Invalid as exc:
+            self.problem(path, "%s: %s" % (at, str(exc).split(": ", 2)[2]))
+            return False
+        return True
+
     def roles(self) -> Dict[str, str]:
         """{role: its default member}, each title checked."""
         path = self.root / MEMBERS
@@ -260,7 +306,8 @@ class _Source:
             elif not isinstance(info.get("default"), str) or info["default"] not in self.manifests:
                 self.problem(path, "/roles/%s/default: no such plugin" % role)
             elif self.valid("role", {k: v for k, v in (("name", role), ("title", info.get("title"))) if v is not None},
-                            path, "/roles/%s" % role):
+                            path, "/roles/%s" % role) and \
+                    self.member(role, info["default"], path, "/roles/%s/default" % role):
                 out[role] = info["default"]
         self.titles = {role: roles[role]["title"] for role in out}
         return out
@@ -282,8 +329,11 @@ class _Source:
                 continue
             declared = self.manifests.get(member, {}).get("crew") if isinstance(member, str) else None
             fills = isinstance(declared, dict) and declared.get("role") == role
-            if member in (OFF, defaults[role]) or fills:
+            if member in (OFF, defaults[role]):
                 chosen[role] = member
+            elif fills:
+                if self.member(role, member, path, "/roles/%s" % role):
+                    chosen[role] = member
             else:
                 self.problem(path, "/roles/%s: not a plugin that fills this role, nor \"off\"" % role)
         return chosen
@@ -313,29 +363,6 @@ class _Source:
 def collect(root: Path) -> Records:
     """{kind: {name: record}} for the whole repository, every record valid; SourceError naming every problem."""
     return _Source(Path(root)).read()
-
-
-def stored(connection: Any) -> Records:
-    """The registry's records, in the shape collect() gives."""
-    out: Records = {}
-    for kind, columns in COLUMNS.items():
-        out[kind] = {}
-        for row in connection.execute("SELECT %s FROM registry.%s" % (", ".join(columns), kind)).fetchall():
-            out[kind][row[0]] = {field: value for field, value in zip(columns, row) if value not in (None, [])}
-    for table, field in (("role_skill", "skill"), ("role_agent", "agent")):
-        for role, name in connection.execute("SELECT role, %s FROM registry.%s" % (field, table)).fetchall():
-            out["role"][role].setdefault(field + "s", []).append(name)
-    for record in out["role"].values():
-        for field in ("skills", "agents"):
-            if field in record:
-                record[field].sort()  # here, as collect() sorts: the server's collation may order differently
-    for record in out["crew"].values():
-        record["roles"] = []
-    for crew, role, member in connection.execute("SELECT crew, role, member FROM registry.crew_role").fetchall():
-        out["crew"][crew]["roles"].append({"role": role, "member": member})
-    for record in out["crew"].values():
-        record["roles"].sort(key=lambda entry: entry["role"])
-    return out
 
 
 def _links(kind: str, record: Dict[str, Any]) -> Iterator[Tuple[str, str, List[Tuple[str, ...]]]]:
@@ -393,29 +420,10 @@ def run(start: Path, env: Mapping[str, str] = os.environ, log=print) -> int:
         log("Not done: these files are invalid. %s\n%s" % (NOTHING, exc))
         return 1
     try:
-        found = pgconfig.uri(env)
-        uri = pgconfig.connection(found, env) if found else None
-    except pgconfig.ConfigError as exc:
-        log("Not done: %s" % exc)
-        return 1
-    if uri is None:
-        log("Not done: no database is connected yet. Run /postgres:setup, then run this again.")
-        return 1
-    pgconfig.add_driver_path(env)
-    try:
-        import psycopg
-    except ImportError:
-        log("Not done: the Postgres driver is not installed. Run /postgres:setup, then run this again.")
-        return 1
-    try:
-        with psycopg.connect(uri, connect_timeout=10, autocommit=True, client_encoding="utf8") as connection:
+        with store.session(env) as connection:
             counts, extra = load(connection, records)
-    except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName):
-        log(NO_TABLES)
-        return 1
-    except psycopg.Error as exc:
-        first = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
-        log("Not done: %s. %s" % (pgconfig.redact(first, uri).rstrip("."), NOTHING))
+    except store.Unavailable as exc:
+        log("Not done: %s %s" % (exc, NOTHING))
         return 1
     total = {what: sum(count[what] for count in counts.values()) for what in ("inserted", "updated", "unchanged")}
     line = "%(inserted)d inserted, %(updated)d updated, %(unchanged)d unchanged"

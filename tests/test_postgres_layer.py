@@ -315,6 +315,19 @@ class HardeningTests(unittest.TestCase):
             self.assertNotIn(SECRET, str(caught.exception))
         self.assertTrue(pgconfig.connection("postgresql://u:p%40ss%2Fw@ep-x.neon.tech/db", {}))  # encoded: fine
 
+    def test_libpq_is_always_given_a_string_it_reads_as_a_uri(self):
+        # else it reads the string as "key=value" settings and quotes its first word, with part of the password
+        for given in ("POSTGRESQL://u:a b@localhost/db", " postgresql://u:a b@localhost/db\n"):
+            self.assertEqual(pgconfig.connection(given, {}), "postgresql://u:a b@localhost/db")
+        self.assertEqual(pgconfig.connection("Postgres://u:p@h/db?sslmode=require", {}),
+                         "postgres://u:p@h/db?sslmode=require")
+        for bad in ("postgresql:/u:%s b@localhost/db", "postgresql:u:%s b@localhost/db",
+                    "postgresql://u:a%%zz\t%s@localhost/db", "postgresql://u:a\n%s@localhost/db",
+                    "postgresql://u:a\x00%s@localhost/db"):
+            with self.subTest(bad=bad), self.assertRaises(pgconfig.ConfigError) as caught:
+                pgconfig.connection(bad % SECRET, {})
+            self.assertNotIn(SECRET, str(caught.exception))
+
     def test_a_local_host_in_capitals_is_still_local(self):
         for local in ("postgresql://u:p@LOCALHOST/db", "postgresql://u:p@LocalHost:5432/db"):
             self.assertEqual(pgconfig.connection(local, {}), local)

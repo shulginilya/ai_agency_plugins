@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""The registry's records: skills, agents, roles and crews, each checked against its JSON Schema.
+"""The registry's records: skills, agents, roles and crews, each described by its JSON Schema.
 
-    registry.py check <skill|agent|role|crew> <file.json>
+    registry.py list <skill|agent|role|crew>            every record of a type, as JSON
+    registry.py get <skill|agent|role|crew> <name>      one record; a crew with its roles, skills and agents
+    registry.py check <skill|agent|role|crew> <file>    check a record file against its schema
 
-Exit 0 when the record is valid; exit 1 with each problem's field path (e.g. "/roles/0/member:
-required") when it is not. The schemas are plain draft 2020-12 files in ../schemas, so any JSON
+list and get read the database and change nothing (store.py has the contract): exit 0 with JSON on
+stdout, or exit 1 with the reason on stderr. check exits 0 when the record is valid, and 1 with each
+problem's field path (e.g. "/roles/0/member: required") when it is not. The schemas are plain draft 2020-12 files in ../schemas, so any JSON
 Schema tool can use them too. The tables they describe live in the Postgres schema `registry`
 (../migrations), applied by /postgres:setup.
 """
@@ -95,13 +98,34 @@ def printable(text: str) -> str:
     return text.encode(encoding, "backslashreplace").decode(encoding)
 
 
+def _read(kind: Optional[str], name: Optional[str], command: str) -> int:
+    import store  # here, not above: it imports this module
+    try:
+        found = store.list_records(kind) if command == "list" else store.get_record(kind, name)
+    except store.Refused as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except store.Unavailable as exc:
+        print("the registry cannot be read: %s" % exc, file=sys.stderr)
+        return 1
+    print(json.dumps(found, indent=2))  # ASCII only, so every console can print it
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("check", help="check one record file against its kind's schema")
     check.add_argument("kind", choices=KINDS)
     check.add_argument("file", type=Path)
+    for name, about in (("list", "print every record of a type"), ("get", "print one record")):
+        reader = sub.add_parser(name, help=about)
+        reader.add_argument("kind", metavar="type", nargs="?", help="one of %s" % ", ".join(KINDS))
+        if name == "get":
+            reader.add_argument("name", nargs="?", help="the record's exact name")
     args = parser.parse_args(argv)
+    if args.command != "check":
+        return _read(args.kind, getattr(args, "name", None), args.command)
     try:
         record = json.loads(args.file.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError) as exc:  # RecursionError: nested past what Python reads
