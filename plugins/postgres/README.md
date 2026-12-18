@@ -44,6 +44,43 @@ It loads every skill, agent, crew role and the crew, each checked first. If any 
 names the file and field and writes nothing. Run it again after a change: only what changed is
 written, and a record the repository no longer has is reported, never deleted.
 
+## Read it
+
+In a session, ask which skills, agents, roles or crews the registry holds: the plugin's MCP tools
+`list` (`type`) and `get` (`type`, `name`) answer. A script or another project runs:
+
+```bash
+python skills/registry/scripts/registry.py list skill
+python skills/registry/scripts/registry.py get crew default
+```
+
+Both give the same JSON. `<type>` is `skill`, `agent`, `role` or `crew`.
+
+```json
+{"api_version": 1, "type": "agent", "items": [{"name": "reviewer", "description": "Reviews a change."}]}
+```
+
+```json
+{
+  "api_version": 1,
+  "type": "crew",
+  "item": {"name": "default", "roles": [{"role": "developer", "member": "developer"}]},
+  "roles": [{"name": "developer", "title": "Developer", "skills": ["shipping"], "agents": ["implementer"]}],
+  "skills": [{"name": "shipping", "description": "Ships a change."}],
+  "agents": [{"name": "implementer", "description": "Builds one slice."}]
+}
+```
+
+- `list` gives `items`, by name; `[]` when there are none. `get` gives one `item`.
+- `get crew` adds the full records of the `roles` on it and of their `skills` and `agents`. No other
+  type has these three.
+- Every record matches its schema in `skills/registry/schemas/`. A field with no value is left out.
+- **Failures:** the script exits 1 with the reason on stderr and nothing on stdout; the tool returns
+  an error. An unknown type or name is always a failure, never an empty answer.
+- **Read-only:** each read is one read-only transaction, in which Postgres refuses any write.
+- `api_version` goes up only when a field is removed or changes its meaning. New fields may appear
+  without that, so ignore the ones you don't know.
+
 ## Use it from another plugin
 
 List the layer in your `plugin.json`:
@@ -60,5 +97,4 @@ calls: `pgconfig`, `pgmigrate` and `jsonschema_lite`.
 
 The epic is #252:
 
-- a read API (#256)
 - export and import (#257)

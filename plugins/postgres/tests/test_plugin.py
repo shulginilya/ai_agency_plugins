@@ -86,6 +86,9 @@ class AloneTests(unittest.TestCase):
                                   text=True, cwd=tmp, timeout=60)
             self.assertEqual(done.returncode, 1, done.stderr)
             self.assertIn("not inside the ai_agency_plugins repository", done.stdout)
+            done = subprocess.run([sys.executable, "-I", str(alone / "mcp" / "server.py")], capture_output=True,
+                                  text=True, cwd=tmp, timeout=60, input='{"id": 1, "method": "tools/list"}\n')
+            self.assertIn('"readOnlyHint": true', done.stdout, done.stderr)
             for script in ("pg_setup.py", "pgmigrate.py"):
                 done = subprocess.run([sys.executable, str(scripts / script), "--help"], capture_output=True,
                                       text=True, cwd=str(alone), timeout=60)

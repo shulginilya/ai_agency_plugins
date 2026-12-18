@@ -1,8 +1,8 @@
 {
   "name": "postgres",
   "displayName": "PostgreSQL layer",
-  "version": "0.3.0",
-  "description": "A PostgreSQL layer for the agency's Neon database that any plugin can use: one safe connection (TLS required, passwords never shown), its own Postgres driver, and a migrations runner that gives each plugin its own schema. Its registry holds the crew's skills, agents, roles and crew, loaded from the repository. Needs no other plugin. Use when the user asks to set up or connect the Postgres layer, load the registry, check which database the plugins use, or run a plugin's database migrations.",
+  "version": "0.4.0",
+  "description": "A PostgreSQL layer for the agency's Neon database that any plugin can use: one safe connection (TLS, passwords never shown), its own driver, and migrations that give each plugin its own schema. Its registry holds the crew's skills, agents, roles and crew, readable through a script and MCP tools. Needs no other plugin. Use when the user asks to set up or connect the Postgres layer, load the registry or look something up in it, check which database the plugins use, or run a plugin's migrations.",
   "author": {
     "name": "Ilya Shulgin",
     "email": "ishulgin8@gmail.com"
@@ -11,7 +11,7 @@
   "homepage": "https://github.com/shulginilya/ai_agency_plugins",
   "repository": "https://github.com/shulginilya/ai_agency_plugins",
   "shared_skills": ["postgres-layer", "project-env"],
-  "keywords": ["postgres", "neon", "database", "schema", "migrations"],
+  "keywords": ["postgres", "neon", "database", "schema", "migrations", "mcp", "registry"],
   "targets": {
     "exclude": [],
     "overrides": {}

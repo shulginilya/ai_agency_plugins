@@ -8,6 +8,7 @@ skip is a failure. Each test gets a database of its own, dropped afterwards.
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import shutil
@@ -24,6 +25,10 @@ sys.path.insert(0, str(SCRIPTS))
 import pg_setup  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture_repo as fixture  # noqa: E402
+sys.path.insert(0, str(ROOT / "plugins" / "postgres" / "skills" / "registry" / "scripts"))
+import registry  # noqa: E402
+import seed  # noqa: E402
+import store  # noqa: E402
 
 SERVER_URI = os.environ.get("AI_AGENCY_PG_TEST_URI")
 REQUIRED = bool(os.environ.get("AI_AGENCY_PG_TEST_REQUIRED"))
@@ -371,6 +376,132 @@ class SeedTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("/postgres:setup", result.stdout)
         self.assertNotIn("Traceback", result.stderr)
+
+
+@unittest.skipIf(REASON is not None, "database tests skipped: %s" % REASON)
+class ReadTests(unittest.TestCase):
+    """Reading the registry through the script and the MCP server (#256)."""
+
+    migrate = RegistryTests.migrate
+    seed = SeedTests.seed
+    seeded = SeedTests.seeded
+
+    def setUp(self):
+        SeedTests.setUp(self)
+        self.assertEqual(self.migrate().returncode, 0)
+
+    def script(self, *args):
+        return subprocess.run([sys.executable, str(REGISTRY.parent / "scripts" / "registry.py"), *args],
+                              capture_output=True, text=True, env=self.env, stdin=subprocess.DEVNULL, timeout=60)
+
+    def tool(self, command, **arguments):
+        message = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": {"name": command, "arguments": arguments}})
+        done = subprocess.run([sys.executable, str(ROOT / "plugins" / "postgres" / "mcp" / "server.py")],
+                              input=message + "\n", capture_output=True, text=True, env=self.env, timeout=60)
+        result = json.loads(done.stdout)["result"]
+        return result["isError"], result["content"][0]["text"]
+
+    def read(self, command, kind, *name):
+        """What the script prints, which the MCP tool must give too."""
+        done = self.script(command, kind, *name)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        data = json.loads(done.stdout)
+        is_error, text = self.tool(command, type=kind, **({"name": name[0]} if name else {}))
+        self.assertFalse(is_error, text)
+        self.assertEqual(json.loads(text), data)
+        self.assertEqual((data["api_version"], data["type"]), (1, kind))
+        return data
+
+    def test_list_gives_every_record_as_it_was_seeded_and_each_is_valid(self):
+        for repo in (self.repo, ROOT):
+            self.seeded(repo)
+        source = dict(seed.collect(self.repo))
+        for kind, records in seed.collect(ROOT).items():
+            source[kind] = dict(source[kind], **records)
+        for kind in registry.KINDS:
+            with self.subTest(kind=kind):
+                data = self.read("list", kind)
+                self.assertEqual(sorted(data), ["api_version", "items", "type"])
+                self.assertEqual(data["items"], [source[kind][name] for name in sorted(source[kind])])
+                for record in data["items"]:
+                    registry.validate(kind, record)
+
+    def test_get_gives_one_record(self):
+        self.seeded()
+        source = seed.collect(self.repo)
+        for kind, name in (("skill", "building"), ("agent", "implementer"), ("role", "developer")):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.read("get", kind, name),
+                                 {"api_version": 1, "type": kind, "item": source[kind][name]})
+
+    def test_get_crew_carries_its_roles_skills_and_agents_and_no_others(self):
+        fixture.roster(self.repo, {"qa": "off"})
+        self.seeded()
+        source = seed.collect(self.repo)
+        data = self.read("get", "crew", "default")
+        self.assertEqual(data["item"], source["crew"]["default"])
+        self.assertEqual(data["item"]["roles"], [{"role": "developer", "member": "developer"}])
+        self.assertEqual(data["roles"], [source["role"]["developer"]])
+        self.assertEqual(data["skills"], [source["skill"][name] for name in ("building", "tickets")])
+        self.assertEqual(data["agents"], [source["agent"]["implementer"]])
+        for field, kind in (("roles", "role"), ("skills", "skill"), ("agents", "agent")):
+            for record in data[field]:
+                registry.validate(kind, record)
+
+    def test_a_skill_two_roles_share_is_listed_once(self):
+        self.seeded()
+        names = [record["name"] for record in self.read("get", "crew", "default")["skills"]]
+        self.assertEqual(names, ["building", "testing", "tickets"])
+
+    def test_an_unknown_name_is_an_error_and_an_empty_registry_is_not(self):
+        self.assertEqual(self.read("list", "skill")["items"], [])
+        self.seeded()
+        for kind in registry.KINDS:
+            for name in ("nobody", "x' OR 'a'='a", "a\ud800"):
+                with self.subTest(kind=kind, name=name):
+                    is_error, text = self.tool("get", type=kind, name=name)
+                    self.assertTrue(is_error)
+                    self.assertIn("no %s named" % kind, text)
+        done = self.script("get", "skill", "nobody")
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn('no skill named "nobody"', done.stderr)
+
+    def test_text_outside_ascii_comes_back_as_it_was(self):
+        fixture.skill(self.repo, "qa", "testing", description="Tests \u2014 \U0001f600 \"quoted\"")
+        self.env["PYTHONIOENCODING"] = "ascii"
+        self.seeded()
+        self.assertEqual(self.read("get", "skill", "testing")["item"]["description"],
+                         "Tests \u2014 \U0001f600 \"quoted\"")
+
+    def test_without_the_tables_it_says_to_run_setup(self):
+        self.db.execute("DROP SCHEMA registry CASCADE")
+        done = self.script("list", "skill")
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("/postgres:setup", done.stderr)
+        is_error, text = self.tool("list", type="skill")
+        self.assertTrue(is_error)
+        self.assertIn("/postgres:setup", text)
+
+    def test_an_unreachable_database_is_reported_without_the_password(self):
+        self.env["AI_AGENCY_PG_URI"] = "postgresql://someone:%s@127.0.0.1:1/x" % SECRET
+        done = self.script("get", "skill", "building")
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        is_error, text = self.tool("get", type="skill", name="building")
+        self.assertTrue(is_error)
+        for message in (done.stderr, text):
+            self.assertIn("the registry cannot be read: ", message)
+            self.assertNotIn(SECRET, message)
+            self.assertNotIn("postgresql://", message)
+            self.assertNotIn("Traceback", message)
+
+    def test_the_database_refuses_a_write_on_the_connection_reads_use(self):
+        import psycopg
+        with self.assertRaises(store.Unavailable) as caught:
+            with store.reading(self.env) as connection:
+                connection.execute("INSERT INTO registry.crew (name) VALUES ('x')")
+        self.assertIsInstance(caught.exception.__cause__, psycopg.errors.ReadOnlySqlTransaction)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM registry.crew").fetchone()[0], 0)
 
 
 if __name__ == "__main__":

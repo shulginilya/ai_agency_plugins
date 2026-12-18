@@ -97,6 +97,7 @@ class SourceTests(unittest.TestCase):
         path = "plugins/qa/skills/testing/SKILL.md"
         for lines, field in (("description: >\n  x\n", "/description: "), ('description: "\\x41"\n', "/description: "),
                              ("description: 'x\n", "/description: "),
+                             ("description: x\nlicense: %s%s\n" % ("[" * 2000, "]" * 2000), "/license: "),
                              ('description: x\nmetadata:\n  version: "1\n', "/metadata/version: "),
                              ("description: x\nmetadata:\n  version: 1\n  up:\n    version: 2\n", "/metadata: "),
                              ('description: x\nmetadata: "0.1"\n', "/metadata: expected an object"),
@@ -111,8 +112,27 @@ class SourceTests(unittest.TestCase):
 
     def test_a_tool_keeps_the_commas_in_its_parentheses(self):
         fixture.write(self.root / "plugins/qa/agents/runner.md",
-                      "---\nname: runner\ndescription: Runs.\ntools: Bash(a, b), Read\n---\n")
-        self.assertEqual(seed.collect(self.root)["agent"]["runner"]["tools"], ["Bash(a, b)", "Read"])
+                      "---\nname: runner\ndescription: Runs.\ntools: Bash(a, f(b)), Read\n---\n")
+        self.assertEqual(seed.collect(self.root)["agent"]["runner"]["tools"], ["Bash(a, f(b))", "Read"])
+        self.assertEqual(seed.frontmatter('---\ntools: [Bash(a, b), "Read"]\n---\n'), {"tools": ["Bash(a, b)", "Read"]})
+
+    def test_a_value_that_is_only_a_comment_is_empty(self):
+        self.assertEqual(seed.frontmatter("---\nmodel: # inherit\nmetadata: # note\n  version: 1 # one\n  up: # none\n---\n"),
+                         {"model": None, "metadata": {"version": "1", "up": None}})
+        fixture.write(self.root / "plugins/qa/agents/runner.md",
+                      "---\nname: runner\ndescription: Runs.\nmodel: # inherit\n---\n")
+        self.assertNotIn("model", seed.collect(self.root)["agent"]["runner"])
+
+    def test_blocks_may_be_indented_differently(self):
+        self.assertEqual(seed.frontmatter("---\ntools:\n- a\nm:\n    x: 1\n---\n"), {"tools": ["a"], "m": {"x": "1"}})
+
+    def test_a_member_whose_name_the_registry_refuses_is_named_where_it_is_given(self):
+        fixture.manifest(self.root, "Bad_QA", crew={"role": "qa"})
+        fixture.roster(self.root, {"qa": "Bad_QA"})
+        self.refused(".claude/crew.json: /roles/qa: ")
+        (self.root / ".claude/crew.json").unlink()
+        fixture.members(self.root, {"roles": {"qa": {"title": "QA", "default": "Bad_QA"}}})
+        self.refused("members.json: /roles/qa/default: ")
 
     def test_a_role_is_validated_and_named_in_the_problem(self):
         for role, info, field in (("qa", {"title": "", "default": "qa"}, "/roles/qa/title"),
