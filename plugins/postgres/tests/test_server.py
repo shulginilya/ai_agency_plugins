@@ -153,6 +153,7 @@ class ContractTests(unittest.TestCase):
         for part in ("## Read it", '"api_version": 1', '"items"', '"item"', "registry.py list", "registry.py get"):
             self.assertIn(part, text)
         examples = [json.loads(block) for block in re.findall(r"```json\n(\{.*?)```", text, re.S)]
+        examples = [example for example in examples if "api_version" in example]  # test_transfer.py has the file's
         self.assertEqual([sorted(example) for example in examples], [
             ["api_version", "items", "type"], ["agents", "api_version", "item", "roles", "skills", "type"]])
         for record in examples[0]["items"]:

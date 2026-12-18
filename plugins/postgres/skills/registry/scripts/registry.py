@@ -79,16 +79,21 @@ def _repeats(kind: str, record: Dict[str, Any], out: List[str]) -> None:
             seen.add(value)
 
 
+def problems(kind: str, record: Any) -> List[str]:
+    """Each way record is not a valid one of its kind, as "<field path>: <problem>"; [] when it is. It must match
+    the kind's JSON Schema, and also hold nothing a registry table would refuse (a NUL, a repeated link)."""
+    out = jsonschema_lite.errors(schema(kind), record)
+    if not out:
+        _nul(record, "", out)
+        _repeats(kind, record, out)
+    return out
+
+
 def validate(kind: str, record: Any) -> None:
-    """Raise Invalid, naming each field path, when record is not a valid one of its kind: it must match the
-    kind's JSON Schema, and also hold nothing a registry table would refuse (a NUL, a repeated link)."""
-    definition = schema(kind)
-    jsonschema_lite.validate(definition, record)
-    problems: List[str] = []
-    _nul(record, "", problems)
-    _repeats(kind, record, problems)
-    if problems:
-        raise Invalid("%s: %s" % (definition.get("title", kind), "; ".join(problems)))
+    """Raise Invalid, naming each field path, when record is not a valid one of its kind."""
+    found = problems(kind, record)
+    if found:
+        raise Invalid("%s: %s" % (schema(kind).get("title", kind), "; ".join(found)))
 
 
 def printable(text: str) -> str:

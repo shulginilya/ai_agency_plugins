@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -30,6 +31,7 @@ sys.path.insert(0, str(ROOT / "plugins" / "postgres" / "skills" / "registry" / "
 import registry  # noqa: E402
 import seed  # noqa: E402
 import store  # noqa: E402
+import transfer  # noqa: E402
 
 SERVER_URI = os.environ.get("AI_AGENCY_PG_TEST_URI")
 REQUIRED = bool(os.environ.get("AI_AGENCY_PG_TEST_REQUIRED"))
@@ -503,7 +505,9 @@ class ReadTests(unittest.TestCase):
 
     def test_a_message_that_quotes_the_whole_connection_string_does_not_show_it(self):
         import psycopg
-        uri = self.env["AI_AGENCY_PG_URI"] = "postgresql://someone:%s@localhost:1/x" % SECRET
+        given = self.env["AI_AGENCY_PG_URI"] = "POSTGRESQL://someone:%s@localhost:1/x" % SECRET
+        uri = store.pgconfig.connection(given, {})  # as it is given to libpq, which is what libpq quotes
+        self.assertNotEqual(uri, given)
         error = psycopg.OperationalError('unexpected character in URI: "%s"' % uri)
         with mock.patch.object(psycopg, "connect", side_effect=error), self.assertRaises(store.Unavailable) as caught:
             store.list_records("skill", self.env)
@@ -547,6 +551,307 @@ class ReadTests(unittest.TestCase):
                 connection.execute("INSERT INTO registry.crew (name) VALUES ('x')")
         self.assertIsInstance(caught.exception.__cause__, psycopg.errors.ReadOnlySqlTransaction)
         self.assertEqual(self.db.execute("SELECT count(*) FROM registry.crew").fetchone()[0], 0)
+
+
+@unittest.skipIf(REASON is not None, "database tests skipped: %s" % REASON)
+class TransferTests(unittest.TestCase):
+    """Exporting the registry to a file and importing it (#257)."""
+
+    migrate = RegistryTests.migrate
+    seed = SeedTests.seed
+    seeded = SeedTests.seeded
+
+    def setUp(self):
+        SeedTests.setUp(self)
+        self.assertEqual(self.migrate().returncode, 0)
+        self.out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.out, True)
+        self.file = self.out / "crew-default.json"
+
+    def transfer(self, *args):
+        return subprocess.run([sys.executable, str(REGISTRY.parent / "scripts" / "transfer.py"), *map(str, args)],
+                              capture_output=True, text=True, env=self.env, stdin=subprocess.DEVNULL, timeout=60,
+                              cwd=str(self.out))
+
+    def exported(self, *args):
+        done = self.transfer("export", *args)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done.stdout
+
+    def preview(self, *args):
+        """What an import would do, and the code that approves it."""
+        before = self.everything()
+        done = self.transfer("import", self.file, *args)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.everything(), before)
+        self.assertIn("Nothing was written", done.stdout)
+        last = done.stdout.strip().splitlines()[-1]
+        return done.stdout, last.split("--approved ")[1].split()[0] if "--approved " in last else None
+
+    def refused(self, *args):
+        before = self.everything()
+        done = self.transfer(*args)
+        self.assertEqual((done.returncode, done.stderr), (1, ""), done.stdout)
+        self.assertTrue(done.stdout.startswith("Not done: "), done.stdout)
+        self.assertEqual(self.everything(), before)
+        return done.stdout
+
+    def everything(self):
+        """Every row of every table, when each was written aside."""
+        columns = dict(store.COLUMNS, crew_role=("crew", "role", "member"), role_skill=("role", "skill"),
+                       role_agent=("role", "agent"))
+        return {table: sorted(self.db.execute("SELECT %s FROM registry.%s" % (", ".join(names), table)).fetchall(), key=str)
+                for table, names in columns.items()}
+
+    def emptied(self):
+        self.db.execute("TRUNCATE registry.skill, registry.agent, registry.role, registry.crew CASCADE")
+
+    def test_a_crew_imported_into_an_empty_registry_gives_the_same_rows(self):
+        self.seeded()
+        self.db.execute("DELETE FROM registry.skill WHERE name IN ('crew-workflow', 'other-testing')")
+        self.db.execute("DELETE FROM registry.agent WHERE name = 'checker'")  # what the crew does not use
+        self.db.execute("UPDATE registry.skill SET description = %s WHERE name = 'testing'", ("T \u2014 \U0001f600 \"q\"\nx",))
+        self.db.execute("UPDATE registry.agent SET tools = '{\"Bash(a, b)\",Read}'")
+        before = self.everything()
+        self.assertTrue(all(before.values()), before)
+        self.assertIn("crew-default.json", self.exported("crew", "default"))
+        self.emptied()
+        out, code = self.preview()
+        self.assertIn("insert  crew default", out)
+        self.assertIn("insert  skill testing", out)
+        done = self.transfer("import", self.file, "--approved", code)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.everything(), before)
+        out, code = self.preview()
+        self.assertIn("0 to insert, 0 to update, 0 skipped, %d unchanged" % sum(
+            len(before[kind]) for kind in registry.KINDS), out)
+        self.assertIsNone(code)
+
+    def test_this_repositorys_own_crew_goes_through(self):
+        self.seeded(ROOT)
+        self.exported("crew", "default")
+        self.emptied()
+        code = self.preview()[1]
+        self.assertEqual(self.transfer("import", self.file, "--approved", code).returncode, 0)
+        again = self.out / "again.json"
+        self.exported("crew", "default", again)
+        self.assertEqual(again.read_bytes(), self.file.read_bytes())
+
+    def test_each_export_holds_what_it_references_and_no_more(self):
+        self.seeded()
+        source = seed.collect(self.repo)
+        for kind, name, expected in (
+                ("crew", "default", (["building", "testing", "tickets"], ["implementer"], ["developer", "qa"], ["default"])),
+                ("role", "developer", (["building", "tickets"], ["implementer"], ["developer"], [])),
+                ("skill", "testing", (["testing"], [], [], [])), ("agent", "checker", ([], ["checker"], [], []))):
+            with self.subTest(kind=kind):
+                self.exported(kind, name)
+                data = json.loads((self.out / ("%s-%s.json" % (kind, name))).read_text(encoding="utf-8"))
+                self.assertEqual((data["format_version"], data["type"], data["name"]), (1, kind, name))
+                for one, names in zip(registry.KINDS, expected):
+                    self.assertEqual(data[one + "s"], [source[one][each] for each in names])
+                    for record in data[one + "s"]:
+                        registry.validate(one, record)
+
+    def test_an_export_never_replaces_a_file_nor_leaves_one_behind(self):
+        self.seeded()
+        self.file.write_text("mine", encoding="utf-8")
+        self.assertIn("already exists", self.refused("export", "crew", "default"))
+        self.assertEqual(self.file.read_text(encoding="utf-8"), "mine")
+        self.assertIn('no crew named "nobody"', self.refused("export", "crew", "nobody", self.out / "x.json"))
+        self.refused("export", "crew", "default", self.out / "no" / "folder.json")
+        self.assertEqual(os.listdir(str(self.out)), ["crew-default.json"])
+
+    def test_a_record_holding_a_secret_is_named_and_nothing_is_exported(self):
+        self.seeded()
+        self.db.execute("UPDATE registry.skill SET description = %s WHERE name = 'testing'",
+                        ("Log in with postgresql://me:%s@h/db" % SECRET,))
+        out = self.refused("export", "crew", "default")
+        self.assertIn("skill testing: /description", out)
+        self.assertNotIn(SECRET, out)
+        self.assertEqual(os.listdir(str(self.out)), [])
+        self.exported("skill", "building")  # one it does not touch
+
+    def test_the_password_of_the_database_itself_is_never_exported(self):
+        records = {"skill": {"a": {"name": "a", "description": "it is My-Pa55word."}}, "agent": {}, "role": {}, "crew": {}}
+        env = dict(self.env, AI_AGENCY_PG_URI="postgresql://u:My-Pa55word@h/db")
+        with mock.patch.object(store, "reading"), mock.patch.object(store, "stored", return_value=records), \
+                self.assertRaises(transfer.Refused) as caught:
+            transfer.export("skill", "a", self.out / "a.json", env)
+        self.assertNotIn("My-Pa55word", str(caught.exception))
+        self.assertEqual(os.listdir(str(self.out)), [])
+
+    def test_a_stored_record_its_schema_refuses_is_not_exported(self):
+        self.seeded()
+        self.db.execute("UPDATE registry.agent SET tools = '{\"\"}' WHERE name = 'implementer'")  # the table takes it
+        self.assertIn("/agents/0/tools/0", self.refused("export", "crew", "default"))
+        self.assertEqual(os.listdir(str(self.out)), [])
+
+    def test_a_write_that_fails_leaves_no_file_and_deletes_it_only_once_closed(self):
+        self.seeded()
+        real, opened = open, []
+
+        def failing(*args, **kwargs):
+            out = real(*args, **kwargs)
+            if "x" in args[1:2]:
+                opened.append(out)
+                out.write = mock.Mock(side_effect=OSError(28, "full"))
+            return out
+
+        def unlink(path, real=os.unlink):  # as on Windows, which refuses to delete an open file
+            self.assertTrue(opened[0].closed)
+            real(path)
+        with mock.patch("builtins.open", failing), mock.patch.object(os, "unlink", unlink), \
+                self.assertRaises(transfer.Refused):
+            transfer.export("skill", "building", self.out / "a.json", self.env)
+        self.assertEqual((len(opened), os.listdir(str(self.out))), (1, []))
+
+    def test_a_field_only_the_registry_has_is_an_update_that_clears_it(self):
+        self.seeded()
+        self.db.execute("UPDATE registry.role SET description = NULL WHERE name = 'qa'")
+        self.exported("crew", "default")
+        wanted = self.everything()
+        self.db.execute("UPDATE registry.role SET description = 'Local.' WHERE name = 'qa'")
+        out, code = self.preview()
+        self.assertIn("update  role qa (description)\n", out)
+        self.assertIn("description: Local. -> (none)\n", out)
+        self.assertEqual(self.transfer("import", self.file, "--approved", code).returncode, 0)
+        self.assertEqual(self.everything(), wanted)
+
+    def test_the_preview_shows_the_text_that_is_approved(self):
+        self.seeded()
+        self.exported("crew", "default")
+        self.db.execute("DELETE FROM registry.agent WHERE name = 'implementer'")
+        self.db.execute("UPDATE registry.crew_role SET member = 'old' WHERE role = 'qa'")
+        data = json.loads(self.file.read_text(encoding="utf-8"))
+        data["skills"][0]["description"] = "New\n\x1b[31m" + "x" * 500
+        self.file.write_text(json.dumps(data), encoding="utf-8")
+        out = self.preview()[0]
+        self.assertIn("      description: Does one pass: reads only.\n", out)
+        self.assertIn("      tools: Read, Grep\n", out)
+        self.assertIn("      roles: developer=developer, qa=old -> developer=developer, qa=qa\n", out)
+        self.assertIn("      description: Does a thing. -> New\\u000a\\u001b[31mxxx", out)
+        self.assertIn("more characters: read the file)\n", out)
+
+    def test_the_preview_names_each_change_and_approval_makes_it(self):
+        self.seeded()
+        self.exported("crew", "default")
+        wanted = self.everything()
+        self.db.execute("DELETE FROM registry.skill WHERE name = 'building'")
+        self.db.execute("UPDATE registry.role SET title = 'Other' WHERE name = 'qa'")
+        self.db.execute("DELETE FROM registry.role_agent")
+        self.db.execute("INSERT INTO registry.skill (name, description) VALUES ('mine', 'Kept.')")
+        out, code = self.preview()
+        self.assertIn("insert  skill building\n", out)
+        self.assertIn("update  role developer (agents, skills)\n", out)
+        self.assertIn("update  role qa (title)\n", out)
+        self.assertIn("1 to insert, 2 to update, 0 skipped, 4 unchanged", out)
+        done = self.transfer("import", self.file, "--approved", code)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("1 inserted, 2 updated, 0 skipped, 4 unchanged", done.stdout)
+        now = self.everything()
+        now["skill"] = [row for row in now["skill"] if row[0] != "mine"]  # what the file does not hold stays
+        self.assertEqual(now, wanted)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM registry.skill WHERE name = 'mine'").fetchone(), (1,))
+
+    def test_approval_is_for_exactly_what_was_listed(self):
+        self.seeded()
+        self.exported("crew", "default")
+        self.db.execute("UPDATE registry.role SET title = 'Other' WHERE name = 'qa'")
+        _, code = self.preview()
+        self.assertIn("preview", self.refused("import", self.file, "--approved", "000000000000"))
+        self.assertIn("preview", self.refused("import", self.file, "--approved", ""))
+        self.assertIn("preview", self.refused("import", self.file, "--approved", code, "--skip", "role/qa"))
+        self.db.execute("UPDATE registry.role SET title = 'Third' WHERE name = 'qa'")  # still an update of the title
+        self.assertIn("preview", self.refused("import", self.file, "--approved", code))
+        self.db.execute("UPDATE registry.role SET title = 'Other' WHERE name = 'qa'")
+        data = json.loads(self.file.read_text(encoding="utf-8"))
+        data["roles"][1]["title"] = "Changed"
+        self.file.write_text(json.dumps(data), encoding="utf-8")
+        self.assertIn("preview", self.refused("import", self.file, "--approved", code))
+
+    def test_a_skipped_record_is_left_as_it_is(self):
+        self.seeded()
+        self.exported("crew", "default")
+        self.db.execute("UPDATE registry.role SET title = 'Mine' WHERE name = 'qa'")
+        self.db.execute("UPDATE registry.role SET title = 'Other' WHERE name = 'developer'")
+        out, code = self.preview("--skip", "role/qa")
+        self.assertIn("skip    role qa\n", out)
+        done = self.transfer("import", self.file, "--skip", "role/qa", "--approved", code)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.db.execute("SELECT title FROM registry.role ORDER BY name").fetchall(),
+                         [("Developer",), ("Mine",)])
+
+    def test_a_skip_that_cannot_be_done_is_refused(self):
+        self.seeded()
+        self.exported("crew", "default")
+        self.assertIn("role/nobody", self.refused("import", self.file, "--skip", "role/nobody"))
+        self.assertIn("building", self.refused("import", self.file, "--skip", "building"))
+        self.emptied()
+        for skip, needs in (("skill/tickets", "role developer"), ("agent/implementer", "role developer"),
+                            ("role/qa", "crew default")):
+            with self.subTest(skip=skip):
+                out = self.refused("import", self.file, "--skip", skip)
+                self.assertIn(needs, out)
+                self.assertIn(skip.replace("/", " "), out)
+
+    def test_a_bad_file_writes_nothing(self):
+        self.seeded()
+        self.exported("crew", "default")
+        good = json.loads(self.file.read_text(encoding="utf-8"))
+        self.emptied()
+        code = self.preview()[1]
+        for bad, named in ((dict(good, format_version=2), "/format_version"),
+                           (dict(good, skills=good["skills"][1:]), "/roles/0/skills/0"),
+                           (dict(good, crews=[{"name": "default"}]), "/crews/0/roles: required")):
+            with self.subTest(named=named):
+                self.file.write_text(json.dumps(bad), encoding="utf-8")
+                self.assertIn(named, self.refused("import", self.file))
+                self.assertIn(named, self.refused("import", self.file, "--approved", code))
+
+    def test_a_write_that_fails_part_way_leaves_nothing_behind(self):
+        self.seeded()
+        self.exported("crew", "default")
+        self.emptied()
+        code = self.preview()[1]
+        self.db.execute("ALTER TABLE registry.crew ADD CONSTRAINT no_crew CHECK (name <> 'default')")
+        self.refused("import", self.file, "--approved", code)
+
+    def test_an_import_waits_for_a_seed_that_is_running_and_then_sees_what_it_wrote(self):
+        self.seeded()
+        self.exported("crew", "default")
+        self.db.execute("UPDATE registry.role SET title = 'Other' WHERE name = 'qa'")
+        code = self.preview()[1]
+        import psycopg
+        with psycopg.connect(self.uri) as other:
+            store.lock(other)
+            running = subprocess.Popen([sys.executable, str(REGISTRY.parent / "scripts" / "transfer.py"), "import",
+                                        str(self.file), "--approved", code], env=self.env, stdout=subprocess.DEVNULL)
+            self.addCleanup(running.kill)
+            for _ in range(100):
+                if self.db.execute("SELECT count(*) FROM pg_locks JOIN pg_database d ON d.oid = database WHERE "
+                                   "locktype = 'advisory' AND NOT granted AND datname = %s", (self.name,)).fetchone()[0]:
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail("the import did not wait")
+            other.execute("UPDATE registry.role SET title = 'Third' WHERE name = 'qa'")
+        self.assertEqual(running.wait(30), 1)  # not what was approved any more
+        self.assertEqual(self.db.execute("SELECT title FROM registry.role WHERE name = 'qa'").fetchone(), ("Third",))
+
+    def test_without_the_tables_or_a_database_it_says_so_and_shows_no_password(self):
+        self.seeded()
+        self.exported("crew", "default")
+        self.db.execute("DROP SCHEMA registry CASCADE")
+        for args in (("import", self.file), ("export", "skill", "building")):
+            done = self.transfer(*args)
+            self.assertEqual((done.returncode, done.stderr), (1, ""))
+            self.assertIn("/postgres:setup", done.stdout)
+        self.env["AI_AGENCY_PG_URI"] = "postgresql://someone:%s@127.0.0.1:1/x" % SECRET
+        for args in (("import", self.file), ("export", "skill", "building")):
+            done = self.transfer(*args)
+            self.assertEqual((done.returncode, done.stderr), (1, ""))
+            self.assertNotIn(SECRET, done.stdout)
 
 
 if __name__ == "__main__":

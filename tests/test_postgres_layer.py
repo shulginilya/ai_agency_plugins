@@ -323,10 +323,52 @@ class HardeningTests(unittest.TestCase):
                          "postgres://u:p@h/db?sslmode=require")
         for bad in ("postgresql:/u:%s b@localhost/db", "postgresql:u:%s b@localhost/db",
                     "postgresql://u:a%%zz\t%s@localhost/db", "postgresql://u:a\n%s@localhost/db",
-                    "postgresql://u:a\x00%s@localhost/db"):
+                    "postgresql://u:a\x00%s@localhost/db", "postgresql://u:a\r%s@localhost/db",
+                    "postgresql://u:a\x0b%s@localhost/db"):
             with self.subTest(bad=bad), self.assertRaises(pgconfig.ConfigError) as caught:
                 pgconfig.connection(bad % SECRET, {})
             self.assertNotIn(SECRET, str(caught.exception))
+
+    def test_a_percent_that_is_no_escape_is_refused_without_quoting_it(self):
+        # libpq quotes such a word back, and a string cut off before its @host has no password redact() knows
+        for bad in ("postgresql://owner:%%zz%s", "postgresql://owner:%%zz%s@localhost/db", "postgresql://u:%%2%s",
+                    "postgresql://u:p@h/%%00%s", "postgresql://u:p@h/db?password=%%zz%s", "postgresql://u:p%s%%"):
+            with self.subTest(bad=bad), self.assertRaises(pgconfig.ConfigError) as caught:
+                pgconfig.connection(bad % ("x" + SECRET), {})
+            self.assertNotIn(SECRET, str(caught.exception))
+            self.assertIn("%25", str(caught.exception))
+        self.assertTrue(pgconfig.connection("postgresql://u:p%25%2f%2F@localhost/db", {}))
+
+    def test_a_port_that_is_not_a_number_is_refused_without_quoting_it(self):
+        # a string cut off before its @host: the password is where the port goes, and libpq quotes a bad port
+        for bad in ("postgresql://localhost:%s", "postgresql://owner:%s/db", "postgresql://u:p@h:%s/db",
+                    "postgresql://u:p@a:1,b:%s/db", "postgresql://u:p@[::1]:%s/db", "postgresql://u:p@[::1]%s/db"):
+            with self.subTest(bad=bad), self.assertRaises(pgconfig.ConfigError) as caught:
+                pgconfig.connection(bad % SECRET, {})
+            self.assertNotIn(SECRET, str(caught.exception))
+        for good in ("postgresql://u:p@localhost:5432/db", "postgresql://u:p@localhost:/db", "postgresql://[::1]:5432/db",
+                     "postgresql://[::1]/db", "postgresql://localhost:1,127.0.0.1:2/db"):
+            self.assertEqual(pgconfig.connection(good, {}), good)
+
+    def test_a_setting_or_port_libpq_would_quote_back_is_refused(self):
+        # a raw & or ? in the password, or a string cut off before its @host whose password is all digits
+        for bad in ("postgresql://u@localhost/db?password=ab&%s", "postgresql://owner:54?%s",
+                    "postgresql://u:p@h/db?password=ab=%s", "postgresql://localhost:94837261?user=%s",
+                    "postgresql://localhost:0?user=%s"):
+            with self.subTest(bad=bad), self.assertRaises(pgconfig.ConfigError) as caught:
+                pgconfig.connection(bad % SECRET, {})
+            for part in (SECRET, "94837261"):
+                self.assertNotIn(part, str(caught.exception))
+        self.assertTrue(pgconfig.connection("postgresql://u:p@localhost:65535/db?a=1&&b=", {}))
+
+    def test_the_settings_are_added_to_the_string_as_it_is_written(self):
+        tls = "sslmode=require&channel_binding=require"
+        for given, expected in (("postgresql:///db?host=ep.neon.tech&user=u", "postgresql:///db?host=ep.neon.tech&user=u&" + tls),
+                                ("postgresql://?host=ep.neon.tech", "postgresql://?host=ep.neon.tech&" + tls),
+                                ("postgresql://u:p@h/db?", "postgresql://u:p@h/db?" + tls),
+                                ("postgresql://u:p@h/db?sslmode=&a=x+y", "postgresql://u:p@h/db?a=x+y&" + tls)):
+            with self.subTest(given=given):
+                self.assertEqual(pgconfig.connection(given, {}), expected)
 
     def test_a_local_host_in_capitals_is_still_local(self):
         for local in ("postgresql://u:p@LOCALHOST/db", "postgresql://u:p@LocalHost:5432/db"):

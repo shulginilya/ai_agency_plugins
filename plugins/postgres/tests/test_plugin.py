@@ -61,6 +61,19 @@ class ManifestTests(unittest.TestCase):
         self.assertIn('python "{{PLUGIN_ROOT}}/skills/registry/scripts/seed.py"', text)
         self.assertIn("/postgres:setup", text)
 
+    def test_export_never_gets_past_a_refusal(self):
+        text = " ".join((PLUGIN / "commands" / "export.md").read_text(encoding="utf-8").split())
+        self.assertIn('python "{{PLUGIN_ROOT}}/skills/registry/scripts/transfer.py" export', text)
+        self.assertIn("Never delete, move or overwrite a file", text)
+
+    def test_import_previews_and_waits_for_a_yes_before_it_writes(self):
+        text = " ".join((PLUGIN / "commands" / "import.md").read_text(encoding="utf-8").split())
+        preview = text.index('python "{{PLUGIN_ROOT}}/skills/registry/scripts/transfer.py" import <file>')
+        self.assertIn("Never add `--approved` to this run", text)
+        self.assertLess(preview, text.index("Wait for the answer"))
+        self.assertLess(text.index("Wait for the answer"), text.index("Only after a yes"))
+        self.assertLess(text.index("Only after a yes"), text.index("with `--approved <code>`"))
+
 
 class AloneTests(unittest.TestCase):
     def test_the_built_bundle_works_copied_alone(self):
@@ -74,7 +87,8 @@ class AloneTests(unittest.TestCase):
                 self.assertTrue((scripts / name).is_file(), name)
             self.assertTrue((alone / "skills" / "project-env" / "scripts" / "envfile.py").is_file())
             registry = alone / "skills" / "registry"
-            for name in ("SKILL.md", "scripts/registry.py", "scripts/seed.py", "migrations/0001_registry.sql", "schemas/skill.json",
+            for name in ("SKILL.md", "scripts/registry.py", "scripts/seed.py", "scripts/transfer.py",
+                         "schemas/export.json", "migrations/0001_registry.sql", "schemas/skill.json",
                          "schemas/agent.json", "schemas/role.json", "schemas/crew.json"):
                 self.assertTrue((registry / name).is_file(), name)
             record = Path(tmp) / "skill.json"
@@ -86,6 +100,10 @@ class AloneTests(unittest.TestCase):
                                   text=True, cwd=tmp, timeout=60)
             self.assertEqual(done.returncode, 1, done.stderr)
             self.assertIn("not inside the ai_agency_plugins repository", done.stdout)
+            done = subprocess.run([sys.executable, "-I", str(registry / "scripts" / "transfer.py"), "import",
+                                   str(record)], capture_output=True, text=True, cwd=tmp, timeout=60)
+            self.assertEqual((done.returncode, done.stderr), (1, ""))
+            self.assertIn("/format_version: required", done.stdout)
             done = subprocess.run([sys.executable, "-I", str(alone / "mcp" / "server.py")], capture_output=True,
                                   text=True, cwd=tmp, timeout=60, input='{"id": 1, "method": "tools/list"}\n')
             self.assertIn('"readOnlyHint": true', done.stdout, done.stderr)

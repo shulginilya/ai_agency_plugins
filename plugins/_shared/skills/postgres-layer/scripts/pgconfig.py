@@ -16,7 +16,7 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
-from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 ENV_URI = "AI_AGENCY_PG_URI"
 SCHEMES = ("postgresql", "postgres")
@@ -172,6 +172,9 @@ def connection(uri: str, env: Mapping[str, str] = os.environ) -> str:
     except ValueError:
         raise ConfigError("the connection string cannot be read")
     uri = scheme + uri[len(scheme):]
+    if re.search(r"%(?![0-9A-Fa-f]{2})|%00", uri):  # libpq quotes such a word back, which may be the password
+        raise ConfigError("a % in the connection string must be percent-encoded (%25): copy the string from the "
+                          "Neon console as it is")
     if scheme not in SCHEMES or not uri.startswith(scheme + "://"):
         # libpq knows a URI by these exact letters; any other string it reads as "key=value" settings, and quotes
         # its first word back, with part of the password
@@ -184,6 +187,16 @@ def connection(uri: str, env: Mapping[str, str] = os.environ) -> str:
         # quote part of the password back as a host
         raise ConfigError("a ?, #, @ or / in the user name or password must be percent-encoded (%3F, %23, %40, %2F): "
                           "copy the string from the Neon console as it is")
+    for entry in parts.netloc.rsplit("@", 1)[-1].split(","):
+        found = re.match(r"(?:\[[^\]]*\]|[^:\[\]]*)(?::([0-9]*))?\Z", entry)
+        if not found or (found.group(1) and not 1 <= int(found.group(1)[:9]) <= 65535):
+            # a string cut off before its @host has the password here, and libpq quotes a bad port back
+            raise ConfigError("the host in the connection string cannot be read, or its port is not one: copy "
+                              "the string from the Neon console as it is")
+    if any(item and item.count("=") != 1 for item in parts.query.split("&")):  # libpq quotes such an item back
+        raise ConfigError("each setting after the ? in the connection string must be name=value, and a ?, & or = in "
+                          "a password must be percent-encoded (%3F, %26, %3D): copy the string from the Neon console "
+                          "as it is")
     query = parse_qsl(parts.query, keep_blank_values=True)
     hosts = _hosts(parts, query, env)
     if not hosts or all(_local(host) for host in hosts):
@@ -194,20 +207,26 @@ def connection(uri: str, env: Mapping[str, str] = os.environ) -> str:
     added = [key for key in ("sslmode", "channel_binding") if key not in named]
     # the settings as written, never decoded and encoded again: libpq reads a + as a plus, not a space
     kept = [item for item in parts.query.split("&") if item and item.split("=", 1)[0] not in added]
-    return urlunsplit(parts._replace(query="&".join(kept + ["%s=require" % key for key in added])))
+    # added to the string itself: urlunsplit would drop the // of one that names no host before its ?
+    return uri.split("?", 1)[0] + "?" + "&".join(kept + ["%s=require" % key for key in added])
+
+
+def passwords(connection: str) -> List[str]:
+    """Every form of the connection's own password: its user:password@ and any password= setting, each as
+    written and decoded. [] when there is none, or the string cannot be read."""
+    try:
+        parts = urlsplit(connection)
+        found = [parts.password] + re.findall(r"(?:^|&)password=([^&]*)", parts.query)
+    except ValueError:
+        return []
+    return [form for password in found if password
+            for form in sorted({password, unquote(password)}, key=len, reverse=True)]
 
 
 def redact(text: str, connection: Optional[str] = None) -> str:
     """The text with connection-string passwords removed: the connection's own password wherever it is quoted,
     as written and decoded, and any user:password@ in the text."""
     if connection:
-        try:
-            parts = urlsplit(connection)
-            # the user:password@ form, and a password= setting both as written and decoded
-            passwords = [parts.password] + re.findall(r"(?:^|&)password=([^&]*)", parts.query)
-        except ValueError:
-            passwords = []
-        for password in filter(None, passwords):
-            for form in sorted({password, unquote(password)}, key=len, reverse=True):
-                text = text.replace(form, "***")
+        for password in passwords(connection):
+            text = text.replace(password, "***")
     return re.sub(r"(://[^\s/:@]*:)[^\s/]*@", r"\1***@", text)

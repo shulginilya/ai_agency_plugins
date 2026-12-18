@@ -133,6 +133,7 @@ class SourceTests(unittest.TestCase):
             seed.frontmatter("---\na: [a (b, c]\nb: [a), b]\nc: [the \"x, y]\nd: ['x, (y', z]\nm:\n  tools: [a (b, c]\n---\n"),
             {"a": ["a (b", "c"], "b": ["a)", "b"], "c": ['the "x', "y"], "d": ["x, (y", "z"],
              "m": {"tools": ["a (b", "c"]}})
+        self.assertEqual(seed.frontmatter('---\na: [z, "x, y"]\n---\n'), {"a": ["z", "x, y"]})
         for bad in ("['a, b]", "[a, [b]]", "[a, b"):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "^/a: "):
                 seed.frontmatter("---\na: %s\n---\n" % bad)

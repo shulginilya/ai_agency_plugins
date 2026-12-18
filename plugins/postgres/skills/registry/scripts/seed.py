@@ -19,15 +19,14 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import registry  # noqa: E402  (puts the postgres-layer skill's scripts on the path)
-import pgmigrate  # noqa: E402
 import store  # noqa: E402
-from store import COLUMNS, Records, stored  # noqa: E402
+from store import Records, stored  # noqa: E402
 
 CREW = "default"
 MEMBERS = Path("plugins") / "_shared" / "skills" / "crew-workflow" / "scripts" / "members.json"
@@ -365,37 +364,11 @@ def collect(root: Path) -> Records:
     return _Source(Path(root)).read()
 
 
-def _links(kind: str, record: Dict[str, Any]) -> Iterator[Tuple[str, str, List[Tuple[str, ...]]]]:
-    """(table, its columns, its rows) for the links a record holds."""
-    name = record["name"]
-    if kind == "role":
-        yield "role_skill", "role, skill", [(name, skill) for skill in record.get("skills", [])]
-        yield "role_agent", "role, agent", [(name, agent) for agent in record.get("agents", [])]
-    elif kind == "crew":
-        yield "crew_role", "crew, role, member", [(name, entry["role"], entry["member"]) for entry in record["roles"]]
-
-
-def _write(connection: Any, kind: str, record: Dict[str, Any]) -> None:
-    """Insert or replace one record, and its links."""
-    columns = COLUMNS[kind]
-    values = [record.get(field, [] if field == "tools" else None) for field in columns]
-    connection.execute(
-        "INSERT INTO registry.%s (%s) VALUES (%s) ON CONFLICT (name) DO UPDATE SET %s, updated_at = now()" % (
-            kind, ", ".join(columns), ", ".join(["%s"] * len(columns)),
-            ", ".join("%s = EXCLUDED.%s" % (field, field) for field in columns[1:])), values)
-    for table, names, rows in _links(kind, record):
-        connection.execute("DELETE FROM registry.%s WHERE %s = %%s" % (table, kind), (record["name"],))
-        for row in rows:
-            connection.execute("INSERT INTO registry.%s (%s) VALUES (%s)" % (
-                table, names, ", ".join(["%s"] * len(row))), row)
-
-
 def load(connection: Any, records: Records) -> Tuple[Dict[str, Dict[str, int]], List[str]]:
     """Bring the registry up to the records in one transaction: the counts per kind, and what only it holds."""
     counts = {}
     with connection.transaction():
-        # the migrations' own lock: two seeds, or a seed and a setup, never run at once
-        connection.execute("SELECT pg_advisory_xact_lock(%s)", (pgmigrate._lock(registry.SCHEMA),))
+        store.lock(connection)
         before = stored(connection)
         for kind in registry.KINDS:  # in this order each link's records exist before it
             count = counts[kind] = {"inserted": 0, "updated": 0, "unchanged": 0}
@@ -403,7 +376,7 @@ def load(connection: Any, records: Records) -> Tuple[Dict[str, Dict[str, int]], 
                 old = before[kind].get(name)
                 count["inserted" if old is None else "unchanged" if old == record else "updated"] += 1
                 if old != record:
-                    _write(connection, kind, record)
+                    store.write(connection, kind, record)
     extra = ["%s %s" % (kind, name) for kind in registry.KINDS for name in sorted(set(before[kind]) - set(records[kind]))]
     return counts, extra
 
