@@ -197,8 +197,8 @@
         "path": "claude-code/postgres",
         "ref": "dist"
       },
-      "description": "A PostgreSQL layer for the agency's Neon database that any plugin can use: one safe connection (TLS required, passwords never shown), its own Postgres driver, and a migrations runner that gives each plugin its own schema. Needs no other plugin. Use when the user asks to set up or connect the Postgres layer, check which database the plugins use, or run a plugin's database migrations.",
-      "version": "0.2.0",
+      "description": "A PostgreSQL layer for the agency's Neon database that any plugin can use: one safe connection (TLS required, passwords never shown), its own Postgres driver, and a migrations runner that gives each plugin its own schema. Its registry holds the crew's skills, agents, roles and crew, loaded from the repository. Needs no other plugin. Use when the user asks to set up or connect the Postgres layer, load the registry, check which database the plugins use, or run a plugin's database migrations.",
+      "version": "0.3.0",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
