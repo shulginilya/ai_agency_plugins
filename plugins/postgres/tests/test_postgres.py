@@ -831,6 +831,7 @@ class TransferTests(unittest.TestCase):
         # a raw & in a password= setting: what follows it, with one = in it, reads as a setting's name
         # or, after the name of a real one, as its value
         for rest, said in (("%s=z", "invalid URI query parameter"), ("port=%s", "port"), ("sslmode=%s", "sslmode"),
+                           ("port=%s%%0Ab", "invalid integer value"),
                            ("host=b%%5C%s", "host"), ("target_session_attrs=%s", "target_session_attrs"),
                            ("require_auth=md5,!%s", "require_auth"), ("channel_binding=a%%22%s", "channel_binding")):
             with self.subTest(rest=rest):

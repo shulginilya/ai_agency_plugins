@@ -199,9 +199,9 @@ _COMMENTED_ON = {"TRIGGER", "POLICY", "RULE", "CONSTRAINT"}
 _NOT_A_NAME = {"ON", "CASCADE", "NULL", "IF"}
 _ON_SKIP = {"DELETE", "UPDATE", "COMMIT", "CONFLICT", "CONSTRAINT"}  # foreign-key actions, ON COMMIT, upserts
 _RULE_EVENTS = {"SELECT", "INSERT", "UPDATE", "DELETE"}
-_STARTS = {"BEGIN", "THEN", "ELSE", "LOOP"}  # where a statement can start inside a body
+_STARTS = {"BEGIN", "ATOMIC", "THEN", "ELSE", "LOOP"}  # where a statement can start inside a body
 _INNER_STARTS = {"DO", "ALSO", "INSTEAD"}  # a rule's action, also in parentheses, as a CTE is after AS
-_UPDATE_AFTER = _STARTS | _INNER_STARTS | {"IN", "QUERY", "EXPLAIN", "ANALYZE"}  # what an UPDATE statement follows
+_UPDATE_AFTER = _STARTS | _INNER_STARTS | {"IN", "QUERY", "EXPLAIN", "ANALYZE", "VERBOSE"}  # what an UPDATE follows
 _FROM_ENDS = {"WHERE", "GROUP", "ORDER", "HAVING", "WINDOW", "LIMIT", "OFFSET", "UNION", "EXCEPT", "INTERSECT",
               "RETURNING", "SET", "DO", "CONFLICT", "FETCH", "FOR"}
 _NOT_TABLE = ("extract", "substring", "trim", "overlay", "position")  # FROM inside these is an argument
@@ -311,14 +311,19 @@ def _denied(tokens: List[tuple], at: int, body: bool) -> bool:
             or (upper == "CREATE" and following in _CREATE_DENIED and (body or following not in ("SCHEMA", "FOREIGN"))))
 
 
-def _updates(tokens: List[tuple], at: int) -> bool:
-    """Whether the UPDATE at tokens[at] is a statement: not an upsert's, a trigger's event, a lock or a column."""
+def _updates(tokens: List[tuple], at: int, start: int) -> bool:
+    """Whether the UPDATE at tokens[at], in the statement that starts at tokens[start], is a statement itself: not
+    an upsert's, a trigger's event, a lock or a column."""
     if _up(tokens, at + 1) == "SET":  # ON CONFLICT DO UPDATE SET, or MERGE's: of a table named already
         return False
-    if _is(tokens, at - 1, "("):
-        return _up(tokens, at - 2) in _INNER_STARTS | {"AS", "MATERIALIZED"}
-    return (at == 0 or _up(tokens, at - 1) in _UPDATE_AFTER
-            or any(_is(tokens, at - 1, sign) for sign in (";", ")", ">")))  # ) ends a CTE, > a label
+    if _is(tokens, at - 1, "("):  # after AS a CTE, but in CREATE TYPE a column
+        typed = _up(tokens, start) == "CREATE" and _up(tokens, start + 1) == "TYPE"
+        return _up(tokens, at - 2) in _INNER_STARTS | {"AS", "MATERIALIZED"} and not typed
+    if _up(tokens, at - 1) == "AS":  # else an alias
+        return _up(tokens, start) == "PREPARE"
+    label = _is(tokens, at - 1, ">") and _is(tokens, at - 2, ">")  # <<name>>; one > is a comparison
+    return (at == 0 or label or _up(tokens, at - 1) in _UPDATE_AFTER
+            or _is(tokens, at - 1, ";") or _is(tokens, at - 1, ")"))  # ) ends a CTE
 
 
 def _references(tokens: List[tuple], body: bool = False):
@@ -342,7 +347,7 @@ def _references(tokens: List[tuple], body: bool = False):
         if value.strip('"').lower() == "set_config" and _is(tokens, at + 1, "(") and not _is(tokens, at - 1, "."):
             names.append("")  # it does what SET does, and what it sets may be a variable
         executed = previous == "EXECUTE" or (_is(tokens, at - 1, "(") and _up(tokens, at - 2) == "EXECUTE")
-        done = previous == "DO" or (previous and _up(tokens, at - 2) == "LANGUAGE" and _up(tokens, at - 3) == "DO")
+        done = previous == "DO" or (_up(tokens, at - 2) == "LANGUAGE" and _up(tokens, at - 3) == "DO")
         if kind in ("string", "body") and (previous == "AS" or executed or done):
             inner, inner_schemas = _references(_lex(value), True)
             names += inner
@@ -375,7 +380,7 @@ def _references(tokens: List[tuple], body: bool = False):
             name, _ = _name(tokens, after)
             if name:
                 (schemas if upper == "SCHEMA" else names).append(name)
-        elif upper == "UPDATE" and _updates(tokens, at):
+        elif upper == "UPDATE" and _updates(tokens, at, start):
             name, _ = _name(tokens, at + 2 if _up(tokens, at + 1) == "ONLY" else at + 1)
             if name:
                 names.append(name)

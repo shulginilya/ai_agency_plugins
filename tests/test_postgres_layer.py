@@ -410,6 +410,37 @@ class HardeningTests(unittest.TestCase):
         self.assertEqual(pgconfig.redact("is abcdefg", "postgresql://h/db?a=abcdefg"), "is abcdefg")
         self.assertEqual(pgconfig.redact('connection on "on"', "postgresql://h/db?keepalives=on"), 'connection on "***"')
 
+    def test_redact_hides_a_secret_that_shares_its_text_with_a_setting(self):
+        # a password that starts with a setting's value, and a setting that starts with the password
+        uri = "postgresql://u:postgres-%s@h/db?application_name=postgres" % SECRET
+        for text, kept in (('bad password "postgres-%s"', 'bad password "***"'), ("bad postgres-%s!", "bad ***!")):
+            self.assertEqual(pgconfig.redact(text % SECRET, uri), kept)
+        uri = "postgresql://u:longpassword@h/db?host=longpassword%s" % SECRET
+        self.assertEqual(pgconfig.redact("host longpassword%s" % SECRET, uri), "host ***")
+        # a part of a setting, and a short value that holds a quote
+        self.assertEqual(pgconfig.redact('unrecognized configuration parameter "%s"' % SECRET,
+                                         "postgresql://u@h/db?options=-c%%20%s=1" % SECRET),
+                         'unrecognized configuration parameter "***"')
+        self.assertEqual(pgconfig.redact('bad "a"b"', "postgresql://h/db?x=a%22b"), 'bad "***"')
+
+    def test_redact_hides_a_setting_cut_at_its_line_break(self):
+        # the callers keep the first line of the driver's message, so the closing quote is gone with the rest
+        for end in ("%0A", "%0D%0A", "%0D"):
+            for value in (SECRET, "x7Kq"):
+                uri = "postgresql://u@h/db?password=ab&port=%s%sb" % (value, end)
+                self.assertEqual(pgconfig.redact('invalid integer value "%s' % value, uri),
+                                 'invalid integer value "***"')
+            uri = "postgresql://u@h/db?host=/tmp/%s%sb" % (SECRET, end)
+            self.assertEqual(pgconfig.redact('socket "/tmp/%s' % SECRET, uri), 'socket "***"')
+        # a short value in either quote, read as text and not as a pattern; a short password wherever it stands
+        for value, text, kept in (("x7Kq", "host 'x7Kq'", "host '***'"), ("x7Kq", "host 'x7Kq", "host '***'"),
+                                  ("a(b", 'host "a(b"', 'host "***"'),
+                                  ("a.c", 'host "abc"', 'host "abc"')):
+            self.assertEqual(pgconfig.redact(text, "postgresql://u@h/db?host=" + value), kept)
+        self.assertEqual(pgconfig.redact("bad x7Kq, 'x7Kq'", "postgresql://u:x7Kq@h/db"), "bad ***, '***'")
+        # a short one only where its quote opens: "on" is a word of many messages
+        self.assertEqual(pgconfig.redact('the "only" one is on', "postgresql://h/db?a=on"), 'the "only" one is on')
+
 
 class SetupTests(Temp):
     def run_setup(self, env, *args):
@@ -717,6 +748,33 @@ class MigrationFileTests(Temp):
             body % "EXECUTE E'ALTER TABLE registry.t ADD FOREIGN KEY (a) REFERENCES registry.b (a) ON DELETE CASCADE';",
         ]
         for statement in good:
+            with self.subTest(good=statement):
+                self.assertEqual(pgmigrate.outside(statement, "registry"), [])
+
+    def test_the_gaps_listed_in_276_are_closed(self):
+        body = "CREATE FUNCTION registry.f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN %s END $$;"
+        atomic = "EXECUTE 'CREATE FUNCTION registry.g() RETURNS void LANGUAGE sql BEGIN ATOMIC %s; END';"
+        for inner in (
+                "FOR r IN EXPLAIN ANALYZE VERBOSE UPDATE {}.x SET a = 1 LOOP RETURN; END LOOP;",
+                "FOR r IN EXPLAIN VERBOSE UPDATE {}.x SET a = 1 LOOP RETURN; END LOOP;",
+                atomic % "UPDATE {}.x SET a = 1",
+                atomic % "MERGE INTO registry.t USING {}.x ON true WHEN MATCHED THEN DO NOTHING",
+                "EXECUTE 'PREPARE p AS UPDATE {}.x SET a = 1';", "EXECUTE 'PREPARE p (int) AS UPDATE {}.x SET a = $1';",
+                "DO LANGUAGE 'plpgsql' $d$ BEGIN UPDATE {}.x SET a = 1; END $d$;",
+                "DO LANGUAGE \"plpgsql\" $d$ BEGIN UPDATE {}.x SET a = 1; END $d$;",
+                "IF true THEN UPDATE {}.x SET a = 1; END IF;",
+                "IF a THEN PERFORM 1; ELSE UPDATE {}.x SET a = 1; END IF;",
+                "LOOP UPDATE {}.x SET a = 1; END LOOP;"):
+            with self.subTest(inner=inner):
+                self.assertTrue(pgmigrate.outside(body % inner.format("public"), "registry"))
+                self.assertEqual(pgmigrate.outside(body % inner.format("registry"), "registry"), [])
+        self.assertTrue(pgmigrate.outside(
+            "CREATE OPERATOR registry.=== (LEFTARG = int, RIGHTARG = int, FUNCTION = eq);", "registry"))
+        # update is a name a column may have
+        for statement in ("CREATE TYPE registry.c AS (update timestamptz, b int);",
+                          "CREATE TYPE registry.c AS (b int, update timestamptz);",
+                          "CREATE VIEW registry.v AS SELECT a FROM registry.t WHERE a > update AND b;",
+                          "CREATE VIEW registry.v AS SELECT a AS update FROM registry.t;"):
             with self.subTest(good=statement):
                 self.assertEqual(pgmigrate.outside(statement, "registry"), [])
 
