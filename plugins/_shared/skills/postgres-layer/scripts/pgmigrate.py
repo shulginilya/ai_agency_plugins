@@ -67,14 +67,35 @@ _DOLLAR = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
 _WORD = re.compile(r"[A-Za-z0-9_$]")  # a character a name can hold: E'...' and $tag$ start only after none
 
 
-_ATOMIC = re.compile(r"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b.*?\bBEGIN\s+ATOMIC\b(.*)")
+_ROUTINE = re.compile(r"(?i)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b")
+_ATOMIC_HOLDS = re.compile(r"(?i)^(?:SELECT|INSERT|UPDATE|DELETE|MERGE|VALUES|WITH|TABLE|RETURN)\b|^\(")
 
 
-def _in_atomic(code: str) -> bool:
-    """Whether a statement, its quotes and comments left out, is still inside its BEGIN ATOMIC ... END body. Its
-    END stands where a statement would: after a semicolon, unlike the END of a CASE."""
-    body = _ATOMIC.match(code.strip())
-    return bool(body) and not re.search(r"(?i)(?:^|;)\s*END(?![\w$])", body.group(1))
+def _opens_atomic(code: str) -> bool:
+    """Whether a piece of a file opens a BEGIN ATOMIC body and does not end it: the semicolons in such a body, which
+    stands in no quotes, end no statement of the file. In parentheses the two words are a column and its alias."""
+    depth = 0
+    for found in re.finditer(r"(?i)[()]|\bBEGIN\s+ATOMIC\b", code) if _ROUTINE.match(code) else ():
+        depth += {"(": 1, ")": -1}.get(found.group(), 0)
+        if depth == 0 and found.group() != ")":
+            return code[found.end():].strip().upper() != "END"
+    return False
+
+
+def _joined(pieces: List[Tuple[str, str]]) -> List[str]:
+    """The statements in a text split at each semicolon, given as (text, text without what is in quotes): a BEGIN
+    ATOMIC body is put together again, up to its END. One that holds anything else, or has no END, is left in
+    pieces, so that nothing after it is taken for a part of it."""
+    out, at = [], 0
+    while at < len(pieces):
+        end = at + 1
+        if _opens_atomic(pieces[at][1]):
+            while end < len(pieces) and _ATOMIC_HOLDS.match(pieces[end][1]):
+                end += 1
+            end = end + 1 if end < len(pieces) and pieces[end][1].upper() == "END" else at + 1
+        out.append("; ".join(piece for piece, _ in pieces[at:end]))
+        at = end
+    return out
 
 
 def statements(text: str) -> List[str]:
@@ -115,10 +136,10 @@ def statements(text: str) -> List[str]:
             current.append(text[i:end])
             code.append("''")
             i = end
-        elif char == ";" and not _in_atomic("".join(code)):
+        elif char == ";":
             statement = "".join(current).strip()
             if statement:
-                out.append(statement)
+                out.append((statement, "".join(code).strip()))
             current, code, i = [], [], i + 1
         else:
             current.append(char)
@@ -126,8 +147,8 @@ def statements(text: str) -> List[str]:
             i += 1
     rest = "".join(current).strip()
     if rest:
-        out.append(rest)
-    return out
+        out.append((rest, "".join(code).strip()))
+    return _joined(out)
 
 
 _KINDS = re.compile(r"(?i)^(CREATE|ALTER\s+TABLE|COMMENT\s+ON|INSERT\s+INTO|UPDATE)\b")
