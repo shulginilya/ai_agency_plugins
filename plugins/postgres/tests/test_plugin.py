@@ -74,7 +74,8 @@ class ManifestTests(unittest.TestCase):
         text = " ".join((PLUGIN / "commands" / "import.md").read_text(encoding="utf-8").split())
         preview = text.index('python "{{PLUGIN_ROOT}}/skills/registry/scripts/transfer.py" import <file>')
         self.assertIn("Never add `--approved` to this run", text)
-        self.assertIn("When your tool cut the output, get the rest and show it before you ask", text)
+        self.assertIn("When your tool cut the output, get the rest and show it before you ask; if you cannot, "
+                      "say so and stop.", text)
         self.assertLess(preview, text.index("Wait for the answer"))
         self.assertLess(text.index("Wait for the answer"), text.index("Only after a yes"))
         self.assertLess(text.index("Only after a yes"), text.index("with `--approved <code>`"))

@@ -391,6 +391,25 @@ class HardeningTests(unittest.TestCase):
                            ('value: "md5,!x"y%s"' % SECRET, 'value: "***"'), ('role "me" and ""', 'role "me" and ""')):
             self.assertEqual(pgconfig.redact(text, uri), kept)
 
+    def test_redact_removes_a_setting_the_driver_does_not_quote_as_written(self):
+        for value, text, kept in (
+                ("%s", "invalid argument: %s", "invalid argument: ***"),
+                ("/tmp/%s", 'socket "/tmp/%s/.s.PGSQL.1"', 'socket "***/.s.PGSQL.1"'),
+                ("md5,a%%22%s", 'value: "a"%s"', 'value: "***"'),
+                ("md5%%2Ca%%22%s", 'value: "a"%s"', 'value: "***"'),
+                ("b%%5C%s", "host 'b\\\\%s'", "host '***'"),
+                ("a.invalid,b%%5C%s", "host b\\\\%s", "host ***"),
+                ("/tmp/ab%%22%s", 'socket "/tmp/ab"%s/.s"', 'socket "***/.s"'),
+                ("/tmp/a'b'%s", 'socket "/tmp/a\'b\'%s/.s"', 'socket "***/.s"'),
+                ("a'b%%22%s", "host 'a\\'b\"%s'", "host '***'")):
+            with self.subTest(value=value):
+                uri = "postgresql://u@h/db?password=ab&host=" + value % SECRET
+                self.assertEqual(pgconfig.redact(text % SECRET, uri), kept)
+        # a short one only where it is quoted: "on" is a word of many messages
+        self.assertEqual(pgconfig.redact("is abcdefgh or abcdefg", "postgresql://h/db?a=abcdefgh"), "is *** or abcdefg")
+        self.assertEqual(pgconfig.redact("is abcdefg", "postgresql://h/db?a=abcdefg"), "is abcdefg")
+        self.assertEqual(pgconfig.redact('connection on "on"', "postgresql://h/db?keepalives=on"), 'connection on "***"')
+
 
 class SetupTests(Temp):
     def run_setup(self, env, *args):
@@ -577,6 +596,129 @@ class MigrationFileTests(Temp):
         ]
         for statement in good:
             self.assertEqual(pgmigrate.outside(statement, "registry"), [], statement)
+
+    def test_the_gaps_listed_in_262_are_closed(self):
+        body = "CREATE FUNCTION registry.f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN %s END $$;"
+        bad = [
+            # set_config does what SET does, at any level
+            body % "PERFORM set_config('role', 'postgres', false);",
+            body % "PERFORM SET_CONFIG('role', 'postgres', false);",
+            body % "PERFORM \"set_config\"('role', 'postgres', false);",
+            "INSERT INTO registry.t SELECT set_config('role', 'postgres', false);",
+            # SQL that is refused as written is refused once decoded too
+            body % "EXECUTE E'DR\\x4fP OWNED BY current_user CASCADE';",
+            body % "EXECUTE E'TRUNC\\x41TE registry.t';",
+            body % "EXECUTE U&'GR\\0041NT ALL ON registry.t TO registry.r';",
+            body % "EXECUTE E'REV\\x4fKE ALL ON registry.t FROM registry.r';",
+            body % "EXECUTE E'DEL\\x45TE FROM registry.t';",
+            body % "EXECUTE E'ALTER FUNCTION registry.f() SET se\\x61rch_path = public';",
+            # what a body may not hold
+            body % "REASSIGN OWNED BY registry_owner TO other;",
+            body % "DO $d$ BEGIN UPDATE public.x SET a = 1; END $d$;",
+            body % "DO LANGUAGE plpgsql $d$ BEGIN UPDATE public.x SET a = 1; END $d$;",
+            body % "EXECUTE U&'INSERT INTO registry.t SELECT 1 FROM !0070ublic.x' UESCAPE '!';",
+            body % "EXECUTE U&'INSERT INTO registry.t SELECT 1 FROM !0070ublic.x' /* x */ uescape '!';",
+            body % "EXECUTE U&'INSERT INTO registry.t SELECT 1 FROM |0070ublic.x' UESCAPE '|';",
+            # a doubled escape character is that character: were it a backslash, E'' would not end there
+            body % "EXECUTE U&'INSERT INTO registry.t SELECT E''!!'' FROM public.x WHERE ''a'' = ''''' UESCAPE '!';",
+            body % "ALTER OPERATOR registry.=== (int, int) SET (RESTRICT = public.f);",
+            body % "ALTER INDEX public.x RENAME TO y;",
+            body % "ALTER INDEX IF EXISTS public.x RENAME TO y;",
+            # an UPDATE wherever a statement can stand
+            body % "WITH u AS (UPDATE public.x SET a = 1 RETURNING a) INSERT INTO registry.t VALUES (1);",
+            body % "WITH u AS (SELECT 1) UPDATE public.x SET a = 1;",
+            body % "FOR r IN UPDATE public.x SET a = 1 RETURNING a LOOP RETURN; END LOOP;",
+            body % "WITH u AS MATERIALIZED (UPDATE public.x SET a = 1 RETURNING a) INSERT INTO registry.t VALUES (1);",
+            body % "PERFORM 1; UPDATE public.x SET a = 1;",
+            body % "<<here>> UPDATE public.x SET a = 1;",
+            body % "FOR r IN EXPLAIN UPDATE public.x SET a = 1 LOOP RETURN; END LOOP;",
+            body % "FOR r IN EXPLAIN ANALYZE UPDATE public.x SET a = 1 LOOP RETURN; END LOOP;",
+            "CREATE RULE r AS ON INSERT TO registry.t DO ALSO (UPDATE public.users SET a = 1);",
+            "CREATE RULE r AS ON INSERT TO registry.t DO INSTEAD (UPDATE public.users SET a = 1);",
+            "CREATE RULE r AS ON INSERT TO registry.t DO (UPDATE public.users SET a = 1);",
+            "CREATE RULE r AS ON INSERT TO registry.t DO ALSO UPDATE public.users SET a = 1;",
+            body % "RETURN QUERY UPDATE public.x SET a = 1 RETURNING a;",
+            "CREATE RULE r AS ON INSERT TO registry.t DO INSTEAD UPDATE public.users SET a = 1;",
+            "CREATE RULE r AS ON INSERT TO registry.t DO UPDATE ONLY public.users SET a = 1;",
+            body % "MERGE INTO registry.t USING public.s ON true WHEN MATCHED THEN UPDATE SET a = 2;",
+            # database-wide, at the top level as in a body
+            "CREATE EXTENSION dblink SCHEMA registry;",
+            "CREATE CAST (int AS text) WITH FUNCTION registry.f(int);",
+            "CREATE PUBLICATION p FOR TABLE registry.t;",
+            "CREATE TRANSFORM FOR registry.t LANGUAGE c (TO SQL WITH FUNCTION registry.f(internal));",
+            "CREATE OR REPLACE TRANSFORM FOR registry.t LANGUAGE c (TO SQL WITH FUNCTION registry.f(internal));",
+            body % "CREATE SCHEMA registry;",
+            # the object created, whatever else is named
+            "CREATE DEFAULT CONVERSION public.c FOR 'UTF8' TO 'LATIN1' FROM registry.f;",
+            "CREATE CONVERSION public.c FOR 'LATIN1' TO 'UTF8' FROM registry.f;",
+            "CREATE STATISTICS public.s ON registry.a, registry.b FROM registry.t;",
+            "CREATE STATISTICS registry.s ON a, b FROM public.t;",
+            body % "ALTER DOMAIN public.d ADD CHECK (registry.ok(VALUE));",
+            # an operator: its own name, and the code and types it names
+            "CREATE OPERATOR public.=== (LEFTARG = int, RIGHTARG = int, FUNCTION = registry.eq);",
+            "CREATE OPERATOR === (LEFTARG = int, RIGHTARG = int, FUNCTION = registry.eq);",
+            body % "CREATE OPERATOR === (LEFTARG = int, RIGHTARG = int, FUNCTION = registry.eq);",
+            "CREATE OPERATOR registry.=== (LEFTARG = int, RIGHTARG = int, FUNCTION = public.eq);",
+            "CREATE OPERATOR registry.=== (LEFTARG = int, RIGHTARG = int, PROCEDURE = eq);",
+            "CREATE OPERATOR registry.=== (LEFTARG = public.t, RIGHTARG = int, FUNCTION = registry.eq);",
+            "CREATE OPERATOR registry.=== (LEFTARG = int, FUNCTION = registry.eq, COMMUTATOR = OPERATOR(public.==));",
+            "CREATE OPERATOR CLASS registry.c FOR TYPE int USING btree AS STORAGE int;",
+            # a comment on what is not the schema's
+            "COMMENT ON FUNCTION public.f(int) IS 'x';", "COMMENT ON VIEW public.v IS 'x';",
+            "COMMENT ON INDEX public.i IS 'x';", "COMMENT ON TRIGGER t ON public.x IS 'x';",
+            "COMMENT ON COLUMN public.x.y IS 'x';", "COMMENT ON EXTENSION dblink IS 'x';",
+            "COMMENT ON OPERATOR public.=== (int, int) IS 'x';", body % "COMMENT ON ROLE registry IS 'x';", "COMMENT ON SCHEMA public IS 'x';", "COMMENT ON INDEX i IS 'x';",
+        ]
+        for statement in bad:
+            with self.subTest(bad=statement):
+                self.assertTrue(pgmigrate.outside(statement, "registry"))
+        # no SQL Postgres takes, and no reason to crash
+        self.assertTrue(pgmigrate.outside(body % "EXECUTE U&'SELECT 1 FROM public.x' UESCAPE '';", "registry"))
+        good = [
+            "COMMENT ON FUNCTION registry.f(int) IS 'x';", "COMMENT ON VIEW registry.v IS 'x';",
+            "COMMENT ON INDEX registry.i IS 'x';", "COMMENT ON TRIGGER t ON registry.a IS 'x';",
+            "COMMENT ON COLUMN registry.a.b IS 'x';", "COMMENT ON DOMAIN registry.d IS 'x';",
+            "COMMENT ON ROUTINE registry.f(int) IS 'x';", "COMMENT ON AGGREGATE registry.f(int) IS 'x';",
+            "COMMENT ON POLICY p ON registry.a IS 'x';", "COMMENT ON RULE r ON registry.a IS 'x';",
+            "COMMENT ON CONSTRAINT c ON registry.a IS 'x';",
+            "COMMENT ON OPERATOR registry.=== (int, int) IS 'x';",
+            "COMMENT ON SCHEMA registry IS 'x';", "COMMENT ON MATERIALIZED VIEW registry.v IS 'x';",
+            "CREATE STATISTICS registry.s ON a, b FROM registry.t;",
+            "CREATE STATISTICS IF NOT EXISTS registry.s (ndistinct) ON a, lower(b) FROM registry.t;",
+            "CREATE OPERATOR registry.=== (LEFTARG = int, RIGHTARG = int, FUNCTION = registry.eq);",
+            "CREATE OPERATOR registry.=== (LEFTARG = int, FUNCTION = registry.eq, JOIN = eqjoinsel, HASHES, "
+            "COMMUTATOR = OPERATOR(registry.===));",
+            body % "CREATE OPERATOR registry.= (LEFTARG = int, RIGHTARG = int, FUNCTION = registry.eq);",
+            "CREATE DEFAULT CONVERSION registry.c FOR 'UTF8' TO 'LATIN1' FROM registry.f;",
+            # the schema's own function of that name is its own code
+            body % "PERFORM registry.set_config('role');",
+            body % "DO $d$ BEGIN UPDATE registry.x SET a = 1; END $d$;",
+            body % "EXECUTE U&'INSERT INTO registry.t SELECT 1 FROM !0072egistry.x' UESCAPE '!';",
+            body % "ALTER INDEX registry.x RENAME TO y;",
+            # each UPDATE here is of the schema's own table, or no statement of its own
+            body % "WITH u AS (UPDATE registry.x SET a = 1 RETURNING a) INSERT INTO registry.t VALUES (1);",
+            body % "INSERT INTO registry.t VALUES (1) ON CONFLICT (a) DO UPDATE SET a = 2;",
+            body % "UPDATE ONLY registry.t SET a = 1;",
+            body % "LOCK TABLE registry.t IN SHARE UPDATE EXCLUSIVE MODE;",
+            # update, load and copy are names a column may have
+            "CREATE TABLE registry.t (update timestamptz, b int);", "CREATE TABLE registry.t (b int, update int);",
+            "CREATE VIEW registry.v AS SELECT update, t.update FROM registry.t t;",
+            "CREATE VIEW registry.v AS SELECT CASE WHEN a THEN load ELSE copy END FROM registry.t;",
+            "CREATE FOREIGN TABLE registry.t (a int) SERVER s;",
+            body % "MERGE INTO registry.t USING registry.s ON true WHEN MATCHED THEN UPDATE SET a = 2;",
+            body % "PERFORM 1 FROM registry.t FOR UPDATE OF t; PERFORM 1 FROM registry.t FOR NO KEY UPDATE OF t;",
+            "CREATE TRIGGER t BEFORE INSERT OR UPDATE OF a ON registry.t FOR EACH ROW EXECUTE FUNCTION registry.f();",
+            "CREATE TRIGGER t BEFORE UPDATE OF a ON registry.t FOR EACH ROW EXECUTE FUNCTION registry.f();",
+            "CREATE TRIGGER t INSTEAD OF UPDATE ON registry.v FOR EACH ROW EXECUTE FUNCTION registry.f();",
+            "CREATE TRIGGER t AFTER UPDATE OR INSERT ON registry.t FOR EACH ROW EXECUTE FUNCTION registry.f();",
+            "CREATE POLICY p ON registry.t FOR UPDATE USING (true);",
+            "CREATE RULE r AS ON INSERT TO registry.t DO INSTEAD UPDATE registry.users SET a = 1;",
+            "CREATE TABLE registry.t (a int REFERENCES registry.b (a) ON UPDATE CASCADE);",
+            body % "EXECUTE E'ALTER TABLE registry.t ADD FOREIGN KEY (a) REFERENCES registry.b (a) ON DELETE CASCADE';",
+        ]
+        for statement in good:
+            with self.subTest(good=statement):
+                self.assertEqual(pgmigrate.outside(statement, "registry"), [])
 
     def test_outside_lists_what_reaches_beyond_the_schema(self):
         good = ("CREATE TABLE IF NOT EXISTS registry.a (id text PRIMARY KEY,\n"

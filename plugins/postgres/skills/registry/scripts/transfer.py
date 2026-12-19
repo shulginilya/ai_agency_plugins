@@ -43,7 +43,7 @@ MAX_BYTES = 8_000_000  # a larger file is not read
 MAX_RECORDS = 1000  # more than anyone can approve in one listing
 WIDTH = 200  # characters of one problem shown; a text to approve is shown whole
 # $PGPASSWORD or ${DB_PASSWORD}: names a variable, so it is not the secret itself
-VARIABLE = r"""["']?\$(?-i:[A-Z_][A-Z0-9_]*|\{[A-Z_][A-Z0-9_]*\})(?=["'&.,;)`}\]]*(?:\s|\Z))"""
+VARIABLE = r"""["']?\$(?-i:[A-Z_][A-Z0-9_]*|\{[A-Z_][A-Z0-9_]*\})(?=["'&.,:;!?)`}\]]*(?:\s|\Z))"""
 SECRETS = (
     ("a connection string", r"(?i)\bpostgres(?:ql)?://[\w\[%]"),
     # any scheme's user:password@, where a port and a path or query (http://localhost:80/@x) is no password
