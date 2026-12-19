@@ -67,11 +67,21 @@ _DOLLAR = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
 _WORD = re.compile(r"[A-Za-z0-9_$]")  # a character a name can hold: E'...' and $tag$ start only after none
 
 
+_ATOMIC = re.compile(r"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b.*?\bBEGIN\s+ATOMIC\b(.*)")
+
+
+def _in_atomic(code: str) -> bool:
+    """Whether a statement, its quotes and comments left out, is still inside its BEGIN ATOMIC ... END body. Its
+    END stands where a statement would: after a semicolon, unlike the END of a CASE."""
+    body = _ATOMIC.match(code.strip())
+    return bool(body) and not re.search(r"(?i)(?:^|;)\s*END(?![\w$])", body.group(1))
+
+
 def statements(text: str) -> List[str]:
     """A migration file's statements, for a static check of what a migration touches: split at each
-    semicolon outside quotes ('...', "...", $tag$...$tag$) and comments, with the comments dropped. The
-    runner applies each file whole."""
-    out, current, i = [], [], 0
+    semicolon outside quotes ('...', "...", $tag$...$tag$), comments and a BEGIN ATOMIC ... END body, with the
+    comments dropped. The runner applies each file whole."""
+    out, current, code, i = [], [], [], 0  # code: current without what is in quotes
     while i < len(text):
         char, pair = text[i], text[i:i + 2]
         if pair == "--":
@@ -81,6 +91,7 @@ def statements(text: str) -> List[str]:
             end = text.find("*/", i + 2)
             i = len(text) if end < 0 else end + 2
             current.append(" ")
+            code.append(" ")
         elif char in "'\"":
             escapes = char == "'" and text[i - 1:i] in ("E", "e") and not _WORD.match(text[i - 2:i - 1])
             end = i + 1
@@ -95,20 +106,23 @@ def statements(text: str) -> List[str]:
                     end += 1
             end = min(end + 1, len(text))
             current.append(text[i:end])
+            code.append("''")
             i = end
         elif char == "$" and _DOLLAR.match(text, i) and not _WORD.match(text[i - 1:i] if i else ""):
             tag = _DOLLAR.match(text, i).group(0)
             end = text.find(tag, i + len(tag))
             end = len(text) if end < 0 else end + len(tag)
             current.append(text[i:end])
+            code.append("''")
             i = end
-        elif char == ";":
+        elif char == ";" and not _in_atomic("".join(code)):
             statement = "".join(current).strip()
             if statement:
                 out.append(statement)
-            current, i = [], i + 1
+            current, code, i = [], [], i + 1
         else:
             current.append(char)
+            code.append(char)
             i += 1
     rest = "".join(current).strip()
     if rest:
@@ -201,7 +215,7 @@ _ON_SKIP = {"DELETE", "UPDATE", "COMMIT", "CONFLICT", "CONSTRAINT"}  # foreign-k
 _RULE_EVENTS = {"SELECT", "INSERT", "UPDATE", "DELETE"}
 _STARTS = {"BEGIN", "ATOMIC", "THEN", "ELSE", "LOOP"}  # where a statement can start inside a body
 _INNER_STARTS = {"DO", "ALSO", "INSTEAD"}  # a rule's action, also in parentheses, as a CTE is after AS
-_UPDATE_AFTER = _STARTS | _INNER_STARTS | {"IN", "QUERY", "EXPLAIN", "ANALYZE", "VERBOSE"}  # what an UPDATE follows
+_UPDATE_AFTER = _INNER_STARTS | {"IN", "QUERY", "EXPLAIN", "ANALYZE", "VERBOSE"}  # what else an UPDATE follows
 _FROM_ENDS = {"WHERE", "GROUP", "ORDER", "HAVING", "WINDOW", "LIMIT", "OFFSET", "UNION", "EXCEPT", "INTERSECT",
               "RETURNING", "SET", "DO", "CONFLICT", "FETCH", "FOR"}
 _NOT_TABLE = ("extract", "substring", "trim", "overlay", "position")  # FROM inside these is an argument
@@ -311,6 +325,13 @@ def _denied(tokens: List[tuple], at: int, body: bool) -> bool:
             or (upper == "CREATE" and following in _CREATE_DENIED and (body or following not in ("SCHEMA", "FOREIGN"))))
 
 
+def _starts(tokens: List[tuple], at: int) -> bool:
+    """Whether a statement can start at tokens[at]. ATOMIC is a name like any other unless it follows BEGIN."""
+    previous = _up(tokens, at - 1)
+    return (at == 0 or _is(tokens, at - 1, ";")
+            or previous in _STARTS and (previous != "ATOMIC" or _up(tokens, at - 2) == "BEGIN"))
+
+
 def _updates(tokens: List[tuple], at: int, start: int) -> bool:
     """Whether the UPDATE at tokens[at], in the statement that starts at tokens[start], is a statement itself: not
     an upsert's, a trigger's event, a lock or a column."""
@@ -319,11 +340,11 @@ def _updates(tokens: List[tuple], at: int, start: int) -> bool:
     if _is(tokens, at - 1, "("):  # after AS a CTE, but in CREATE TYPE a column
         typed = _up(tokens, start) == "CREATE" and _up(tokens, start + 1) == "TYPE"
         return _up(tokens, at - 2) in _INNER_STARTS | {"AS", "MATERIALIZED"} and not typed
-    if _up(tokens, at - 1) == "AS":  # else an alias
-        return _up(tokens, start) == "PREPARE"
+    if _up(tokens, at - 1) == "AS":  # the first AS of a PREPARE; else an alias
+        return _up(tokens, start) == "PREPARE" and all(_up(tokens, i) != "AS" for i in range(start, at - 1))
     label = _is(tokens, at - 1, ">") and _is(tokens, at - 2, ">")  # <<name>>; one > is a comparison
-    return (at == 0 or label or _up(tokens, at - 1) in _UPDATE_AFTER
-            or _is(tokens, at - 1, ";") or _is(tokens, at - 1, ")"))  # ) ends a CTE
+    return (_starts(tokens, at) or label or _up(tokens, at - 1) in _UPDATE_AFTER
+            or _is(tokens, at - 1, ")"))  # ) ends a CTE
 
 
 def _references(tokens: List[tuple], body: bool = False):
@@ -337,7 +358,7 @@ def _references(tokens: List[tuple], body: bool = False):
             continue
         upper = _up(tokens, at)
         previous = _up(tokens, at - 1) if at else ""
-        if at == 0 or previous in _STARTS or _is(tokens, at - 1, ";"):
+        if _starts(tokens, at):
             start = at
             if (body or at == 0) and _denied(tokens, at, body):  # at the top level THEN and ELSE are a CASE's
                 names.append("")

@@ -251,5 +251,6 @@ def redact(text: str, connection: Optional[str] = None) -> str:
                       if any(found.group(2) in value for value in values) else found.group(), text)
         for password in own:  # a short one last: it may be a part of a setting
             text = text.replace(password, "***")
-    text = re.sub(r"(URI query parameter: ).*", r"\1***", text)
+    text = re.sub(r"((?:URI query parameter|for server process): ).*", r"\1***", text)
+    text = re.sub(r"(-c |--).*( requires a value)", r"\1***\2", text)  # what the server repeats of options=
     return re.sub(r"(://[^\s/:@]*:)[^\s/]*@", r"\1***@", text)

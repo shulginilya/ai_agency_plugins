@@ -432,6 +432,16 @@ class HardeningTests(unittest.TestCase):
                                  'invalid integer value "***"')
             uri = "postgresql://u@h/db?host=/tmp/%s%sb" % (SECRET, end)
             self.assertEqual(pgconfig.redact('socket "/tmp/%s' % SECRET, uri), 'socket "***"')
+        # also where the break is not the end of the text, and a line after the first
+        uri = "postgresql://h/db?port=x7Kq%0Ab9Zw"
+        self.assertEqual(pgconfig.redact('bad "x7Kq\nmore', uri), 'bad "***"\nmore')
+        self.assertEqual(pgconfig.redact('bad "b9Zw', uri), 'bad "***"')
+        # what the server repeats of options= without quotes
+        for text, kept in (("FATAL:  -c x7Kq requires a value", "FATAL:  -c *** requires a value"),
+                           ("FATAL:  --x7Kq requires a value", "FATAL:  --*** requires a value"),
+                           ("invalid command-line argument for server process: -x7Kq",
+                            "invalid command-line argument for server process: ***")):
+            self.assertEqual(pgconfig.redact(text, "postgresql://h/db?options=-c%20x7Kq%0Ab"), kept)
         # a short value in either quote, read as text and not as a pattern; a short password wherever it stands
         for value, text, kept in (("x7Kq", "host 'x7Kq'", "host '***'"), ("x7Kq", "host 'x7Kq", "host '***'"),
                                   ("a(b", 'host "a(b"', 'host "***"'),
@@ -764,7 +774,7 @@ class MigrationFileTests(Temp):
                 "DO LANGUAGE \"plpgsql\" $d$ BEGIN UPDATE {}.x SET a = 1; END $d$;",
                 "IF true THEN UPDATE {}.x SET a = 1; END IF;",
                 "IF a THEN PERFORM 1; ELSE UPDATE {}.x SET a = 1; END IF;",
-                "LOOP UPDATE {}.x SET a = 1; END LOOP;"):
+                "LOOP UPDATE {}.x SET a = 1; END LOOP;", "PREPARE p AS UPDATE {}.x SET a = 1;"):
             with self.subTest(inner=inner):
                 self.assertTrue(pgmigrate.outside(body % inner.format("public"), "registry"))
                 self.assertEqual(pgmigrate.outside(body % inner.format("registry"), "registry"), [])
@@ -774,9 +784,34 @@ class MigrationFileTests(Temp):
         for statement in ("CREATE TYPE registry.c AS (update timestamptz, b int);",
                           "CREATE TYPE registry.c AS (b int, update timestamptz);",
                           "CREATE VIEW registry.v AS SELECT a FROM registry.t WHERE a > update AND b;",
-                          "CREATE VIEW registry.v AS SELECT a AS update FROM registry.t;"):
+                          "CREATE VIEW registry.v AS SELECT a AS update FROM registry.t;",
+                          "INSERT INTO registry.t SELECT a AS update FROM registry.t;",
+                          body % "CREATE TYPE registry.c AS (update int, b int);",
+                          body % "EXECUTE 'PREPARE p AS SELECT a AS update FROM registry.t';",
+                          # so is atomic, which starts a statement only after BEGIN
+                          body % "ALTER TABLE registry.t ALTER COLUMN atomic SET NOT NULL;",
+                          body % "UPDATE registry.t atomic SET a = 1;"):
             with self.subTest(good=statement):
                 self.assertEqual(pgmigrate.outside(statement, "registry"), [])
+
+    def test_a_begin_atomic_body_is_one_statement(self):
+        create = "CREATE OR REPLACE FUNCTION registry.g() RETURNS int LANGUAGE sql BEGIN ATOMIC %s END"
+        for inner in ("UPDATE {}.x SET a = 1;", "SELECT CASE WHEN a THEN 1 ELSE 2 END FROM {}.x; SELECT 1;",
+                      "SELECT 1; INSERT INTO registry.t SELECT 1 FROM {}.x;", "SELECT 'END;' FROM {}.x;",
+                      "SELECT 1 AS case, 2 end, 3 case FROM {}.x;", "SELECT 1; /* ; END */ SELECT 1 FROM {}.x;"):
+            with self.subTest(inner=inner):
+                own, other = (create % inner.format(schema) for schema in ("registry", "public"))
+                self.assertEqual(len(pgmigrate.statements(own + ";\n" + other)), 2)
+                self.assertEqual(pgmigrate.outside(own + ";" + other + ";", "registry"), pgmigrate.statements(other))
+        self.assertEqual(pgmigrate.outside(create % "" + "; " + create % "", "registry"), [])
+        self.assertEqual(len(pgmigrate.statements(create % "" + "; SELECT 1;")), 2)
+        # what follows it is read on its own
+        own = (create % "SELECT 1 case;").replace("FUNCTION", "procedure").replace("BEGIN ATOMIC", "begin\natomic")
+        self.assertEqual(pgmigrate.outside(own + "; COPY registry.t FROM '/x';", "registry"),
+                         ["COPY registry.t FROM '/x'"])
+        # begin may be a column, and atomic its alias: no body starts there
+        view = "CREATE VIEW registry.v AS SELECT begin atomic FROM registry.t"
+        self.assertEqual(pgmigrate.statements(view + "; SELECT 1;"), [view, "SELECT 1"])
 
     def test_outside_lists_what_reaches_beyond_the_schema(self):
         good = ("CREATE TABLE IF NOT EXISTS registry.a (id text PRIMARY KEY,\n"
