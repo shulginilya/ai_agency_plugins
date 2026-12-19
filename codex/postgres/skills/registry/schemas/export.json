@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/shulginilya/ai_agency_plugins/schemas/registry/export.json",
+  "title": "Export",
+  "description": "A file that carries one skill, agent, role or crew with every record it links to. Each record also matches its own kind's schema, and each link names a record in this file.",
+  "type": "object",
+  "required": [
+    "format_version",
+    "type",
+    "name",
+    "skills",
+    "agents",
+    "roles",
+    "crews"
+  ],
+  "properties": {
+    "format_version": {
+      "type": "integer",
+      "enum": [
+        1
+      ],
+      "description": "The version of this file format."
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "skill",
+        "agent",
+        "role",
+        "crew"
+      ],
+      "description": "What was exported."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "description": "The exported record's name."
+    },
+    "skills": {
+      "type": "array",
+      "description": "Each one matches skill.json.",
+      "items": {
+        "type": "object",
+        "description": "A record that matches skill.json."
+      }
+    },
+    "agents": {
+      "type": "array",
+      "description": "Each one matches agent.json.",
+      "items": {
+        "type": "object",
+        "description": "A record that matches agent.json."
+      }
+    },
+    "roles": {
+      "type": "array",
+      "description": "Each one matches role.json.",
+      "items": {
+        "type": "object",
+        "description": "A record that matches role.json."
+      }
+    },
+    "crews": {
+      "type": "array",
+      "description": "Each one matches crew.json.",
+      "items": {
+        "type": "object",
+        "description": "A record that matches crew.json."
+      }
+    }
+  },
+  "additionalProperties": false
+}

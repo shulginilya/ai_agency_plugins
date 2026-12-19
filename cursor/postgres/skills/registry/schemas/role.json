@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/shulginilya/ai_agency_plugins/schemas/registry/role.json",
+  "title": "Role",
+  "description": "A role on a crew, with the skills and agents it works with.",
+  "type": "object",
+  "required": [
+    "name",
+    "title"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "description": "Lowercase letters, digits and single hyphens, 1 to 64 characters, as the Agent Skills spec names a skill."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "The role's display name."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "What the role does."
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+        "description": "Lowercase letters, digits and single hyphens, 1 to 64 characters, as the Agent Skills spec names a skill."
+      },
+      "description": "Names of the skills the role uses."
+    },
+    "agents": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+        "description": "Lowercase letters, digits and single hyphens, 1 to 64 characters, as the Agent Skills spec names a skill."
+      },
+      "description": "Names of the agents the role uses."
+    }
+  },
+  "additionalProperties": false
+}
