@@ -410,6 +410,70 @@ class HardeningTests(unittest.TestCase):
         self.assertEqual(pgconfig.redact("is abcdefg", "postgresql://h/db?a=abcdefg"), "is abcdefg")
         self.assertEqual(pgconfig.redact('connection on "on"', "postgresql://h/db?keepalives=on"), 'connection on "***"')
 
+    def test_redact_hides_a_secret_that_shares_its_text_with_a_setting(self):
+        # a password that starts with a setting's value, and a setting that starts with the password
+        uri = "postgresql://u:postgres-%s@h/db?application_name=postgres" % SECRET
+        for text, kept in (('bad password "postgres-%s"', 'bad password "***"'), ("bad postgres-%s!", "bad ***!")):
+            self.assertEqual(pgconfig.redact(text % SECRET, uri), kept)
+        uri = "postgresql://u:longpassword@h/db?host=longpassword%s" % SECRET
+        self.assertEqual(pgconfig.redact("host longpassword%s" % SECRET, uri), "host ***")
+        # the rest of a setting that holds the password, but not other text beside it
+        uri = "postgresql://u:longpassword@h/db?options=-c%20longpasswordRest%3D1"
+        self.assertEqual(pgconfig.redact('parameter "longpasswordRest"', uri), 'parameter "***"')
+        self.assertEqual(pgconfig.redact('file "longpassword.txt"', uri), 'file "***.txt"')
+        uri = "postgresql://u:pw1@h/db?host=/tmp/pw1Rest%2Cq"
+        self.assertEqual(pgconfig.redact('in "tmp/pw1Rest" or "tmp/pw1/x"', uri), 'in "***" or "tmp/***/x"')
+        # an option as the server spells it, and one inside a path
+        self.assertEqual(pgconfig.redact('parameter "x7_Kq"', "postgresql://h/db?options=-c%20x7-Kq%3D1"),
+                         'parameter "***"')
+        self.assertEqual(pgconfig.redact('file "$libdir/plugins/%s"' % SECRET, "postgresql://h/db?options="
+                                         "-c%%20local_preload_libraries%%3D%s" % SECRET), 'file "$libdir/plugins/***"')
+        # a part of a setting, and a short value that holds a quote
+        self.assertEqual(pgconfig.redact('unrecognized configuration parameter "%s"' % SECRET,
+                                         "postgresql://u@h/db?options=-c%%20%s=1" % SECRET),
+                         'unrecognized configuration parameter "***"')
+        self.assertEqual(pgconfig.redact('bad "a"b"', "postgresql://h/db?x=a%22b"), 'bad "***"')
+
+    def test_redact_hides_a_setting_cut_at_its_line_break(self):
+        # the callers keep the first line of the driver's message, so the closing quote is gone with the rest
+        for end in ("%0A", "%0D%0A", "%0D"):
+            for value in (SECRET, "x7Kq"):
+                uri = "postgresql://u@h/db?password=ab&port=%s%sb" % (value, end)
+                self.assertEqual(pgconfig.redact('invalid integer value "%s' % value, uri),
+                                 'invalid integer value "***"')
+            uri = "postgresql://u@h/db?host=/tmp/%s%sb" % (SECRET, end)
+            self.assertEqual(pgconfig.redact('socket "/tmp/%s' % SECRET, uri), 'socket "***"')
+        # also where the break is not the end of the text, and a line after the first
+        uri = "postgresql://h/db?port=x7Kq%0Ab9Zw"
+        self.assertEqual(pgconfig.redact('bad "x7Kq\nmore', uri), 'bad "***"\nmore')
+        self.assertEqual(pgconfig.redact('bad "b9Zw', uri), 'bad "***"')
+        # a line with a space in it, and a short value with a quote in it
+        self.assertEqual(pgconfig.redact("host abcd efgh", "postgresql://h/db?host=abcd%20efgh%0Ab"), "host ***")
+        for quote, other in (("\"", "'"), ("'", '"')):
+            uri = "postgresql://h/db?host=a%sb%%0Ac" % quote
+            for q in (quote, other):
+                self.assertEqual(pgconfig.redact("host %sa%sb\nmore" % (q, quote), uri), "host %s***%s\nmore" % (q, q))
+        # what the server repeats of options= without quotes
+        for text, kept in (("FATAL:  -c x7Kq requires a value", "FATAL:  -c *** requires a value"),
+                           ("FATAL:  --x7Kq requires a value", "FATAL:  --*** requires a value"),
+                           ("invalid command-line argument for server process: -x7Kq",
+                            "invalid command-line argument for server process: ***")):
+            self.assertEqual(pgconfig.redact(text, "postgresql://h/db?options=-c%20x7Kq%0Ab"), kept)
+        # a backslash before the break keeps the server from ending its message there
+        uri = "postgresql://h/db?options=-c%20work_mem%3Dx7Kq%5C%0Ab"
+        self.assertEqual(pgconfig.redact('for parameter "work_mem": "x7Kq', uri), 'for parameter "***": "***"')
+        self.assertEqual(pgconfig.redact("FATAL:  -c x7Kq", uri), "FATAL:  -c ***")
+        text = 'server at "db--eu.example.com" failed: FATAL:  -c %s requires a value'
+        self.assertEqual(pgconfig.redact(text % "x7Kq", uri), text % "***")
+        # a short value in either quote, read as text and not as a pattern; a short password wherever it stands
+        for value, text, kept in (("x7Kq", "host 'x7Kq'", "host '***'"), ("x7Kq", "host 'x7Kq", "host '***'"),
+                                  ("a(b", 'host "a(b"', 'host "***"'),
+                                  ("a.c", 'host "abc"', 'host "abc"')):
+            self.assertEqual(pgconfig.redact(text, "postgresql://u@h/db?host=" + value), kept)
+        self.assertEqual(pgconfig.redact("bad x7Kq, 'x7Kq'", "postgresql://u:x7Kq@h/db"), "bad ***, '***'")
+        # a short one only where its quote opens: "on" is a word of many messages
+        self.assertEqual(pgconfig.redact('the "only" one is on', "postgresql://h/db?a=on"), 'the "only" one is on')
+
 
 class SetupTests(Temp):
     def run_setup(self, env, *args):
@@ -719,6 +783,92 @@ class MigrationFileTests(Temp):
         for statement in good:
             with self.subTest(good=statement):
                 self.assertEqual(pgmigrate.outside(statement, "registry"), [])
+
+    def test_the_gaps_listed_in_276_are_closed(self):
+        body = "CREATE FUNCTION registry.f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN %s END $$;"
+        atomic = "EXECUTE 'CREATE FUNCTION registry.g() RETURNS void LANGUAGE sql BEGIN ATOMIC %s; END';"
+        for inner in (
+                "FOR r IN EXPLAIN ANALYZE VERBOSE UPDATE {}.x SET a = 1 LOOP RETURN; END LOOP;",
+                "FOR r IN EXPLAIN VERBOSE UPDATE {}.x SET a = 1 LOOP RETURN; END LOOP;",
+                atomic % "UPDATE {}.x SET a = 1",
+                atomic % "MERGE INTO registry.t USING {}.x ON true WHEN MATCHED THEN DO NOTHING",
+                "EXECUTE 'PREPARE p AS UPDATE {}.x SET a = 1';", "EXECUTE 'PREPARE p (int) AS UPDATE {}.x SET a = $1';",
+                "DO LANGUAGE 'plpgsql' $d$ BEGIN UPDATE {}.x SET a = 1; END $d$;",
+                "DO LANGUAGE \"plpgsql\" $d$ BEGIN UPDATE {}.x SET a = 1; END $d$;",
+                "IF true THEN UPDATE {}.x SET a = 1; END IF;",
+                "IF a THEN PERFORM 1; ELSE UPDATE {}.x SET a = 1; END IF;",
+                "LOOP UPDATE {}.x SET a = 1; END LOOP;", "PREPARE p AS UPDATE {}.x SET a = 1;",
+                "PERFORM 1 AS a; PREPARE p AS UPDATE {}.x SET a = 1;"):
+            with self.subTest(inner=inner):
+                self.assertTrue(pgmigrate.outside(body % inner.format("public"), "registry"))
+                self.assertEqual(pgmigrate.outside(body % inner.format("registry"), "registry"), [])
+        self.assertTrue(pgmigrate.outside(
+            "CREATE OPERATOR registry.=== (LEFTARG = int, RIGHTARG = int, FUNCTION = eq);", "registry"))
+        # update is a name a column may have
+        for statement in ("CREATE TYPE registry.c AS (update timestamptz, b int);",
+                          "CREATE TYPE registry.c AS (b int, update timestamptz);",
+                          "CREATE VIEW registry.v AS SELECT a FROM registry.t WHERE a > update AND b;",
+                          "CREATE VIEW registry.v AS SELECT a AS update FROM registry.t;",
+                          "INSERT INTO registry.t SELECT a AS update FROM registry.t;",
+                          body % "CREATE TYPE registry.c AS (update int, b int);",
+                          body % "EXECUTE 'PREPARE p AS SELECT a AS update FROM registry.t';",
+                          # so is atomic, which starts a statement only after BEGIN
+                          body % "ALTER TABLE registry.t ALTER COLUMN atomic SET NOT NULL;",
+                          body % "UPDATE registry.t atomic SET a = 1;"):
+            with self.subTest(good=statement):
+                self.assertEqual(pgmigrate.outside(statement, "registry"), [])
+
+    def test_a_begin_atomic_body_is_one_statement(self):
+        create = "CREATE OR REPLACE FUNCTION registry.g() RETURNS int LANGUAGE sql BEGIN ATOMIC %s END"
+        for inner in ("UPDATE {}.x SET a = 1;", "SELECT CASE WHEN a THEN 1 ELSE 2 END FROM {}.x; SELECT 1;",
+                      "SELECT 1; INSERT INTO registry.t SELECT 1 FROM {}.x;", "SELECT 'END;' FROM {}.x;",
+                      "SELECT 1 AS case, 2 end, 3 case FROM {}.x;", "SELECT 1; /* ; END */ SELECT 1 FROM {}.x;"):
+            with self.subTest(inner=inner):
+                own, other = (create % inner.format(schema) for schema in ("registry", "public"))
+                self.assertEqual(len(pgmigrate.statements(own + ";\n" + other)), 2)
+                self.assertEqual(pgmigrate.outside(own + ";" + other + ";", "registry"), pgmigrate.statements(other))
+        self.assertEqual(pgmigrate.outside(create % "" + "; " + create % "", "registry"), [])
+        self.assertEqual(len(pgmigrate.statements(create % "" + "; SELECT 1;")), 2)
+        # what follows it is read on its own
+        own = (create % "SELECT 1 case;").replace("FUNCTION", "procedure").replace("BEGIN ATOMIC", "begin\natomic")
+        self.assertEqual(pgmigrate.outside(own + "; COPY registry.t FROM '/x';", "registry"),
+                         ["COPY registry.t FROM '/x'"])
+        # quotes and comments are no part of the body's shape; any case and any space will do
+        create = create.replace("OR REPLACE ", "")
+        copy = "COPY registry.t FROM '/x'"
+        for own in (create % "SELECT 'a; END', 1; SELECT b FROM registry.x;",
+                    create % "SELECT $q$a; END$q$, 1; SELECT b FROM registry.x;",
+                    create % 'SELECT 1 AS "a; END"; SELECT b FROM registry.x;',
+                    (create % "UPDATE registry.x SET a = 1;").replace(" ATOMIC ", "/**/ATOMIC\n"),
+                    (create % "with a AS (SELECT 1) SELECT 1; (SELECT 1); values (1); TABLE registry.x;").lower(),
+                    (create % "SELECT 1; WITH a AS (SELECT 1) SELECT 1;").replace(" LANGUAGE", "\nLANGUAGE"),
+                    create % "MERGE INTO registry.t USING registry.x ON true WHEN MATCHED THEN DO NOTHING; SELECT 1;",
+                    create % "SELECT 1; MERGE INTO registry.t USING registry.x ON true WHEN MATCHED THEN DO NOTHING;",
+                    create % "SELECT 1; INSERT INTO registry.t VALUES (1); UPDATE registry.x SET a = 1;",
+                    "CREATE FUNCTION registry.g(a text DEFAULT 'begin atomic') RETURNS int LANGUAGE sql AS 'SELECT 1'",
+                    "CREATE FUNCTION registry.g() RETURNS text LANGUAGE sql AS $$ SELECT 'begin atomic' $$"):
+            with self.subTest(own=own):
+                self.assertEqual(pgmigrate.outside(own + "; " + copy + ";", "registry"), [copy])
+        # what is no such body is split at each semicolon, so nothing after it goes unread
+        for head in ("CREATE FUNCTION registry.f() RETURNS int LANGUAGE sql RETURN (SELECT begin atomic FROM registry.t)",
+                     create % "SELECT 1; /* a /* b */ c */", (create % "SELECT 1;")[:-4]):
+            for after in ("", "; CREATE FUNCTION registry.h() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END"):
+                with self.subTest(head=head, after=after):
+                    found = pgmigrate.outside(head + "; " + copy + "; SET ROLE bob" + after + ";", "registry")
+                    self.assertEqual(found[-2:], [copy, "SET ROLE bob"])
+        # an END after these is a statement of its own, which ends the migration's transaction
+        for head in (create % "", (create % "").lower(), "CREATE VIEW registry.v AS SELECT begin atomic FROM registry.t",
+                     "CREATE FUNCTION registry.f() RETURNS int LANGUAGE sql RETURN (SELECT begin atomic FROM registry.t)",
+                     "CREATE FUNCTION registry.g(a text DEFAULT 'begin atomic') RETURNS int LANGUAGE sql AS 'SELECT 1'",
+                     "CREATE FUNCTION registry.g() RETURNS text LANGUAGE sql AS 'SELECT begin atomic FROM registry.t'",
+                     "CREATE FUNCTION registry.g() RETURNS text LANGUAGE sql AS $$ SELECT 'begin atomic' $$"):
+            with self.subTest(head=head):
+                self.assertEqual(pgmigrate.statements(head + "; SELECT 1; END;"), [head, "SELECT 1", "END"])
+        head = (create % "SELECT 1;")[:-5]
+        self.assertEqual(pgmigrate.statements(head + "; SELECT 2; " + copy), [head, "SELECT 2", copy])
+        # begin may be a column, and atomic its alias: no body starts there
+        view = "CREATE VIEW registry.v AS SELECT begin atomic FROM registry.t"
+        self.assertEqual(pgmigrate.statements(view + "; SELECT 1;"), [view, "SELECT 1"])
 
     def test_outside_lists_what_reaches_beyond_the_schema(self):
         good = ("CREATE TABLE IF NOT EXISTS registry.a (id text PRIMARY KEY,\n"

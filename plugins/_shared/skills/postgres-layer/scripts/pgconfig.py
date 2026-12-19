@@ -224,12 +224,13 @@ def passwords(connection: str) -> List[str]:
 
 
 def _settings(connection: str) -> List[str]:
-    """Every value after the connection's ? and each item of one that is a list, longest first: as written, as
-    decoded, and as Python quotes one."""
+    """Every value after the connection's ?, and each item, word and line of one (an error is cut at its first line
+    break), longest first: as written, as decoded, as Python quotes one, and as the server spells an option."""
     values = [item.partition("=")[2] for item in connection.partition("?")[2].split("&")]
     forms = {form for value in values for whole in (value, unquote(value)) for form in [whole] + whole.split(",")}
+    forms |= {part for form in forms for part in form.splitlines() + re.split(r"[\s=]+", form)}
     forms |= {form.lstrip("!") for form in forms}  # require_auth=!method is quoted without its !
-    forms |= {repr(form)[1:-1] for form in forms}
+    forms |= {repr(form)[1:-1] for form in forms} | {form.replace("-", "_") for form in forms}
     return sorted(forms - {""}, key=len, reverse=True)
 
 
@@ -239,16 +240,18 @@ def redact(text: str, connection: Optional[str] = None) -> str:
     whole or a part, or holds unquoted when it is 8 characters or more: a raw & in a password makes the rest of it
     a setting, which libpq repeats when it refuses it."""
     if connection:
-        values = _settings(connection)
-        for value in values:
-            for quote in "\"'":
-                text = text.replace(quote + value + quote, quote + "***" + quote)
-            if len(value) >= 8:  # a shorter one may be an ordinary word of the message
+        values, own = _settings(connection), passwords(connection)
+        for value in sorted(values + own, key=len, reverse=True):  # longest first: one may be a part of another
+            for quote in "\"'":  # at the end of a line the closing quote may be cut off
+                text = re.sub("%s%s(?:%s|$)" % (quote, re.escape(value), quote), quote + "***" + quote, text,
+                              flags=re.MULTILINE)
+            if len(value) >= 8 or value in own:  # a shorter setting may be an ordinary word of the message
                 text = text.replace(value, "***")
-        text = re.sub(r"""(["'])([^"']+)\1""", lambda found: "%s***%s" % (found.group(1), found.group(1))
-                      if any(found.group(2) in value for value in values) else found.group(), text)
-        # after the settings: a short password may be a part of one
-        for password in passwords(connection):
-            text = text.replace(password, "***")
-    text = re.sub(r"(URI query parameter: ).*", r"\1***", text)
+        def part(found):  # quoted, all of it from a setting but for what is hidden already
+            known = all(any(piece in value for value in values) for piece in found.group(2).split("***"))
+            return "%s***%s" % (found.group(1), found.group(1)) if known else found.group()
+        text = re.sub(r"""(["'])([^"'\n]+)(?:\1|$)""", part, text, flags=re.MULTILINE)
+    text = re.sub(r"((?:URI query parameter|for server process): ).*", r"\1***", text)
+    # what the server repeats of options=, to the end of the line when the value holds a line break
+    text = re.sub(r"(?m)(: +(?:-c |--)).*?( requires a value)?$", r"\1***\2", text)
     return re.sub(r"(://[^\s/:@]*:)[^\s/]*@", r"\1***@", text)

@@ -67,11 +67,42 @@ _DOLLAR = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
 _WORD = re.compile(r"[A-Za-z0-9_$]")  # a character a name can hold: E'...' and $tag$ start only after none
 
 
+_ROUTINE = re.compile(r"(?i)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b")
+_ATOMIC_HOLDS = re.compile(r"(?i)^(?:SELECT|INSERT|UPDATE|DELETE|MERGE|VALUES|WITH|TABLE|RETURN)\b|^\(")
+
+
+def _opens_atomic(code: str) -> bool:
+    """Whether a piece of a file opens a BEGIN ATOMIC body and does not end it: the semicolons in such a body, which
+    stands in no quotes, end no statement of the file. In parentheses the two words are a column and its alias."""
+    depth = 0
+    for found in re.finditer(r"(?i)[()]|\bBEGIN\s+ATOMIC\b", code) if _ROUTINE.match(code) else ():
+        depth += {"(": 1, ")": -1}.get(found.group(), 0)
+        if depth == 0 and found.group() != ")":
+            return code[found.end():].strip().upper() != "END"
+    return False
+
+
+def _joined(pieces: List[Tuple[str, str]]) -> List[str]:
+    """The statements in a text split at each semicolon, given as (text, text without what is in quotes): a BEGIN
+    ATOMIC body is put together again, up to its END. One that holds anything else, or has no END, is left in
+    pieces, so that nothing after it is taken for a part of it."""
+    out, at = [], 0
+    while at < len(pieces):
+        end = at + 1
+        if _opens_atomic(pieces[at][1]):
+            while end < len(pieces) and _ATOMIC_HOLDS.match(pieces[end][1]):
+                end += 1
+            end = end + 1 if end < len(pieces) and pieces[end][1].upper() == "END" else at + 1
+        out.append("; ".join(piece for piece, _ in pieces[at:end]))
+        at = end
+    return out
+
+
 def statements(text: str) -> List[str]:
     """A migration file's statements, for a static check of what a migration touches: split at each
-    semicolon outside quotes ('...', "...", $tag$...$tag$) and comments, with the comments dropped. The
-    runner applies each file whole."""
-    out, current, i = [], [], 0
+    semicolon outside quotes ('...', "...", $tag$...$tag$), comments and a BEGIN ATOMIC ... END body, with the
+    comments dropped. The runner applies each file whole."""
+    out, current, code, i = [], [], [], 0  # code: current without what is in quotes
     while i < len(text):
         char, pair = text[i], text[i:i + 2]
         if pair == "--":
@@ -81,6 +112,7 @@ def statements(text: str) -> List[str]:
             end = text.find("*/", i + 2)
             i = len(text) if end < 0 else end + 2
             current.append(" ")
+            code.append(" ")
         elif char in "'\"":
             escapes = char == "'" and text[i - 1:i] in ("E", "e") and not _WORD.match(text[i - 2:i - 1])
             end = i + 1
@@ -95,25 +127,28 @@ def statements(text: str) -> List[str]:
                     end += 1
             end = min(end + 1, len(text))
             current.append(text[i:end])
+            code.append("''")
             i = end
         elif char == "$" and _DOLLAR.match(text, i) and not _WORD.match(text[i - 1:i] if i else ""):
             tag = _DOLLAR.match(text, i).group(0)
             end = text.find(tag, i + len(tag))
             end = len(text) if end < 0 else end + len(tag)
             current.append(text[i:end])
+            code.append("''")
             i = end
         elif char == ";":
             statement = "".join(current).strip()
             if statement:
-                out.append(statement)
-            current, i = [], i + 1
+                out.append((statement, "".join(code).strip()))
+            current, code, i = [], [], i + 1
         else:
             current.append(char)
+            code.append(char)
             i += 1
     rest = "".join(current).strip()
     if rest:
-        out.append(rest)
-    return out
+        out.append((rest, "".join(code).strip()))
+    return _joined(out)
 
 
 _KINDS = re.compile(r"(?i)^(CREATE|ALTER\s+TABLE|COMMENT\s+ON|INSERT\s+INTO|UPDATE)\b")
@@ -199,9 +234,9 @@ _COMMENTED_ON = {"TRIGGER", "POLICY", "RULE", "CONSTRAINT"}
 _NOT_A_NAME = {"ON", "CASCADE", "NULL", "IF"}
 _ON_SKIP = {"DELETE", "UPDATE", "COMMIT", "CONFLICT", "CONSTRAINT"}  # foreign-key actions, ON COMMIT, upserts
 _RULE_EVENTS = {"SELECT", "INSERT", "UPDATE", "DELETE"}
-_STARTS = {"BEGIN", "THEN", "ELSE", "LOOP"}  # where a statement can start inside a body
+_STARTS = {"BEGIN", "ATOMIC", "THEN", "ELSE", "LOOP"}  # where a statement can start inside a body
 _INNER_STARTS = {"DO", "ALSO", "INSTEAD"}  # a rule's action, also in parentheses, as a CTE is after AS
-_UPDATE_AFTER = _STARTS | _INNER_STARTS | {"IN", "QUERY", "EXPLAIN", "ANALYZE"}  # what an UPDATE statement follows
+_UPDATE_AFTER = _INNER_STARTS | {"IN", "QUERY", "EXPLAIN", "ANALYZE", "VERBOSE"}  # what else an UPDATE follows
 _FROM_ENDS = {"WHERE", "GROUP", "ORDER", "HAVING", "WINDOW", "LIMIT", "OFFSET", "UNION", "EXCEPT", "INTERSECT",
               "RETURNING", "SET", "DO", "CONFLICT", "FETCH", "FOR"}
 _NOT_TABLE = ("extract", "substring", "trim", "overlay", "position")  # FROM inside these is an argument
@@ -311,14 +346,26 @@ def _denied(tokens: List[tuple], at: int, body: bool) -> bool:
             or (upper == "CREATE" and following in _CREATE_DENIED and (body or following not in ("SCHEMA", "FOREIGN"))))
 
 
-def _updates(tokens: List[tuple], at: int) -> bool:
-    """Whether the UPDATE at tokens[at] is a statement: not an upsert's, a trigger's event, a lock or a column."""
+def _starts(tokens: List[tuple], at: int) -> bool:
+    """Whether a statement can start at tokens[at]. ATOMIC is a name like any other unless it follows BEGIN."""
+    previous = _up(tokens, at - 1)
+    return (at == 0 or _is(tokens, at - 1, ";")
+            or previous in _STARTS and (previous != "ATOMIC" or _up(tokens, at - 2) == "BEGIN"))
+
+
+def _updates(tokens: List[tuple], at: int, start: int) -> bool:
+    """Whether the UPDATE at tokens[at], in the statement that starts at tokens[start], is a statement itself: not
+    an upsert's, a trigger's event, a lock or a column."""
     if _up(tokens, at + 1) == "SET":  # ON CONFLICT DO UPDATE SET, or MERGE's: of a table named already
         return False
-    if _is(tokens, at - 1, "("):
-        return _up(tokens, at - 2) in _INNER_STARTS | {"AS", "MATERIALIZED"}
-    return (at == 0 or _up(tokens, at - 1) in _UPDATE_AFTER
-            or any(_is(tokens, at - 1, sign) for sign in (";", ")", ">")))  # ) ends a CTE, > a label
+    if _is(tokens, at - 1, "("):  # after AS a CTE, but in CREATE TYPE a column
+        typed = _up(tokens, start) == "CREATE" and _up(tokens, start + 1) == "TYPE"
+        return _up(tokens, at - 2) in _INNER_STARTS | {"AS", "MATERIALIZED"} and not typed
+    if _up(tokens, at - 1) == "AS":  # the first AS of a PREPARE; else an alias
+        return _up(tokens, start) == "PREPARE" and all(_up(tokens, i) != "AS" for i in range(start, at - 1))
+    label = _is(tokens, at - 1, ">") and _is(tokens, at - 2, ">")  # <<name>>; one > is a comparison
+    return (_starts(tokens, at) or label or _up(tokens, at - 1) in _UPDATE_AFTER
+            or _is(tokens, at - 1, ")"))  # ) ends a CTE
 
 
 def _references(tokens: List[tuple], body: bool = False):
@@ -332,7 +379,7 @@ def _references(tokens: List[tuple], body: bool = False):
             continue
         upper = _up(tokens, at)
         previous = _up(tokens, at - 1) if at else ""
-        if at == 0 or previous in _STARTS or _is(tokens, at - 1, ";"):
+        if _starts(tokens, at):
             start = at
             if (body or at == 0) and _denied(tokens, at, body):  # at the top level THEN and ELSE are a CASE's
                 names.append("")
@@ -342,7 +389,7 @@ def _references(tokens: List[tuple], body: bool = False):
         if value.strip('"').lower() == "set_config" and _is(tokens, at + 1, "(") and not _is(tokens, at - 1, "."):
             names.append("")  # it does what SET does, and what it sets may be a variable
         executed = previous == "EXECUTE" or (_is(tokens, at - 1, "(") and _up(tokens, at - 2) == "EXECUTE")
-        done = previous == "DO" or (previous and _up(tokens, at - 2) == "LANGUAGE" and _up(tokens, at - 3) == "DO")
+        done = previous == "DO" or (_up(tokens, at - 2) == "LANGUAGE" and _up(tokens, at - 3) == "DO")
         if kind in ("string", "body") and (previous == "AS" or executed or done):
             inner, inner_schemas = _references(_lex(value), True)
             names += inner
@@ -375,7 +422,7 @@ def _references(tokens: List[tuple], body: bool = False):
             name, _ = _name(tokens, after)
             if name:
                 (schemas if upper == "SCHEMA" else names).append(name)
-        elif upper == "UPDATE" and _updates(tokens, at):
+        elif upper == "UPDATE" and _updates(tokens, at, start):
             name, _ = _name(tokens, at + 2 if _up(tokens, at + 1) == "ONLY" else at + 1)
             if name:
                 names.append(name)
