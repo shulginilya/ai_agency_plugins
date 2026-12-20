@@ -36,6 +36,9 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sources import command_files  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 CREW_SKILL = REPO / "plugins" / "_shared" / "skills" / "crew-workflow" / "SKILL.md"
@@ -120,7 +123,7 @@ def read_plugin(name: str) -> Dict:
     root = REPO / "plugins" / name
     meta = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
     cmds, agents, models = [], [], []
-    for f in sorted((root / "commands").glob("*.md")) if (root / "commands").is_dir() else []:
+    for f in command_files(root):
         fm = frontmatter(f)
         cmds.append(f"/{name}:{f.stem}")
         if fm.get("model"):

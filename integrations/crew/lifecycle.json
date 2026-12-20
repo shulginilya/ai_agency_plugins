@@ -61,7 +61,7 @@
     {"from": "In Definition", "to": "Backlog", "by": ["scrum-master"], "how": "/scrum-master:refine turns the idea into a story"},
     {"from": "Backlog", "to": "Ready", "by": ["scrum-master"], "how": "Meets the Definition of Ready"},
     {"from": "Ready", "to": "In progress", "by": ["developer"], "how": "The developer starts the ticket (crew-workflow: one column at a time, without asking)"},
-    {"from": "In progress", "to": "In review", "by": ["developer"], "how": "/developer:ship: branch, PR that closes the ticket, card moved after the PR exists"},
+    {"from": "In progress", "to": "In review", "by": ["developer", "typescript-developer"], "how": "The developer's ship command: branch, PR that closes the ticket, card moved after the PR exists"},
     {"from": "In review", "to": "In progress", "by": ["code-reviewer"], "how": "Request changes: any blocker or major finding", "back": true},
     {"from": "In review", "to": "Ready", "by": ["code-reviewer"], "how": "Stop: the fourth review round still finds a blocker, major or minor; @mentions and emails the Captain", "back": true},
     {"from": "In review", "to": "In approval", "by": ["code-reviewer"], "how": "/code-reviewer:review approve: no blocker or major finding"},

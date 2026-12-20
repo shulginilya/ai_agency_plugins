@@ -10,9 +10,10 @@ verifies with the repository's own checks and flags suppressions an edit adds.
 It is the counterpart of the TypeScript Code Reviewer, and like it a Captain
 plugin, not a crew role. When it is installed, the crew-workflow skill uses its
 implement, diagnose, fix and refactor commands for a Node.js package in place
-of `developer`'s; `developer` keeps tdd, verify, bisect, ship and
-resolve-conflicts. It never pushes, opens pull requests, files tickets or
-moves board cards; shipping is a separate step.
+of `developer`'s; on the crew, `developer` keeps tdd, verify, bisect, ship and
+resolve-conflicts. This plugin has those five too, so it also works without
+`developer`. Only `ship` and `resolve-conflicts` write to GitHub: the building
+commands never push, open pull requests, file tickets or move board cards.
 
 ## What it does
 
@@ -26,6 +27,12 @@ moves board cards; shipping is a separate step.
 | Command | `/typescript-developer:diagnose` | Prove a bug's root cause; edits nothing |
 | Command | `/typescript-developer:fix` | Fix a proved cause: regression test red first, the smallest change, two-way proof, the checks, no suppressions |
 | Command | `/typescript-developer:refactor` | Restructure without changing behaviour; refuses the default branch |
+| Command (shared) | `/typescript-developer:tdd` | Build one behaviour, or a short list, test-first |
+| Command (shared) | `/typescript-developer:verify` | Run the checks the repository declares |
+| Command (shared) | `/typescript-developer:bisect` | Find the commit that introduced a regression |
+| Command (shared) | `/typescript-developer:ship` | Ticket, branch, commit, pull request, card to In review |
+| Command (shared) | `/typescript-developer:resolve-conflicts` | Rebase a conflicting pull request onto its base, only when asked |
+| Skills (shared) | `test-driven-development`, `repo-checks`, `regression-triage`, `ship-change`, `merge-conflict-resolution`, `ticket-management` | What the shared commands run. Source: `plugins/_shared/`, the same as `developer`'s |
 | Hook | `suppression_check.py` (after Write and Edit) | Reports the suppressions an edit added to a TS/JS file compared with `HEAD`: `any`, `@ts-` directives, lint disables, empty catches, skipped or focused tests, non-null `!`, `suppressHydrationWarning`. Never blocks |
 | Script | `repro.py`, `suppression.py` | Run a reproduction N times; list the suppressions in a file |
 | Script | `callers.py` | Files that define, import, re-export, dynamically import or mention a symbol |

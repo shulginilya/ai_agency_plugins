@@ -16,7 +16,7 @@ from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
 RCA = PLUGIN / "skills" / "root-cause-analysis" / "scripts"
-TRIAGE = PLUGIN / "skills" / "regression-triage" / "scripts"
+TRIAGE = PLUGIN.parent / "_shared" / "skills" / "regression-triage" / "scripts"
 REPRO = RCA / "repro.py"
 SUPPRESSION = RCA / "suppression.py"
 BISECT = TRIAGE / "git_bisect.py"
@@ -262,6 +262,61 @@ class BisectTest(unittest.TestCase):
         (repo / ".git" / "info").mkdir(parents=True, exist_ok=True)
         (repo / ".git" / "info" / "exclude").write_text("verdict.py\n", encoding="utf-8")
         return repo, good, quoted(sys.executable, str(verdict))
+
+    def _check(self, repo, command, *more):
+        return run([sys.executable, str(BISECT), "--cwd", str(repo), "--check", "--cmd", command, *more])
+
+    def _alternating(self, repo):
+        """A verdict that fails every second run, counted outside the repository's tracked files."""
+        count = repo / ".git" / "runs"
+        script = repo / ".git" / "flaky.py"
+        script.write_text("import pathlib, sys\np = pathlib.Path(%r)\n"
+                          "n = int(p.read_text()) if p.exists() else 0\np.write_text(str(n + 1))\n"
+                          "sys.exit(n %% 2)\n" % str(count), encoding="utf-8")
+        return quoted(sys.executable, str(script)), count
+
+    def test_check_says_whether_the_verdict_is_steady_and_changes_nothing(self):
+        with temp_dir() as tmp:
+            repo, good, command = self._repo_with_a_regression(tmp)
+            flaky, _ = self._alternating(repo)
+            (repo / "value.txt").write_text("bug, uncommitted\n", encoding="utf-8")  # a dirty tree is fine here
+
+            def state():
+                return [run(["git", *a], cwd=repo).stdout
+                        for a in (("rev-parse", "HEAD"), ("status", "--porcelain"), ("diff",))]
+
+            before = state()
+            for cmd, code, said in ((quoted(sys.executable, "-c", "pass"), 0, "passed 5 of 5"),
+                                    (command, 1, "failed 5 of 5"), (flaky, 3, "failed 2 of 5")):
+                with self.subTest(code=code):
+                    done = self._check(repo, cmd)
+                    self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+                    self.assertIn(said, done.stdout)
+            self.assertEqual(state(), before)
+            self.assertFalse((repo / ".git" / "BISECT_START").exists())
+
+    def test_check_runs_the_verdict_as_often_as_asked(self):
+        with temp_dir() as tmp:
+            repo, _, _ = self._repo_with_a_regression(tmp)
+            flaky, count = self._alternating(repo)
+            done = self._check(repo, flaky, "--times", "4", "--json")
+            self.assertEqual(json.loads(done.stdout), {"verdict": "mixed", "runs": 4, "failures": 2})
+            self.assertEqual(count.read_text(), "4")
+
+    def test_check_tells_a_command_that_cannot_run_or_set_up_from_a_failing_one(self):
+        with temp_dir() as tmp:
+            repo, _, command = self._repo_with_a_regression(tmp)
+            broken = quoted(sys.executable, "-c", "raise SystemExit(7)")
+            self.assertEqual(self._check(repo, quoted(sys.executable, "-c", "raise SystemExit(127)")).returncode, 2)
+            done = self._check(repo, command, "--setup", broken)
+            self.assertEqual(done.returncode, 2)
+            self.assertIn("setup", done.stderr)
+
+    def test_check_needs_a_command_and_does_not_run_a_bisect(self):
+        with temp_dir() as tmp:
+            repo, good, command = self._repo_with_a_regression(tmp)
+            self.assertEqual(run([sys.executable, str(BISECT), "--cwd", str(repo), "--check"]).returncode, 2)
+            self.assertEqual(self._check(repo, command, "--good", good, "--run").returncode, 2)
 
     def test_plan_does_not_touch_the_repository(self):
         with temp_dir() as tmp:

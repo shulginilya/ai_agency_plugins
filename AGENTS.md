@@ -15,6 +15,7 @@ the adapter.
 | --- | --- | --- |
 | `plugins/<name>/` | Portable plugin source | ✅ yes |
 | `plugins/_shared/skills/<name>/` | A skill several plugins share; built into each plugin whose `plugin.json` lists it in `shared_skills` | ✅ yes |
+| `plugins/_shared/commands/<name>.md` | A command several plugins share; built into each plugin whose `plugin.json` lists it in `shared_commands`. The plugin must have every skill the command uses | ✅ yes |
 | `targets/*.json` | Declarative harness manifests | ✅ yes |
 | `tools/apkit/` | The build/validate/install CLI | ✅ yes |
 | `integrations/crew/` | The crew diagrams' generators and their hand-kept halves (`team.json`, `lifecycle.json`) | ✅ yes |

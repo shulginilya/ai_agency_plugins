@@ -9,7 +9,7 @@ allowed_tools: Bash(git:*) Bash(python:*) Read Edit Write Grep Glob
 Implement: {{ARGS}}
 
 If that is empty, ask what to implement — but first run
-`python {{PLUGIN_ROOT}}/skills/feature-implementation/scripts/verify.py` and report the checks
+`python {{PLUGIN_ROOT}}/skills/repo-checks/scripts/verify.py` and report the checks
 this repository runs, so the question comes with context.
 
 Follow the `feature-implementation` skill:
@@ -24,7 +24,7 @@ Follow the `feature-implementation` skill:
    cycle per behaviour, with
    `python {{PLUGIN_ROOT}}/skills/test-driven-development/scripts/tdd.py check --cmd "<scoped tests>" --expect red|green`
    at each step. Unhappy paths are on the test list, and no unrelated changes.
-4. **Verify.** `python {{PLUGIN_ROOT}}/skills/feature-implementation/scripts/verify.py --run`,
+4. **Verify.** `python {{PLUGIN_ROOT}}/skills/repo-checks/scripts/verify.py --run`,
    the whole set, and report failures you did not cause rather than ignoring
    them.
 5. **Self-review** against `references/handoff.md`, then report in the skill's

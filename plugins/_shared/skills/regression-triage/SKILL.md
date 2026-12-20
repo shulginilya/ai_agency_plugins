@@ -4,7 +4,7 @@ description: Finds the change that broke something that used to work — establi
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.1.0"
+  version: "0.2.0"
 ---
 
 # Regression triage
@@ -15,8 +15,9 @@ require understanding the code first. Reason about the culprit commit, not
 about the whole system.
 
 Use this skill when onset is "it worked before". For a bug that never worked,
-or one with no good ref to go back to, use the `root-cause-analysis` skill
-instead — and come back to it once this skill has named the commit, because a
+or one with no good ref to go back to, use this plugin's debugging skill
+instead (`root-cause-analysis`, or `typescript-debugging` in the TypeScript
+Developer) — and come back to it once this skill has named the commit, because a
 culprit commit is a lead, not yet a proven cause.
 
 ## 1. Get a verdict command
@@ -30,9 +31,15 @@ npm test -- cart.total        # whatever the reproduction reduces to
 pytest tests/test_cart.py::test_total -x -q
 ```
 
-The `root-cause-analysis` skill's `repro.py` will tell you what this repo
-declares as its test command and whether the verdict is deterministic; reach
-for it by skill name, never by a path into a sibling skill.
+The `repo-checks` skill lists the test command this repo declares.
+`git_bisect.py --check` says whether the verdict is steady:
+
+```bash
+python scripts/git_bisect.py --check --cmd "npm test -- cart.total" --times 5
+```
+
+Exit 0 means every run passed, 1 every run failed, 3 a mix, and 2 that the
+command could not be run. It moves no commit, so a dirty tree is fine.
 
 Requirements the verdict command must meet:
 
@@ -58,8 +65,9 @@ python scripts/git_bisect.py --good v1.4.0 --cmd "npm test -- cart.total"
 ```
 
 Run it without `--run` first. It prints the range, the commit count and the
-number of steps, and verifies the verdict on both ends — a "good" ref that
-already fails is the most common wasted bisect.
+number of steps. It does not run the verdict, so check both ends yourself with
+`--check`: the bad ref must exit 1 and the good one 0. A "good" ref that already
+fails is the most common wasted bisect.
 
 ## 3. Bisect
 
@@ -101,8 +109,8 @@ commit only exposed a latent fault that an older commit introduced.
 ## 5. Hand off
 
 A culprit commit narrows the search to a few lines. Now prove the mechanism
-with the `root-cause-analysis` skill — steps 4 through 6, causation, fix and
-regression test — and report:
+with the same debugging skill — causation, fix and regression test — and
+report:
 
 ```
 Culprit: <sha> <subject> (<author>, <date>)

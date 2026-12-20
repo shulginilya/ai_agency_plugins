@@ -14,8 +14,11 @@ Follow the `regression-triage` skill.
    non-zero when bad, and check it is deterministic on the current (bad) code:
 
    ```bash
-   python "{{PLUGIN_ROOT}}/skills/root-cause-analysis/scripts/repro.py" --cmd "<verdict>" --times 5
+   python "{{PLUGIN_ROOT}}/skills/regression-triage/scripts/git_bisect.py" --check --cmd "<verdict>" --times 5
    ```
+
+   Exit 1 (it fails every time) is what you want here. Exit 3 is a flaky verdict, exit 0 one that does
+   not show the failure, and exit 2 a command that did not run: fix the verdict first.
 
 2. Bracket the range. If the user did not give a good ref, propose one from
    `git log --oneline --first-parent -30` or `git tag --sort=-creatordate` and

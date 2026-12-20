@@ -13,11 +13,12 @@ import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-VERIFY = PLUGIN / "skills" / "feature-implementation" / "scripts" / "verify.py"
+SHARED = PLUGIN.parent / "_shared"  # the skills and commands every developer plugin shares
+VERIFY = SHARED / "skills" / "repo-checks" / "scripts" / "verify.py"
 CALLERS = PLUGIN / "skills" / "safe-refactoring" / "scripts" / "callers.py"
 DEV_CONTEXT = PLUGIN / "scripts" / "dev_context.py"
 MCP_SERVER = PLUGIN / "mcp" / "server.py"
-SHIP_CHECK = PLUGIN / "skills" / "ship-change" / "scripts" / "ship_check.py"
+SHIP_CHECK = SHARED / "skills" / "ship-change" / "scripts" / "ship_check.py"
 
 
 def run(args, **kwargs):
@@ -161,8 +162,8 @@ class ShipExistingTicketTest(unittest.TestCase):
     """Shipping work for an existing ticket must reuse it, never file a duplicate."""
 
     def test_the_command_and_the_skill_reuse_a_named_ticket(self):
-        command = (PLUGIN / "commands" / "ship.md").read_text(encoding="utf-8")
-        skill = (PLUGIN / "skills" / "ship-change" / "SKILL.md").read_text(encoding="utf-8")
+        command = (SHARED / "commands" / "ship.md").read_text(encoding="utf-8")
+        skill = (SHARED / "skills" / "ship-change" / "SKILL.md").read_text(encoding="utf-8")
         for text in (command, skill):
             self.assertIn("board.py add", text)
             self.assertIn("Never file a second ticket", text)
@@ -254,8 +255,8 @@ class ShipCheckTest(unittest.TestCase):
         self.assertIn("default branch", done.stderr)
 
     def test_the_ship_skill_and_command_run_the_check_and_pin_the_base(self):
-        for text in ((PLUGIN / "commands" / "ship.md").read_text(encoding="utf-8"),
-                     (PLUGIN / "skills" / "ship-change" / "SKILL.md").read_text(encoding="utf-8")):
+        for text in ((SHARED / "commands" / "ship.md").read_text(encoding="utf-8"),
+                     (SHARED / "skills" / "ship-change" / "SKILL.md").read_text(encoding="utf-8")):
             self.assertIn("ship_check.py", text)
             self.assertIn("defaultBranchRef", text)
 

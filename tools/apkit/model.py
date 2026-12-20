@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -11,7 +12,8 @@ from . import frontmatter
 
 MANIFEST_NAME = "plugin.json"
 SKILL_FILE = "SKILL.md"
-SHARED_DIR = "_shared"  # plugins/_shared/skills/<name>, borrowed via "shared_skills"
+# plugins/_shared/skills/<name> and commands/<name>.md, borrowed via "shared_skills" and "shared_commands"
+SHARED_DIR = "_shared"
 
 
 class SourceError(Exception):
@@ -133,6 +135,40 @@ def _load_shared_skills(
     return loaded
 
 
+# How a command names a skill: by the path to it, or as "the `name` skill"
+SKILL_USE = re.compile(r"\{\{PLUGIN_ROOT\}\}/skills/([a-z0-9-]+)|`([a-z0-9-]+)`\s+skill\b")
+
+
+def _load_shared_commands(root: Path, manifest: Dict[str, Any], manifest_path: Path, plugin: Plugin) -> List[Doc]:
+    """Commands a plugin borrows from plugins/_shared/commands/ by listing them in "shared_commands".
+
+    Built into each plugin that lists them, like shared skills, so a step every
+    developer needs works with that plugin alone. A command is only as good as
+    the skills it runs, so one whose skill this plugin does not have is refused.
+    """
+    names = manifest.get("shared_commands") or []
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise SourceError("%s: 'shared_commands' must be a list of command names" % manifest_path)
+    taken = {command.name for command in plugin.commands}
+    skills = {skill.name for skill in plugin.skills}
+    shared_root = root.parent / SHARED_DIR / "commands"
+    available = {p.stem: p for p in shared_root.glob("*.md")}
+    loaded = []
+    for name in names:
+        if name in taken:
+            raise SourceError("%s: shared command %r clashes with another command of the plugin" % (manifest_path, name))
+        if name not in available:
+            raise SourceError("%s: shared command %r not found in %s" % (manifest_path, name, shared_root))
+        doc = _load_doc(available[name])
+        missing = sorted({a or b for a, b in SKILL_USE.findall(doc.body)} - skills)
+        if missing:
+            raise SourceError("%s: shared command %r uses skills the plugin does not have: %s"
+                              % (manifest_path, name, ", ".join(repr(s) for s in missing)))
+        loaded.append(doc)
+        taken.add(name)
+    return loaded
+
+
 def load_plugin(root: Path) -> Plugin:
     """Read one plugin source directory into a Plugin."""
     root = root.resolve()
@@ -148,13 +184,15 @@ def load_plugin(root: Path) -> Plugin:
     skills_dir = root / "skills"
     if skills_dir.is_dir():
         for entry in sorted(p for p in skills_dir.iterdir() if p.is_dir()):
-            plugin.skills.append(_load_skill(entry))
+            if not _holds_only_caches(entry):  # what git leaves where a skill moved away
+                plugin.skills.append(_load_skill(entry))
     plugin.skills.extend(_load_shared_skills(root, manifest, manifest_path, plugin.skills))
 
     commands_dir = root / "commands"
     if commands_dir.is_dir():
         for entry in sorted(commands_dir.glob("*.md")):
             plugin.commands.append(_load_doc(entry))
+    plugin.commands.extend(_load_shared_commands(root, manifest, manifest_path, plugin))
 
     agents_dir = root / "agents"
     if agents_dir.is_dir():

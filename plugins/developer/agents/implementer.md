@@ -28,7 +28,7 @@ not guess at scope.
    - green: the smallest code, and `--expect green`;
    - refactor: on green only.
 3. **Verify.** Run the repository's own checks; the `verify.py` script in the
-   `feature-implementation` skill discovers them. Run the whole set, not only
+   `repo-checks` skill discovers them. Run the whole set, not only
    the test you wrote.
 4. **Stay inside the slice.** No renames, no formatting, no dependency changes,
    no fixing an unrelated bug you spotted. Note those instead — they are
