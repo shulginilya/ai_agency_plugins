@@ -308,9 +308,33 @@ class WhoTest(unittest.TestCase):
         (self.repo / "fonts.py").write_text("", encoding="utf-8")
         for name in ("app", "v", "v/lib", "ui", "."):
             self.assertEqual(self.commands(name), ["/typescript-developer:implement"], name)
-        self.assertEqual(self.commands("dj"), ["/developer:implement"])  # a Python project with some tooling
+        # a Python project with some tooling: everything in it, code or not, goes by the project's code
+        for name in ("dj/requirements.txt", "dj/t/x.html", "ui/t/x.html"):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text("", encoding="utf-8")
+        for name in ("dj", "dj/pyproject.toml", "dj/requirements.txt", "dj/t", "dj/t/x.html", "dj/t/new.html"):
+            self.assertEqual(self.commands(name), ["/developer:implement"], name)
+        self.assertEqual(self.commands("dj/postcss.config.js"), ["/typescript-developer:implement"])
+        self.assertEqual(self.commands("ui/t/x.html"), ["/typescript-developer:implement"])
         for name in ("backend/n.ipynb", "backend/new.pyi"):
             self.assertEqual(self.commands(name), ["/developer:implement"], name)
+
+    def test_many_files_that_are_not_code_hide_no_code(self):
+        for name in ("svc/package.json", "svc/pyproject.toml", "svc/src/app/a.py"):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text("", encoding="utf-8")
+        real = os.walk
+
+        def walk(top, *args, **kwargs):  # thousands of pictures, read before the code
+            yield str(Path(top) / "assets"), [], ["%d.svg" % n for n in range(20000)]
+            yield from real(top, *args, **kwargs)
+
+        with mock.patch.object(roster.os, "walk", walk):
+            found = roster.who(self.repo, roster.load_members(), {}, "developer", "fix", ["svc"])
+        self.assertEqual([f[0] for f in found], ["/developer:fix"])
+
+    def test_a_package_that_is_still_to_be_made(self):
+        self.assertEqual(self.commands("fresh/package.json", "fresh/src/a.ts"), ["/typescript-developer:implement"])
 
     def test_absolute_paths(self):
         self.assertEqual(self.commands(str(self.repo / "web" / "new.ts")), ["/typescript-developer:implement"])
@@ -433,6 +457,39 @@ class WhoTest(unittest.TestCase):
         git("mv", "web", "site")
         git("commit", "-qm", "a package renamed: its old paths were TypeScript too")
         self.assertEqual(self.commands(more=("--changed", "HEAD~1")), ["/typescript-developer:implement"])
+        # a Python project with some tooling: a branch that changes only its project file, not checked out
+        git("checkout", "-qb", "tooling")
+        (repo / "dj").mkdir()
+        (repo / "dj" / "vendor").mkdir()
+        (repo / "more").mkdir()
+        (repo / "dj" / "old.html").write_text("", encoding="utf-8")
+        for name in ("package.json", "pyproject.toml", "a.py", "b.py", "c.js", "vendor/1.js", "vendor/2.js",
+                     "vendor/3.js", "../more/1.ts", "../more/2.ts", "../more/3.ts", "../more/4.ts", "../more/5.ts"):
+            (repo / "dj" / name).write_text("", encoding="utf-8")
+        git("add", "dj", "more")
+        git("commit", "-qm", "dj")
+        (repo / "dj" / "pyproject.toml").write_text("x", encoding="utf-8")
+        git("commit", "-qam", "only its project file")
+        git("checkout", "-q", "moved")
+        self.assertEqual(self.commands(more=("--changed", "tooling~1", "--head", "tooling")), ["/developer:implement"])
+        # the same project rewritten in JavaScript: what it deletes was Python's, what it adds is not
+        git("checkout", "-qb", "rewritten", "tooling")
+        git("rm", "-q", "dj/a.py", "dj/b.py", "dj/old.html")
+        (repo / "dj" / "new.html").write_text("", encoding="utf-8")
+        git("add", "dj/new.html")
+        git("commit", "-qm", "rewritten")
+        self.assertEqual(self.who(more=("--changed", "tooling")).stdout.splitlines(),
+                         ["/developer:implement - developer (general): dj/a.py, dj/b.py, dj/old.html",
+                          "/typescript-developer:implement - typescript-developer (typescript): dj/new.html"])
+        # a file the branch deletes, while its base has moved the whole package since
+        git("checkout", "-qb", "deletes", "before")
+        git("rm", "-q", "web/src/long.ts")
+        git("commit", "-qm", "deleted")
+        git("checkout", "-qb", "moved-on", "before")
+        git("mv", "web", "site")
+        git("commit", "-qm", "the base renames the package")
+        self.assertEqual(self.commands(more=("--changed", "moved-on", "--head", "deletes")),
+                         ["/typescript-developer:implement"])
         bad = self.who(more=("--changed", "nowhere"))
         self.assertEqual(bad.returncode, 2)
         option = self.who(more=("--changed=--output=leak",))

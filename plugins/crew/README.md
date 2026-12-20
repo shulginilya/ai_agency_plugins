@@ -121,7 +121,7 @@ the step for each path:
 | The path | Goes to |
 | --- | --- |
 | Its nearest project file is a `package.json` | the `typescript` member |
-| A folder with both a `package.json` and another project file | the one most of the code in it is for |
+| A folder with both a `package.json` and another project file, and any file in it that is not code | the one most of the folder's code is for |
 | Its nearest project file is another one (`pyproject.toml`, `go.mod`, ...), or there is none | the general member |
 | Code in another language (`.py`, `.go`, ...), or a folder mostly of it, even inside a project with a `package.json` | the general member |
 | Any, for a step that covers the whole change (`tdd`, `verify`, `bisect`, `ship`, `resolve-conflicts`) | the general member |

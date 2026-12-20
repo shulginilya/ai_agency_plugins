@@ -22,7 +22,7 @@ Who takes a path: the nearest folder above it with a project file decides. A
 specialist's file there (package.json) gives the specialist, anything else the
 general member. Code in a language that is not the specialist's is not its work, nor is a
 folder inside its project that is mostly in one. A folder with both kinds of project file goes
-by its code.
+by its code, and so does everything in it that is not code.
 A step for the whole change (ship, verify, ...) goes to the general member, and a
 role with one member gives that member. Paths are relative to the repository's root.
 
@@ -54,7 +54,6 @@ PROJECT_FILES = ("pyproject.toml", "setup.py", "requirements.txt", "Pipfile", "g
 CODE = frozenset(".py .pyi .ipynb .go .rs .rb .php .java .kt .cs .swift .c .cc .cpp .h .hpp .ex .exs .scala "
                  ".ts .tsx .mts .cts .js .jsx .mjs .cjs".split())
 NOT_OURS = frozenset(("node_modules", "dist", "build", "vendor", "venv", "__pycache__"))
-MOST_FILES = 5000  # enough to tell what a folder is written in
 SHOWN_PATHS = 5
 Config = Dict[str, Union[str, List[str]]]
 PLUGIN_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
@@ -159,42 +158,60 @@ def step_command(members: Dict[str, Any], config: Config, role: str, step: str) 
     return None
 
 
-def _code_in(folder: Path) -> List[str]:
-    """The ending of every code file in the folder and below it, dependencies and build output left out."""
-    found: List[str] = []
-    looked = 0
-    for _, folders, names in os.walk(str(folder)):
-        found += [e for e in (Path(n).suffix.lower() for n in names) if e in CODE]
-        looked += len(names)
-        if looked > MOST_FILES:
-            break
-        folders[:] = [f for f in folders if not f.startswith(".") and f not in NOT_OURS]
-    return found
+def _code_in(root: Path, folder: Path, tree: Optional[Set[str]]) -> List[str]:
+    """The ending of every code file in the folder and below it, on the disk or in a branch's `tree`.
+    Dependencies and build output are left out."""
+    names: List[str] = []
+    if tree is None:
+        for _, folders, files in os.walk(str(root / folder)):
+            names += files
+            folders[:] = [f for f in folders if _ours(f)]
+    else:
+        depth = len(folder.parts)
+        for path in tree:
+            parts = tuple(path.split("/"))
+            if parts[:depth] == folder.parts and all(_ours(p) for p in parts[depth:-1]):
+                names.append(parts[-1])
+    return [e for e in (Path(n).suffix.lower() for n in names) if e in CODE]
+
+
+def _ours(folder: str) -> bool:
+    return not folder.startswith(".") and folder not in NOT_OURS
 
 
 def member_for(root: Path, members: Dict[str, Any], role: str, names: List[str], path: str,
-               known: Set[str], tree: bool = False) -> str:
+               named: Set[str], tree: Optional[Set[str]], read: Dict[Path, List[str]]) -> str:
     """Which of the role's members takes `path`.
 
-    `known` are files that count as there although the disk may not have them: the paths asked
-    about, or with `tree` every file of the branch looked at, which then replaces the disk.
+    `named` are the paths asked about: they count as there although the disk may not have them yet.
+    `tree` is every file of the branch looked at, and replaces the disk. `read` keeps each folder's
+    code, so that many paths of one folder read it once.
     """
     general = _general_first(members, role, names)[0]
     here = Path(path)
-    is_folder = path == "." or (not tree and (root / here).is_dir())
-    endings = _code_in(root / here) if is_folder else [e for e in [here.suffix.lower()] if e in CODE]
+    is_folder = path == "." or (tree is None and (root / here).is_dir())
+
+    def code_in(folder: Path) -> List[str]:
+        if folder not in read:
+            read[folder] = _code_in(root, folder, tree)
+        return read[folder]
 
     def has(folder: Path, files: Any) -> bool:
-        return any((folder / f).as_posix() in known or (not tree and (root / folder / f).is_file()) for f in files)
+        if tree is not None:
+            return any((folder / f).as_posix() in tree for f in files)
+        return any((folder / f).as_posix() in named or (root / folder / f).is_file() for f in files)
 
+    endings = code_in(here) if is_folder else [e for e in [here.suffix.lower()] if e in CODE]
     for folder in ([here] if is_folder else []) + (list(here.parents) if path != "." else []):
         for name in names:
             info = members["plugins"].get(name, {})
             if specialty(members, role, name) == GENERAL or not has(folder, info.get("files", [])):
                 continue
+            both = has(folder, PROJECT_FILES)  # two kinds of project in one folder: its code says which it is
+            judged = endings or (code_in(folder) if both else [])
             code = info.get("code") or list(CODE)
-            its_own = folder == here and not has(folder, PROJECT_FILES)
-            if its_own or 2 * sum(e in code for e in endings) >= len(endings):  # half of it, or no code at all
+            its_own = folder == here and not both
+            if its_own or 2 * sum(e in code for e in judged) >= len(judged):  # half of it, or no code at all
                 return name
         if has(folder, PROJECT_FILES):
             break
@@ -214,9 +231,12 @@ def who(root: Path, members: Dict[str, Any], config: Config, role: str, step: st
     if step in members["roles"][role].get("whole_change", []):
         return [(steps_of(members, role, doing[0])[step], doing[0], [])]
     taken: Dict[str, List[str]] = {}
+    named = set(paths)
+    read: List[Dict[Path, List[str]]] = [{}, {}]  # the folders read so far, in the branch and where it left its base
     for path in paths:
-        known = set(paths) if trees is None else trees[0] if path in trees[0] else trees[1]
-        taken.setdefault(member_for(root, members, role, doing, path, known, trees is not None), []).append(path)
+        old = trees is not None and path not in trees[0]
+        tree = None if trees is None else trees[old]
+        taken.setdefault(member_for(root, members, role, doing, path, named, tree, read[old]), []).append(path)
     return [(steps_of(members, role, n)[step], n, taken[n]) for n in doing if n in taken]
 
 
