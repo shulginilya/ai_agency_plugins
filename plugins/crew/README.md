@@ -115,14 +115,14 @@ refused.
 
 ### Who takes a change
 
-`roster.py for <paths> --role developer --step implement` names the command for
-each path:
+`roster.py for <paths> --role developer --step <step>` names the command that runs
+the step for each path:
 
 | The path | Goes to |
 | --- | --- |
 | Its nearest project file is a `package.json` | the `typescript` member |
 | Its nearest project file is another one (`pyproject.toml`, `go.mod`, ...), or there is none | the general member |
-| Code in another language (`.py`, `.go`, ...), even under a `package.json` | the general member |
+| Code in another language (`.py`, `.go`, ...), or a folder mostly of it, even under a `package.json` | the general member |
 | Any, for a step that covers the whole change (`tdd`, `verify`, `bisect`, `ship`, `resolve-conflicts`) | the general member |
 | Any, when the role has one member | that member |
 

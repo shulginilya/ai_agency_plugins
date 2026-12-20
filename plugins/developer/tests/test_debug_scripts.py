@@ -60,6 +60,7 @@ def init_repo(path: Path) -> None:
     run(["git", "init", "-q"], cwd=path)
     run(["git", "config", "user.email", "t@example.com"], cwd=path)
     run(["git", "config", "user.name", "Test"], cwd=path)
+    run(["git", "config", "commit.gpgsign", "false"], cwd=path)
 
 
 def commit(path: Path, message: str) -> str:
@@ -282,8 +283,15 @@ class BisectTest(unittest.TestCase):
             (repo / "value.txt").write_text("ok\n", encoding="utf-8")
             base = commit(repo, "fixed")
             (repo / "value.txt").write_text("bug\n", encoding="utf-8")
-            run(["git", "-c", "user.name=Jos\u00e9", "-c", "commit.gpgsign=false", "commit", "-qam",
-                 "caf\u00e9"], cwd=repo)
+            bad = commit(repo, "bad")
+            # the same commit by Jos\u00e9, its bytes written as a repository with another commit encoding has them
+            run(["git", "config", "i18n.commitEncoding", "cp1252"], cwd=repo)
+            tree = run(["git", "rev-parse", bad + "^{tree}"], cwd=repo).stdout.strip()
+            who = "Jos\u00e9 <t@example.com> 1700000000 +0000"
+            raw = "tree %s\nparent %s\nauthor %s\ncommitter %s\nencoding cp1252\n\ncaf\u00e9\n" % (tree, base, who, who)
+            made = subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], cwd=str(repo), check=True,
+                                  input=raw.encode("cp1252"), stdout=subprocess.PIPE).stdout.decode("ascii").strip()
+            run(["git", "reset", "-q", "--hard", made], cwd=repo)
             # what Windows does: text read and printed with the code page, not UTF-8
             shim = ("import locale, runpy, subprocess, sys\n"
                     "real = subprocess.Popen.__init__\n"

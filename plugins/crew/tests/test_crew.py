@@ -1014,15 +1014,18 @@ class SpecialtyRoutingTest(unittest.TestCase):
         self.assertNotIn("Node.js package", self.flat)
 
     def test_the_routing_asks_the_roster_who_takes_a_path(self):
-        self.assertIn("scripts/roster.py for <paths> --role developer --step implement", self.routing)
-        self.assertIn("is not installed", self.routing)  # then the general member's command
+        self.assertIn("scripts/roster.py for <paths> --role developer --step <implement|diagnose|fix|refactor>", self.routing)
+        self.assertIn("the step you are about to run", self.routing)
+        self.assertIn("not installed in this session, use the `/developer:` command of the same name", self.routing)
 
     def test_two_reviewers_review_one_commit_and_the_stricter_verdict_counts(self):
         self.assertIn("scripts/roster.py for --changed origin/<default branch> --head origin/<PR branch> "
                       "--role code-reviewer --step review", self.roster)
-        self.assertIn("/code-reviewer:review <PR> --no-move", self.roster)
+        self.assertIn("/code-reviewer:review <PR> --no-move --round <R>", self.roster)
         self.assertIn("the stricter verdict counts", self.roster)
         self.assertIn("same commit", self.roster)
+        self.assertIn("since the last round both approved, or the last stop", self.roster)
+        self.assertIn("When the second reviewer is not installed, run `/code-reviewer:review <PR>` alone", self.roster)
 
     def test_the_command_the_skill_gives_runs(self):
         roster = CREW_SKILL.parent / "scripts" / "roster.py"
@@ -1037,7 +1040,12 @@ class SpecialtyRoutingTest(unittest.TestCase):
     def test_the_code_reviewer_can_leave_the_cards_to_the_session(self):
         command = " ".join((PLUGINS / "code-reviewer" / "commands" / "review.md").read_text(encoding="utf-8").split())
         self.assertIn("--no-move", command.split("---", 2)[1])
-        self.assertIn("With `--no-move`, move no card", command)
+        self.assertIn("With `--no-move`, move no card and send no email", command)
+        skill = " ".join((PLUGINS / "code-reviewer" / "skills" / "pr-review" / "SKILL.md")
+                         .read_text(encoding="utf-8").split())
+        self.assertIn("With `--no-move`, stop here: move no card and send no email", skill)
+        for text in (command, skill):  # the next reviewer refuses a checkout with files left in it
+            self.assertIn("temporary folder outside the repository", text)
 
 
 class CreateBoardTest(unittest.TestCase):

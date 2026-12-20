@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PLUGIN = Path(__file__).resolve().parent.parent
 SCRIPTS = PLUGIN.parent / "_shared" / "skills" / "crew-workflow" / "scripts"
@@ -195,6 +196,25 @@ class RosterTest(unittest.TestCase):
                 self.assertIn("developer", roster.roster_line(self.repo))
                 self.assertIn("default", roster.roster_line(self.repo))
 
+    def test_the_line_says_why_an_entry_cannot_stand_and_who_moves_cards(self):
+        self._config({"developer": ["developer", "developer"]})
+        self.assertIn("two members with the same specialty", roster.roster_line(self.repo))
+        self._config({"developer": ["developer", "notes"]})
+        self.assertIn("which can't fill it", roster.roster_line(self.repo))
+        self._config({"developer": "typescript-developer"})
+        self.assertIn("moves its cards", roster.roster_line(self.repo))
+        self._config({"code-reviewer": ["code-reviewer", "typescript-code-reviewer"]})
+        general, ts = roster.roster_line(self.repo).split(" and typescript-code-reviewer")
+        self.assertIn("moves its cards", general)
+        self.assertIn("moves no cards", ts)
+
+    def test_adding_a_default_member_repairs_an_entry_that_cannot_stand(self):
+        for value in ("notes", [], ["qa", "notes"]):
+            with self.subTest(value):
+                self._config({"qa": value})
+                self.assertEqual(self.cli("add", "qa").returncode, 0)
+                self.assertEqual(self.saved(), {"roles": {}})
+
     def test_two_members_with_one_specialty_are_refused(self):
         members = roster.load_members()
         members["plugins"]["other-ts"] = dict(members["plugins"]["typescript-developer"])
@@ -263,6 +283,41 @@ class WhoTest(unittest.TestCase):
             with self.subTest(path):
                 self.assertEqual(self.commands(path), ["/%s:implement" % name])
 
+    def test_a_folder_is_judged_by_the_code_below_it_when_it_has_none_itself(self):
+        for name in ("package.json", "backend/Dockerfile", "backend/app/main.py", "backend/app/b.py",
+                     "backend/static/one.js", "backend/node_modules/x/1.js", "backend/node_modules/x/2.js",
+                     "backend/node_modules/x/3.js", "front/src/a.ts", "front/src/b.ts", "front/tools/c.py"):
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("", encoding="utf-8")
+        self.assertEqual(self.commands("backend"), ["/developer:implement"])
+        self.assertEqual(self.commands("front"), ["/typescript-developer:implement"])
+        for name in ("backend/n.ipynb", "backend/new.pyi"):
+            self.assertEqual(self.commands(name), ["/developer:implement"], name)
+
+    def test_absolute_paths(self):
+        self.assertEqual(self.commands(str(self.repo / "web" / "new.ts")), ["/typescript-developer:implement"])
+        with mock.patch.object(roster.os.path, "relpath", side_effect=ValueError("path is on mount 'C:'")):
+            self.assertIsNone(roster.relative(self.repo, "/elsewhere/a.ts"))
+        link = Path(self.tmp.name) / "link"
+        try:
+            link.symlink_to(self.repo, target_is_directory=True)
+        except OSError:
+            self.skipTest("no symlinks here")
+        self.assertEqual(roster.relative(self.repo, str(link / "web" / "new.ts")), "web/new.ts")
+        self.assertIsNone(roster.relative(self.repo, str(Path(self.tmp.name) / "x.ts")))
+
+    def test_a_crew_file_that_cannot_be_read_means_the_default_crew(self):
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "crew.json").write_text("{oops", encoding="utf-8")
+        self.assertEqual(self.commands("web"), ["/typescript-developer:implement"])
+
+    def test_a_member_without_the_step_leaves_it_to_the_others(self):
+        members = roster.load_members()
+        del members["plugins"]["typescript-developer"]["steps"]["fix"]
+        found = roster.who(self.repo, members, {}, "developer", "fix", ["web/src/a.ts"])
+        self.assertEqual([f[0] for f in found], ["/developer:fix"])
+
     def test_paths_of_two_specialties_name_both_members(self):
         result = self.who("web/src/a.ts", "api/src/b.py", "web/package.json")
         self.assertEqual(result.stdout.splitlines(),
@@ -307,11 +362,6 @@ class WhoTest(unittest.TestCase):
         git("add", "-A")
         git("commit", "-qm", "two")
         self.assertEqual(self.commands(more=("--changed", "base")), ["/typescript-developer:implement"])
-        bad = self.who(more=("--changed", "nowhere"))
-        self.assertEqual(bad.returncode, 2)
-        option = self.who(more=("--changed=--output=leak",))
-        self.assertEqual(option.returncode, 2)
-        self.assertFalse((repo / "leak...HEAD").exists())
         # a branch that is not checked out, adding a package, while its base moved on with a Python change
         git("checkout", "-qb", "feature", "base")
         (repo / "ui").mkdir()
@@ -325,6 +375,30 @@ class WhoTest(unittest.TestCase):
         self.assertFalse((repo / "ui" / "package.json").exists())
         self.assertEqual(self.commands(more=("--changed", "base", "--head", "feature")),
                          ["/typescript-developer:implement"])
+        # a package the base has had for long, read from the head although nothing here has it checked out
+        git("checkout", "-q", "feature")
+        git("branch", "later")
+        git("checkout", "-q", "later")
+        (repo / "ui" / "n.ts").write_text("y", encoding="utf-8")
+        git("commit", "-qam", "only n.ts")
+        git("checkout", "-q", "base")
+        self.assertEqual(self.commands(more=("--changed", "feature", "--head", "later")),
+                         ["/typescript-developer:implement"])
+        git("checkout", "-qb", "moved", "base")
+        (repo / "web" / "src" / "long.ts").write_text("a long enough file to count as moved\n" * 9, encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", "long")
+        git("branch", "before")
+        git("mv", "web/src/long.ts", "api/long.ts")
+        git("commit", "-qm", "moved")
+        (repo / "api" / "package.json").write_text("{}", encoding="utf-8")  # on the disk, not in the branch
+        self.assertEqual(self.commands(more=("--changed", "before")),
+                         ["/developer:implement", "/typescript-developer:implement"])
+        bad = self.who(more=("--changed", "nowhere"))
+        self.assertEqual(bad.returncode, 2)
+        option = self.who(more=("--changed=--output=leak",))
+        self.assertEqual(option.returncode, 2)
+        self.assertFalse((repo / "leak...HEAD").exists())
         same = self.who(more=("--changed", "HEAD"))
         self.assertEqual((same.returncode, same.stdout), (0, "no files changed since HEAD\n"))
 

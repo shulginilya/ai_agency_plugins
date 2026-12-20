@@ -102,7 +102,8 @@ refactors, generated files or config.
 
 ## 4. Record findings and get the verdict
 
-Write `findings.json` in the shape `review_report.py` documents: the PR,
+In a new temporary folder outside the repository (`mktemp -d`), so that nothing is
+left in the checkout, write `findings.json` in the shape `review_report.py` documents: the PR,
 the ticket, the commit, the passes that ran, and every finding with its
 `severity`, `file`, `line`, `claim`, `why`, `failure` and `fix`.
 
@@ -139,6 +140,8 @@ time.
 
 With `--no-move`, stop here: move no card and send no email. A crew with two
 reviewers asks for this, and its session makes the one move on both verdicts.
+Pass `--no-move` to `review_report.py` too, so the review names no move, and the
+`--round` you were given instead of `pr_scope.py`'s: that session keeps the count.
 
 Otherwise move the card of every ticket the PR closes, on every board
 `pr_scope.py` listed:

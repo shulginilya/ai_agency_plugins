@@ -20,7 +20,8 @@ each plugin's "crew" declaration).
 
 Who takes a path: the nearest folder above it with a project file decides. A
 specialist's file there (package.json) gives the specialist, anything else the
-general member. Code in a language that is not the specialist's is not its work.
+general member. Code in a language that is not the specialist's is not its work, nor is a
+folder mostly in one.
 A step for the whole change (ship, verify, ...) goes to the general member, and a
 role with one member gives that member. Paths are relative to the repository's root.
 
@@ -49,8 +50,10 @@ GENERAL = "general"
 PROJECT_FILES = ("pyproject.toml", "setup.py", "requirements.txt", "Pipfile", "go.mod", "Cargo.toml", "Gemfile",
                  "composer.json", "pom.xml", "build.gradle", "build.gradle.kts", "mix.exs")
 # the endings that say which language a file is in; any other file (.md, .css, .json) belongs to its project
-CODE = frozenset(".py .go .rs .rb .php .java .kt .cs .swift .c .cc .cpp .h .hpp .ex .exs .scala "
+CODE = frozenset(".py .pyi .ipynb .go .rs .rb .php .java .kt .cs .swift .c .cc .cpp .h .hpp .ex .exs .scala "
                  ".ts .tsx .mts .cts .js .jsx .mjs .cjs".split())
+NOT_OURS = frozenset(("node_modules", "dist", "build", "vendor", "venv", "__pycache__"))
+MOST_FILES = 5000  # enough to tell what a folder is written in
 SHOWN_PATHS = 5
 Config = Dict[str, Union[str, List[str]]]
 PLUGIN_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
@@ -155,33 +158,45 @@ def step_command(members: Dict[str, Any], config: Config, role: str, step: str) 
     return None
 
 
-def _languages(root: Path, path: str) -> Set[str]:
-    """The code endings `path` is about: the file's own, or those of the files directly in the folder."""
+def _code_below(root: Path, path: str) -> List[str]:
+    """The code endings `path` is about: the file's own, those of the files directly in the folder,
+    or, when it holds no code itself, those of the files below it."""
     full = root / path
-    try:
-        names = [p.name for p in full.iterdir()] if full.is_dir() else [full.name]
-    except OSError:
-        names = []
-    return {Path(n).suffix.lower() for n in names} & CODE
+    if not full.is_dir():
+        return [e for e in [Path(path).suffix.lower()] if e in CODE]
+    found: List[str] = []
+    looked = 0
+    for folder, folders, names in os.walk(str(full)):
+        found += [e for e in (Path(n).suffix.lower() for n in names) if e in CODE]
+        looked += len(names)
+        if (folder == str(full) and (found or path == ".")) or looked > MOST_FILES:
+            break  # the whole repository is no language: its own project file decides
+        folders[:] = [f for f in folders if not f.startswith(".") and f not in NOT_OURS]
+    return found
 
 
 def member_for(root: Path, members: Dict[str, Any], role: str, names: List[str], path: str,
-               named: Set[str]) -> str:
-    """Which of the role's members takes `path`. `named` are the paths asked about: they may not exist yet."""
+               known: Set[str], tree: bool = False) -> str:
+    """Which of the role's members takes `path`.
+
+    `known` are files that count as there although the disk may not have them: the paths asked
+    about, and with `tree` every file of the branch looked at, which then replaces the disk.
+    """
     general = _general_first(members, role, names)[0]
-    languages = _languages(root, path)
+    here = Path(path)
+    is_folder = path == "." or (not tree and (root / here).is_dir())
+    endings = _code_below(root, path) if is_folder else [e for e in [here.suffix.lower()] if e in CODE]
 
     def has(folder: Path, files: Any) -> bool:
-        return any((folder / f).as_posix() in named or (root / folder / f).is_file() for f in files)
+        return any((folder / f).as_posix() in known or (not tree and (root / folder / f).is_file()) for f in files)
 
-    here = Path(path)
-    folders = list(here.parents) if path != "." else []
-    for folder in ([here] if path == "." or (root / here).is_dir() else []) + folders:
+    for folder in ([here] if is_folder else []) + (list(here.parents) if path != "." else []):
         for name in names:
             info = members["plugins"].get(name, {})
-            code = set(info.get("code", []))
-            if specialty(members, role, name) != GENERAL and has(folder, info.get("files", [])) \
-                    and (not languages or not code or languages & code):
+            if specialty(members, role, name) == GENERAL or not has(folder, info.get("files", [])):
+                continue
+            code = info.get("code") or list(CODE)
+            if 2 * sum(e in code for e in endings) >= len(endings):  # at least half of it, or no code at all
                 return name
         if has(folder, PROJECT_FILES):
             break
@@ -189,17 +204,20 @@ def member_for(root: Path, members: Dict[str, Any], role: str, names: List[str],
 
 
 def who(root: Path, members: Dict[str, Any], config: Config, role: str, step: str,
-        paths: List[str]) -> List[Tuple[str, str, List[str]]]:
-    """[(command, member, its paths)] for `step` on `paths`, the general member first. Empty when no member does it."""
+        paths: List[str], tree: Optional[Set[str]] = None) -> List[Tuple[str, str, List[str]]]:
+    """[(command, member, its paths)] for `step` on `paths`, the general member first. Empty when no member does it.
+
+    `tree`: the files of the branch the paths come from, when it may not be the one checked out."""
     names = effective(members, config)[role]
     doing = [n for n in _general_first(members, role, names) if step in steps_of(members, role, n)]
     if not doing:
         return []
     if step in members["roles"][role].get("whole_change", []):
         return [(steps_of(members, role, doing[0])[step], doing[0], [])]
+    known = set(paths) | (tree or set())
     taken: Dict[str, List[str]] = {}
     for path in paths:
-        taken.setdefault(member_for(root, members, role, doing, path, set(paths)), []).append(path)
+        taken.setdefault(member_for(root, members, role, doing, path, known, tree is not None), []).append(path)
     return [(steps_of(members, role, n)[step], n, taken[n]) for n in doing if n in taken]
 
 
@@ -267,8 +285,9 @@ def with_member(members: Dict[str, Any], config: Config, role: str, plugin: str,
     now = effective(members, config)[role]
     if not now and plugin == members["roles"][role]["default"]:
         return _with(members, config, role, defaults(members, role)), None
-    if plugin in now:
-        return dict(config), None
+    if plugin in now:  # an entry that can't stand is rewritten: the file then says what applies
+        broken = role in config and _chosen(members, role, config[role]) is None
+        return _with(members, config, role, now) if broken else dict(config), None
     mine = specialty(members, role, plugin)
     for other in now:
         if specialty(members, role, other) == mine:
@@ -299,21 +318,38 @@ def show(members: Dict[str, Any], config: Config) -> str:
     return "\n".join(lines)
 
 
-def changed_files(root: Path, base: str, head: str) -> Optional[List[str]]:
-    """The files that differ between `head` and where it left `base`, or None when git can't say."""
-    if base.startswith("-") or head.startswith("-"):  # a ref never does: git would read it as an option
-        return None
-    result = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", "%s...%s" % (base, head), "--"],
-                            cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+def _git_files(root: Path, *args: str) -> Optional[List[str]]:
+    result = subprocess.run(["git", *args], cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            check=False)
     if result.returncode != 0:
         return None
     return [p for p in result.stdout.decode("utf-8", "replace").split("\0") if p]
 
 
+def changed_files(root: Path, base: str, head: str) -> Optional[Tuple[List[str], Set[str]]]:
+    """(the files that differ between `head` and where it left `base`, every file of `head`), or None
+    when git can't say."""
+    if base.startswith("-") or head.startswith("-"):  # a ref never does: git would read it as an option
+        return None
+    changed = _git_files(root, "diff", "--name-only", "--no-renames", "-z", "%s...%s" % (base, head), "--")
+    tree = _git_files(root, "ls-tree", "-r", "--name-only", "-z", head)
+    return None if changed is None or tree is None else (changed, set(tree))
+
+
 def relative(root: Path, path: str) -> Optional[str]:
     """`path` from the repository's root, or None when it is outside."""
-    rel = os.path.relpath(os.path.normpath(os.path.join(str(root), path)), str(root)).replace(os.sep, "/")
-    return None if rel == ".." or rel.startswith("../") else rel
+    given = os.path.normpath(os.path.join(str(root), path))
+    tries = [given]
+    if os.path.isabs(path):  # the root is resolved: a path through a symlink to it is inside too
+        tries.append(os.path.join(os.path.realpath(os.path.dirname(given)), os.path.basename(given)))
+    for full in tries:
+        try:
+            rel = os.path.relpath(full, str(root)).replace(os.sep, "/")
+        except ValueError:  # another drive, on Windows
+            continue
+        if rel != ".." and not rel.startswith("../"):
+            return rel
+    return None
 
 
 def _printable(path: str) -> str:
@@ -328,11 +364,13 @@ def _for(args: argparse.Namespace, root: Path, members: Dict[str, Any], config: 
     if args.step not in steps:
         print("no step %r for %s (one of: %s)" % (args.step, args.role, ", ".join(steps)), file=sys.stderr)
         return 1
+    tree: Optional[Set[str]] = None
     if args.changed:
-        paths = changed_files(root, args.changed, args.head)
-        if paths is None:
+        found_files = changed_files(root, args.changed, args.head)
+        if found_files is None:
             print("git could not compare %s and %s" % (args.changed, args.head), file=sys.stderr)
             return 2
+        paths, tree = found_files
         if not paths:
             print("no files changed since %s" % args.changed)
             return 0
@@ -347,7 +385,7 @@ def _for(args: argparse.Namespace, root: Path, members: Dict[str, Any], config: 
     if not effective(members, config)[args.role]:
         print("%s is off for this repository: skip the step (see the crew-workflow skill's Roster section)" % args.role)
         return 0
-    found = who(root, members, config, args.role, args.step, paths)
+    found = who(root, members, config, args.role, args.step, paths, tree)
     if not found:
         print("no %s on this crew does %s: skip the step" % (args.role, args.step))
     for command, plugin, taken in found:

@@ -220,7 +220,7 @@ def run(cwd: str, good: str, bad: str, command: str, setup: Optional[str], times
         report: Dict[str, object] = {"culprit": culprit, "log": output.strip()[-6000:]}
         if culprit:
             report["details"] = git(
-                ["show", "--stat", "--no-color",
+                ["show", "--stat", "--no-color", "--encoding=UTF-8",
                  "--format=%H%n%an <%ae>%n%ad%n%n%s%n%n%b", culprit], cwd, check=False
             )
         return report

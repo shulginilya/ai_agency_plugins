@@ -136,7 +136,8 @@ asking:
 The commands below are each role's general member's. The developer role can also
 have specialists. Before an implement, diagnose, fix or refactor step, ask who
 takes the files or folders being changed, from the repository's root:
-`python scripts/roster.py for <paths> --role developer --step implement`.
+`python scripts/roster.py for <paths> --role developer
+--step <implement|diagnose|fix|refactor>`, with the step you are about to run.
 Run the command it prints, with the same rules. When it prints two, each does the
 slices in its own paths, on the same branch. When a command it prints is not
 installed in this session, use the `/developer:` command of the same name. tdd,
@@ -207,14 +208,21 @@ as above. `/crew:roster` shows the whole crew.
   open, and stop.
 - **Two reviewers on the crew:** before each review, after `git fetch`, run
   `python scripts/roster.py for --changed origin/<default branch>
-  --head origin/<PR branch> --role code-reviewer --step review`. One command:
-  run it, as above. Two: the PR touches the code of both, so both review the
-  same commit, one after the other, and neither moves a card:
-  `/code-reviewer:review <PR> --no-move`, then the other command as printed.
-  Then **the stricter verdict counts**: any request for changes means In
-  progress, two approves mean In approval (QA with `skip_approval`). Make that
-  one move yourself. Both reviews together are one round, and a round both
-  approve starts the count again: keep it yourself, as above.
+  --head origin/<PR branch> --role code-reviewer --step review`.
+  - The round `R` is yours to count while the crew has two reviewers: 1 plus the
+    rounds that asked for changes since the last round both approved, or the
+    last stop. A round is one review of a commit, by one reviewer or both.
+  - One command: run it, as above, `/code-reviewer:review` with `--round <R>`.
+  - Two: the PR touches the code of both. Both review the same commit, one
+    after the other, and neither moves a card:
+    `/code-reviewer:review <PR> --no-move --round <R>`, then the other command
+    as printed. Then **the stricter verdict counts**, and you make the one move:
+    a stop, or any finding but a nit in round 4, means step 8's stop (Ready; the
+    code reviewer's stop has already @mentioned the Captain, otherwise do it
+    yourself; email the summary); any request for changes means In progress; two
+    approves mean In approval (QA with `skip_approval`).
+  - When the second reviewer is not installed, run `/code-reviewer:review <PR>`
+    alone, with its own moves, and say so in the report.
 - **A role that is off:** skip its steps, and make its moves as below. Never
   improvise the role's work in its place.
 
