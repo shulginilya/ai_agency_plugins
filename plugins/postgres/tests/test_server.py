@@ -66,7 +66,7 @@ class ProtocolTests(Case):
         self.assertEqual(sorted(tools), ["get", "list"])
         for tool in tools.values():
             self.assertTrue(tool["annotations"]["readOnlyHint"])
-            self.assertEqual(tool["inputSchema"]["properties"]["type"]["enum"], ["skill", "agent", "role", "crew"])
+            self.assertEqual(tool["inputSchema"]["properties"]["type"]["enum"], ["skill", "agent", "role", "member", "crew"])
         self.assertEqual(tools["get"]["inputSchema"]["required"], ["type", "name"])
 
     def test_the_manifest_starts_this_server(self):
@@ -112,7 +112,7 @@ class FailureTests(Case):
 
     def test_an_unknown_type_is_named_with_the_types_there_are(self):
         for args in (("list", "team"), ("get", "team", "x")):
-            self.fails(args, "team", "skill, agent, role, crew", AI_AGENCY_PG_URI=UNREACHABLE)
+            self.fails(args, "team", "skill, agent, role, member, crew", AI_AGENCY_PG_URI=UNREACHABLE)
 
     def test_no_connection_points_at_setup(self):
         self.fails(("list", "skill"), "/postgres:setup")
@@ -155,12 +155,12 @@ class ContractTests(unittest.TestCase):
         examples = [json.loads(block) for block in re.findall(r"```json\n(\{.*?)```", text, re.S)]
         examples = [example for example in examples if "api_version" in example]  # test_transfer.py has the file's
         self.assertEqual([sorted(example) for example in examples], [
-            ["api_version", "items", "type"], ["agents", "api_version", "item", "roles", "skills", "type"]])
+            ["api_version", "items", "type"], ["agents", "api_version", "item", "members", "roles", "skills", "type"]])
         for record in examples[0]["items"]:
             registry.validate(examples[0]["type"], record)
         crew = examples[1]
         registry.validate("crew", crew["item"])
-        for field, kind in (("roles", "role"), ("skills", "skill"), ("agents", "agent")):
+        for field, kind in (("roles", "role"), ("members", "member"), ("skills", "skill"), ("agents", "agent")):
             for record in crew[field]:
                 registry.validate(kind, record)
 

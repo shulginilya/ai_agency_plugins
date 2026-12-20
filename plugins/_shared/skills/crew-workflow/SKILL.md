@@ -4,7 +4,7 @@ description: Runs ticket work through the crew where the GitHub Projects board h
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.8.0"
+  version: "0.9.0"
 ---
 
 # Crew workflow
@@ -184,16 +184,17 @@ the general member.
 - Sprint planning: `/scrum-master:plan-sprint`.
 - New project board: `/crew:create-board`, only when the Captain asks
   for one.
-- This repository's crew: `/crew:roster` shows it, `/crew:add-member` and
-  `/crew:remove-member` change it, only when the Captain asks (see Roster).
+- This repository's crew: `/crew:roster` shows it, `/crew:use`,
+  `/crew:add-member` and `/crew:remove-member` change it, only when the Captain asks (see Roster).
 
 ## Roster
 
 Each repository can take a crew role off, give it to another plugin, or give it
 several members with different specialties, in its checked-in
-`.claude/crew.json`. The session-start line `crew roster ...` names every role
-that differs from the default crew; without that line the default crew applies,
-as above. `/crew:roster` shows the whole crew.
+`.claude/crew.json`. It can also take a whole crew, `default` or `typescript`:
+`/crew:use <crew>` names it in that file, and single roles change on top of it.
+The session-start line `crew roster ...` names every role that differs from the
+default crew; without that line the default crew applies, as above. `/crew:roster` shows the whole crew.
 
 - **A role with other members:** run the commands the line names for that role
   instead of the default's. A step none of its members has a command for is

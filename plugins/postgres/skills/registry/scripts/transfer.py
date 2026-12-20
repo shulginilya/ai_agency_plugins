@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Carry one crew, role, skill or agent from a registry to another, as a JSON file.
+"""Carry one crew, member, role, skill or agent from a registry to another, as a JSON file.
 
-    transfer.py export <skill|agent|role|crew> <name> [file]       default file: <type>-<name>.json
+    transfer.py export <skill|agent|role|member|crew> <name> [file]       default file: <type>-<name>.json
     transfer.py import <file> [--skip <type>/<name> ...]           list what it would do; writes nothing
     transfer.py import <file> [--skip ...] --approved <code>       do what that listing said
 
 A file holds the named record and every record it links to, so it is complete on its own (../schemas/export.json).
+A version 1 file has no members: each one it names gets a record with its role's skills and agents, unless the
+registry already holds that member.
 An export never replaces a file, and is refused when a record holds what looks like a secret. An import checks
 the whole file first, then lists each record it would insert, update or skip, with the text, and a code. The code stands for that file,
 those skips and the records as they are in the registry: when any of them changes, a new listing is needed. The
@@ -34,11 +36,10 @@ import pgconfig  # noqa: E402
 import store  # noqa: E402
 from store import Records, Refused  # noqa: E402
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+WITHOUT_MEMBERS = 1  # the version before members had records of their own
 NOTHING = "Nothing was written."
 SHOWN = 20  # problems listed before the rest are only counted
-# a record's links: (field, the key inside an entry, the kind it names)
-LINKS = {"role": (("skills", None, "skill"), ("agents", None, "agent")), "crew": (("roles", "role", "role"),)}
 MAX_BYTES = 8_000_000  # a larger file is not read
 MAX_RECORDS = 1000  # more than anyone can approve in one listing
 WIDTH = 200  # characters of one problem shown; a text to approve is shown whole
@@ -89,9 +90,16 @@ def _refuse(intro: str, problems: Sequence[str]) -> None:
 
 def _links(kind: str, record: Dict[str, Any]) -> Iterator[Tuple[str, str, str]]:
     """(its place in the record, the kind, the name) of each record this one links to."""
-    for field, key, linked in LINKS.get(kind, ()):
-        for at, entry in enumerate(record.get(field, [])):
-            yield ("/%s/%d/%s" % (field, at, key), linked, entry[key]) if key else ("/%s/%d" % (field, at), linked, entry)
+    if kind == "member":
+        yield "/role", "role", record["role"]
+    if kind in store.LINKED:
+        for linked in ("skill", "agent"):
+            for at, entry in enumerate(record.get(linked + "s", [])):
+                yield "/%ss/%d" % (linked, at), linked, entry
+    if kind == "crew":
+        for at, entry in enumerate(record["roles"]):
+            for linked in ("role", "member"):
+                yield "/roles/%d/%s" % (at, linked), linked, entry[linked]
 
 
 def _problems(data: Any) -> List[str]:
@@ -100,8 +108,13 @@ def _problems(data: Any) -> List[str]:
         return ["/: expected an object"]
     if "format_version" not in data:
         return ["/format_version: required"]
-    if type(data["format_version"]) is not int or data["format_version"] != FORMAT_VERSION:
-        return ["/format_version: not known; this plugin reads version %d" % FORMAT_VERSION]
+    if type(data["format_version"]) is not int or data["format_version"] not in (WITHOUT_MEMBERS, FORMAT_VERSION):
+        return ["/format_version: not known; this plugin reads versions %d and %d" % (WITHOUT_MEMBERS, FORMAT_VERSION)]
+    older = data["format_version"] == WITHOUT_MEMBERS
+    if older:
+        if "members" in data or data.get("type") == "member":
+            return ["/format_version: version %d has no members" % WITHOUT_MEMBERS]
+        data = dict(data, format_version=FORMAT_VERSION, members=[])
     out = jsonschema_lite.errors(jsonschema_lite.load(registry.SCHEMAS / "export.json"), data)
     if out:
         return out
@@ -118,10 +131,10 @@ def _problems(data: Any) -> List[str]:
                 names[kind].add(record["name"])
     if out:
         return out  # before the links: a record that is itself invalid would be reported missing as well
-    for kind in LINKS:
+    for kind in registry.KINDS:
         for at, record in enumerate(data[kind + "s"]):
             out += ["/%ss/%d%s: no %s %s in this file" % (kind, at, place, linked, name)
-                    for place, linked, name in _links(kind, record) if name not in names[linked]]
+                    for place, linked, name in _links(kind, record) if name not in names[linked] and not (older and linked == "member")]
     if data["name"] not in names[data["type"]]:
         out.append("/name: no %s %s in this file" % (data["type"], data["name"]))
     return out
@@ -130,9 +143,11 @@ def _problems(data: Any) -> List[str]:
 def _as_stored(kind: str, record: Dict[str, Any]) -> Dict[str, Any]:
     """The record as the registry gives it back: no empty list but a crew's roles, and its links in name order."""
     out = {field: value for field, value in record.items() if value != [] or (kind, field) == ("crew", "roles")}
-    for field, key, _ in LINKS.get(kind, ()):
+    if kind == "crew":
+        out["roles"] = sorted(out["roles"], key=lambda entry: (entry["role"], entry["member"]))
+    for field in ("skills", "agents"):
         if field in out:
-            out[field] = sorted(out[field], key=lambda entry: entry[key] if key else entry)
+            out[field] = sorted(out[field])
     return out
 
 
@@ -148,7 +163,21 @@ def read(path: Path) -> Tuple[str, str, Records]:
         raise Refused("cannot read %s: %s" % (_plain(str(path)), type(exc).__name__))
     _refuse("%s is not a valid export." % _plain(str(path)), _problems(data))
     return data["type"], data["name"], {
-        kind: {record["name"]: _as_stored(kind, record) for record in data[kind + "s"]} for kind in registry.KINDS}
+        kind: {record["name"]: _as_stored(kind, record) for record in data.get(kind + "s", [])} for kind in registry.KINDS}
+
+
+def with_members(records: Records, before: Records) -> Records:
+    """The records with one for each member a crew names that neither they nor the registry hold, as in a version 1
+    file: what is known of it is its role's description, skills and agents."""
+    members = dict(records["member"])
+    for crew in records["crew"].values():
+        # the role named like the member first, as the migration chooses it
+        for entry in sorted(crew["roles"], key=lambda entry: entry["role"] != entry["member"]):
+            name, role = entry["member"], records["role"][entry["role"]]
+            if name not in members and name not in before["member"]:
+                members[name] = dict({"name": name, "role": role["name"], "specialty": "general"}, **{
+                    field: role[field] for field in ("description", "skills", "agents") if field in role})
+    return dict(records, member=members)
 
 
 def _texts(value: Any, path: str = "") -> Iterator[Tuple[str, str]]:
@@ -267,16 +296,19 @@ def _skips(given: Sequence[str], records: Records) -> Set[Tuple[str, str]]:
 def import_(path: Path, skip: Sequence[str] = (), approved: Optional[str] = None,
             env: Mapping[str, str] = os.environ) -> str:
     """List what importing the file would do, or with the listing's code do it; the report either way."""
-    kind, name, records = read(path)
-    skipped = _skips(skip, records)
+    kind, name, given = read(path)
     if approved is None:
         with store.reading(env) as connection:
             before = store.stored(connection)
+        records = with_members(given, before)
+        skipped = _skips(skip, records)
         steps = plan(before, records, skipped)
     else:
         with store.session(env) as connection, connection.transaction():
             store.lock(connection)
             before = store.stored(connection)
+            records = with_members(given, before)
+            skipped = _skips(skip, records)
             steps = plan(before, records, skipped)
             if approved != _code(before, records, steps):
                 raise Refused("that code is not for this import: the file, the registry or what is skipped is not what "

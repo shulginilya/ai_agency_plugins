@@ -55,7 +55,10 @@ role in every repository that doesn't say otherwise. Then run
 crew plugin's `/crew:add-member` reads. `tests/test_crew_members.py` fails when
 that file is stale, a declaration names an unknown role, step or command, or
 `team.json`'s crew and the default members differ. A repository picks its crew
-with `/crew:add-member` and `/crew:remove-member` (see `plugins/crew/README.md`).
+with `/crew:use`, `/crew:add-member` and `/crew:remove-member` (see `plugins/crew/README.md`).
+
+The named crews (`default`, `typescript`) are written by hand in `crews.json` beside
+`members.json`. The same script checks them, and `/postgres:seed` loads them into the registry.
 
 When the ticket lifecycle changes (a column in board-setup's `DEFAULT_COLUMNS`, or a
 plugin command that moves cards with `board.py move` or `tickets.py ... --status`),

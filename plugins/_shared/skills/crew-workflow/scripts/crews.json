@@ -1,0 +1,13 @@
+{
+  "default": {
+    "description": "The whole crew: a general developer and code reviewer, with the TypeScript developer for TypeScript code.",
+    "roles": {}
+  },
+  "typescript": {
+    "description": "The crew for a TypeScript project: the TypeScript developer and code reviewer, the other roles as in default.",
+    "roles": {
+      "developer": "typescript-developer",
+      "code-reviewer": "typescript-code-reviewer"
+    }
+  }
+}

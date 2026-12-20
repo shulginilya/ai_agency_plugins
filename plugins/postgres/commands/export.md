@@ -1,13 +1,14 @@
 ---
-description: Export a crew, with every role, skill and agent it uses, or one role, skill or agent, to a JSON file you can share.
-argument_hint: "<crew|role|skill|agent> <name> [file]"
+description: Export a crew, with every role, member, skill and agent it uses, or one member, role, skill or agent, to a JSON file you can share.
+argument_hint: "<crew|member|role|skill|agent> <name> [file]"
 model: sonnet
 allowed_tools: Bash(python:*)
 ---
 
 Registry export: {{ARGS}}
 
-Without a type and a name, ask the user for them and stop (the agency's own crew is `crew default`).
+Without a type and a name, ask the user for them and stop (the agency's own crews are `crew default` and
+`crew typescript`).
 Otherwise run `python "{{PLUGIN_ROOT}}/skills/registry/scripts/transfer.py" export <type> <name> [file]`
 from the current project directory, each as one quoted argument. Without a file name it writes
 `<type>-<name>.json` there.

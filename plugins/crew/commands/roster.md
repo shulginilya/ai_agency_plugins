@@ -10,8 +10,8 @@ Show the crew: {{ARGS}}
 
 Follow the `crew-workflow` skill's Roster section:
 
-1. Run `python {{PLUGIN_ROOT}}/skills/crew-workflow/scripts/roster.py show` from the repository and show its table as it printed it,
-   with the note under it.
+1. Run `python {{PLUGIN_ROOT}}/skills/crew-workflow/scripts/roster.py show` from the repository and show what it printed as it is: the
+   crew in use with the roles changed on top of it, the table, and the note under it.
 2. Exit 2: say why, in its words. A `.claude/crew.json` that can't be read means the default
    crew applies until it is fixed or deleted; never rewrite it yourself.
-3. Change nothing. To change the crew: `/crew:add-member <plugin>` or `/crew:remove-member <role | plugin>`.
+3. Change nothing. To change the crew: `/crew:use <crew>` for a whole one, `/crew:add-member <plugin>` or `/crew:remove-member <role | plugin>`.

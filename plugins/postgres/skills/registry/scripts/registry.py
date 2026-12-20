@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""The registry's records: skills, agents, roles and crews, each described by its JSON Schema.
+"""The registry's records: skills, agents, roles, members and crews, each described by its JSON Schema.
 
-    registry.py list <skill|agent|role|crew>            every record of a type, as JSON
-    registry.py get <skill|agent|role|crew> <name>      one record; a crew with its roles, skills and agents
-    registry.py check <skill|agent|role|crew> <file>    check a record file against its schema
+    registry.py list <skill|agent|role|member|crew>            every record of a type, as JSON
+    registry.py get <skill|agent|role|member|crew> <name>      one record; a crew with its roles, members, skills and agents
+    registry.py check <skill|agent|role|member|crew> <file>    check a record file against its schema
 
 list and get read the database and change nothing (store.py has the contract): exit 0 with JSON on
 stdout, or exit 1 with the reason on stderr. check exits 0 when the record is valid, and 1 with each
@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 SCHEMAS = HERE.parent / "schemas"
 MIGRATIONS = HERE.parent / "migrations"
 SCHEMA = "registry"
-KINDS = ("skill", "agent", "role", "crew")
+KINDS = ("skill", "agent", "role", "member", "crew")  # each one links only to those before it
 
 
 def _layer() -> Any:
@@ -49,8 +49,8 @@ def schema(kind: str) -> Dict[str, Any]:
     return jsonschema_lite.load(SCHEMAS / ("%s.json" % kind))
 
 
-# the lists whose entries a table keys on, so an entry may appear only once: (field, the key inside an entry)
-_UNIQUE = {"role": (("skills", None), ("agents", None)), "crew": (("roles", "role"),)}
+# the lists whose entries a table keys on, so an entry may appear only once
+_UNIQUE = {"role": ("skills", "agents"), "member": ("skills", "agents"), "crew": ("roles",)}
 
 
 def _nul(value: Any, path: str, out: List[str]) -> None:
@@ -70,12 +70,12 @@ def _nul(value: Any, path: str, out: List[str]) -> None:
 
 def _repeats(kind: str, record: Dict[str, Any], out: List[str]) -> None:
     """An entry a list repeats, which the link table's primary key would refuse."""
-    for field, key in _UNIQUE.get(kind, ()):
+    for field in _UNIQUE.get(kind, ()):
         seen = set()
         for index, entry in enumerate(record.get(field) or []):
-            value = entry.get(key) if key else entry
+            value = tuple(sorted(entry.items())) if isinstance(entry, dict) else entry
             if value in seen:
-                out.append("/%s/%d%s: duplicate" % (field, index, "/" + key if key else ""))
+                out.append("/%s/%d: duplicate" % (field, index))
             seen.add(value)
 
 

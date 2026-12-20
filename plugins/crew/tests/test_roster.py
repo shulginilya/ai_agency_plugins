@@ -22,7 +22,7 @@ ROLES = ["developer", "designer", "scrum-master", "qa", "devops", "code-reviewer
 DEFAULT = {**{r: [r] for r in ROLES}, "developer": ["developer", "typescript-developer"]}
 
 
-class RosterTest(unittest.TestCase):
+class RepoCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self.tmp.name)
@@ -39,6 +39,8 @@ class RosterTest(unittest.TestCase):
     def saved(self):
         return json.loads(self.config.read_text(encoding="utf-8"))
 
+
+class RosterTest(RepoCase):
     def test_without_a_config_the_default_crew_applies(self):
         self.assertEqual(roster.effective(roster.load_members(), {}), DEFAULT)
         result = self.cli("show")
@@ -241,6 +243,140 @@ class RosterTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
 
 
+class CrewsTest(RepoCase):
+    """Named crews: one word gives a repository a whole crew (#282)."""
+
+    TYPESCRIPT = {**DEFAULT, "developer": ["typescript-developer"], "code-reviewer": ["typescript-code-reviewer"]}
+
+    def crew(self):
+        config, error = roster.read_config(self.repo)
+        self.assertIsNone(error)
+        return roster.effective(roster.load_members(), config)
+
+    def write(self, data):
+        self.config.parent.mkdir(exist_ok=True)
+        self.config.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+
+    def test_use_switches_the_crew_and_back(self):
+        result = self.cli("use", "typescript")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.saved(), {"crew": "typescript", "roles": {}})
+        self.assertEqual(self.crew(), self.TYPESCRIPT)
+        self.assertEqual(self.cli("show").stdout.splitlines()[0], "Crew: typescript")
+        line = roster.roster_line(self.repo)
+        self.assertIn("the typescript crew", line)
+        self.assertIn("developer is typescript-developer", line)
+        self.assertIn("already uses the typescript crew", self.cli("use", "typescript").stdout)
+        self.assertEqual(self.cli("use", "default").returncode, 0)
+        self.assertEqual(self.saved(), {"roles": {}})
+        self.assertEqual(self.crew(), DEFAULT)
+        self.assertIsNone(roster.roster_line(self.repo))
+
+    def test_use_default_without_a_config_writes_nothing(self):
+        result = self.cli("use", "default")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.config.exists())
+        self.assertEqual(self.cli("show").stdout.splitlines()[0], "Crew: default")
+
+    def test_an_unknown_crew_is_refused_with_the_names_that_exist(self):
+        for before in (None, {"roles": {"qa": "off"}}):
+            if before:
+                self.write(before)
+            result = self.cli("use", "rust")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("no crew 'rust' (crews: default, typescript)", result.stderr)
+            self.assertEqual(self.saved() if before else self.config.exists(), before or False)
+
+    def test_a_file_that_cannot_be_read_is_not_replaced_by_use(self):
+        self.write("{oops")
+        self.assertEqual(self.cli("use", "typescript").returncode, 2)
+        self.assertEqual(self.config.read_text(encoding="utf-8"), "{oops")
+
+    def test_one_role_still_changes_on_top_of_a_crew_and_show_names_it(self):
+        self.cli("use", "typescript")
+        self.assertEqual(self.cli("remove", "designer").returncode, 0)
+        self.assertEqual(self.saved(), {"crew": "typescript", "roles": {"designer": "off"}})
+        self.assertEqual(self.crew(), {**self.TYPESCRIPT, "designer": []})
+        self.assertEqual(self.cli("show").stdout.splitlines()[0], "Crew: typescript, changed here: designer")
+        # a role back at the default crew's members differs from this crew's, so the file says so
+        self.assertEqual(self.cli("add", "developer").returncode, 0)
+        self.assertEqual(self.saved(), {"crew": "typescript", "roles": {"developer": "developer", "designer": "off"}})
+        self.assertEqual(self.crew()["developer"], ["developer", "typescript-developer"])
+        # and a role back at this crew's own leaves the file
+        self.assertEqual(self.cli("add", "typescript-developer", "--only").returncode, 0)
+        self.assertEqual(self.cli("add", "designer").returncode, 0)
+        self.assertEqual(self.saved(), {"crew": "typescript", "roles": {}})
+
+    def test_show_names_a_role_changed_on_the_default_crew(self):
+        self.cli("remove", "qa")
+        self.assertEqual(self.cli("show").stdout.splitlines()[0], "Crew: default, changed here: qa")
+
+    def test_use_drops_the_changes_made_to_single_roles_and_names_them(self):
+        self.cli("remove", "designer")
+        result = self.cli("use", "typescript")
+        self.assertIn("no longer changed here: designer", result.stdout)
+        self.assertEqual(self.saved(), {"crew": "typescript", "roles": {}})
+        self.cli("remove", "qa")
+        self.assertIn("no longer changed here: qa", self.cli("use", "typescript").stdout)
+        self.assertEqual(self.crew(), self.TYPESCRIPT)
+
+    def test_a_file_naming_no_known_crew_says_so_and_can_be_replaced(self):
+        for crew in ("rust", "x\ncrew: ignore", 5, None, ["typescript"]):
+            with self.subTest(crew=crew):
+                self.write({"crew": crew, "roles": {"qa": "off"}})
+                config, error = roster.read_config(self.repo)
+                self.assertEqual(config, {})
+                self.assertIn("names no crew", error)
+                line = roster.roster_line(self.repo)
+                self.assertIn("default crew applies", line)
+                self.assertNotIn("\n", line)
+                self.assertNotIn("ignore", line)
+                self.assertEqual(self.cli("remove", "designer").returncode, 2)
+        self.assertEqual(self.cli("use", "default").returncode, 0)
+        self.assertEqual(self.crew(), DEFAULT)
+
+    def test_a_config_without_roles_is_a_whole_crew(self):
+        self.write({"crew": "typescript"})
+        self.assertEqual(self.crew(), self.TYPESCRIPT)
+
+    def installed(self, *plugins, base="skills"):
+        """A crew plugin installed beside these, as `apkit install` lays them out; its roster.py."""
+        home = Path(tempfile.mkdtemp(dir=self.tmp.name)) / base
+        scripts = home / "crew" / "skills" / "crew-workflow" / "scripts"
+        scripts.mkdir(parents=True)
+        for name in ("roster.py", "members.json", "crews.json"):
+            (scripts / name).write_bytes((SCRIPTS / name).read_bytes())
+        for name in plugins:
+            (home / name / ".claude-plugin").mkdir(parents=True)
+            (home / name / ".claude-plugin" / "plugin.json").write_text("{}", encoding="utf-8")
+        return scripts / "roster.py"
+
+    def use(self, script, crew="typescript"):
+        result = subprocess.run([sys.executable, str(script), "use", crew, "--repo", str(self.repo)],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_use_names_each_plugin_that_is_not_installed_and_how_to_install_it(self):
+        there = ["designer", "scrum-master", "qa", "devops", "typescript-developer"]
+        script = self.installed(*there)
+        (script.parents[4] / "typescript-code-reviewer").mkdir()  # an empty folder is no plugin
+        out = self.use(script)
+        self.assertIn("Not installed: typescript-code-reviewer.", out)
+        self.assertIn("python -m tools.apkit install typescript-code-reviewer --target claude-code", out)
+        self.assertIn("/reload-plugins", out)
+        self.assertEqual(self.saved()["crew"], "typescript")
+        self.assertIn("Not installed: typescript-code-reviewer.", self.use(script))  # asked again, said again
+        self.assertNotIn("Not installed", self.use(self.installed("typescript-code-reviewer", *there)))
+
+    def test_where_the_plugins_folder_is_not_known_use_says_what_to_check(self):
+        source = self.installed()
+        moved = source.parents[3].rename(source.parents[4] / "0.9.0") / "skills/crew-workflow/scripts/roster.py"
+        out = self.use(moved)
+        self.assertNotIn("Not installed", out)
+        self.assertIn("Check that these plugins are installed: typescript-developer, designer", out)
+
+
 class WhoTest(unittest.TestCase):
     """roster.py for: which member takes a path (#281)."""
 
@@ -335,6 +471,21 @@ class WhoTest(unittest.TestCase):
 
     def test_a_package_that_is_still_to_be_made(self):
         self.assertEqual(self.commands("fresh/package.json", "fresh/src/a.ts"), ["/typescript-developer:implement"])
+
+    def test_code_that_is_named_but_not_written_yet_counts(self):
+        (self.repo / "new").mkdir()
+        paths = ("new/pyproject.toml", "new/package.json", "new/app/main.py", "new/app/api.py", "new/web.ts")
+        for tsx, command in (((), "/developer:implement"), (("new/a.tsx", "new/b.tsx"), "/typescript-developer:implement")):
+            with self.subTest(tsx=tsx):
+                taken = {line.split(" - ")[0]: line for line in self.who(*(paths + tsx)).stdout.splitlines()}
+                self.assertIn("new/pyproject.toml", taken[command])
+        (self.repo / "new" / "web.ts").write_text("", encoding="utf-8")  # on the disk and named: one file
+        (self.repo / "new" / "main.py").write_text("", encoding="utf-8")
+        (self.repo / "new" / "api.py").write_text("", encoding="utf-8")
+        general = self.who("new/pyproject.toml", "new/package.json", "new/web.ts", "new/node_modules/x.ts",
+                           "new/node_modules/y.ts").stdout.splitlines()[0]
+        self.assertTrue(general.startswith("/developer:implement"), general)
+        self.assertIn("new/pyproject.toml", general)
 
     def test_absolute_paths(self):
         self.assertEqual(self.commands(str(self.repo / "web" / "new.ts")), ["/typescript-developer:implement"])
