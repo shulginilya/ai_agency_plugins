@@ -11,9 +11,9 @@ It is the counterpart of the TypeScript Code Reviewer. On a crew it shares the
 developer role with `developer`, with the specialty `typescript`: where it is
 installed, it takes implement, diagnose, fix and refactor for code whose nearest
 project file is a `package.json`, and `developer` keeps the rest, with tdd,
-verify, bisect, ship and resolve-conflicts for the whole change. This plugin has
-those five too, so it also works without `developer`, as the role's only member.
-`/crew:remove-member typescript-developer` takes it off one repository's crew. Only `ship` and `resolve-conflicts` write to GitHub: the building
+start, verify, bisect, ship, address-review and resolve-conflicts for the whole
+change. This plugin has those seven too, so it also works without `developer`, as the role's only member.
+`/crew:remove-member typescript-developer` takes it off one repository's crew. Only `start`, `ship`, `address-review` and `resolve-conflicts` write to GitHub: the building
 commands never push, open pull requests, file tickets or move board cards.
 
 ## What it does
@@ -32,6 +32,8 @@ commands never push, open pull requests, file tickets or move board cards.
 | Command (shared) | `/typescript-developer:verify` | Run the checks the repository declares |
 | Command (shared) | `/typescript-developer:bisect` | Find the commit that introduced a regression |
 | Command (shared) | `/typescript-developer:ship` | Ticket, branch, commit, pull request, card to In review |
+| Command (shared) | `/typescript-developer:start` | Start a ticket: its branch from the up-to-date default branch, its card to In progress |
+| Command (shared) | `/typescript-developer:address-review` | Fix a review's blockers and majors test-first, push, card back to In review |
 | Command (shared) | `/typescript-developer:resolve-conflicts` | Rebase a conflicting pull request onto its base, only when asked |
 | Skills (shared) | `test-driven-development`, `repo-checks`, `regression-triage`, `ship-change`, `merge-conflict-resolution`, `ticket-management` | What the shared commands run. Source: `plugins/_shared/`, the same as `developer`'s |
 | Hook | `suppression_check.py` (after Write and Edit) | Reports the suppressions an edit added to a TS/JS file compared with `HEAD`: `any`, `@ts-` directives, lint disables, empty catches, skipped or focused tests, non-null `!`, `suppressHydrationWarning`. Never blocks |

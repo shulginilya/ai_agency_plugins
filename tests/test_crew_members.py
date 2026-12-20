@@ -69,7 +69,7 @@ class RepoMembersTest(unittest.TestCase):
         self.assertEqual(role["specialists"], ["typescript-developer"])
         self.assertEqual((ts["role"], ts["specialty"], ts["files"]), ("developer", "typescript", ["package.json"]))
         self.assertEqual(set(ts["steps"]), set(role["steps"]))
-        self.assertEqual(role["whole_change"], ["bisect", "resolve-conflicts", "ship", "tdd", "verify"])
+        self.assertEqual(role["whole_change"], ["address-review", "bisect", "resolve-conflicts", "ship", "start", "tdd", "verify"])
         self.assertEqual(data["roles"]["code-reviewer"]["specialists"], [])  # joins where a repository adds it
         self.assertEqual(data["plugins"]["typescript-code-reviewer"]["specialty"], "typescript")
 

@@ -8,6 +8,7 @@
         "typescript-developer"
       ],
       "steps": {
+        "address-review": "/developer:address-review",
         "bisect": "/developer:bisect",
         "diagnose": "/developer:diagnose",
         "fix": "/developer:fix",
@@ -15,13 +16,16 @@
         "refactor": "/developer:refactor",
         "resolve-conflicts": "/developer:resolve-conflicts",
         "ship": "/developer:ship",
+        "start": "/developer:start",
         "tdd": "/developer:tdd",
         "verify": "/developer:verify"
       },
       "whole_change": [
+        "address-review",
         "bisect",
         "resolve-conflicts",
         "ship",
+        "start",
         "tdd",
         "verify"
       ]
@@ -104,6 +108,7 @@
     "typescript-developer": {
       "role": "developer",
       "steps": {
+        "address-review": "/typescript-developer:address-review",
         "bisect": "/typescript-developer:bisect",
         "diagnose": "/typescript-developer:diagnose",
         "fix": "/typescript-developer:fix",
@@ -111,6 +116,7 @@
         "refactor": "/typescript-developer:refactor",
         "resolve-conflicts": "/typescript-developer:resolve-conflicts",
         "ship": "/typescript-developer:ship",
+        "start": "/typescript-developer:start",
         "tdd": "/typescript-developer:tdd",
         "verify": "/typescript-developer:verify"
       },
