@@ -3,14 +3,17 @@
 
     review_findings.py --pr N
 
-It refuses, on stderr with exit 1, a PR that is merged, closed or from a fork, and one whose
-latest verdict is not a request for changes: an approve, a stop (the Captain decides), or no
-review at all. A verdict is the code reviewer's marker (`<!-- code-review:verdict verdict=... -->`)
-or, from a person, GitHub's own "changes requested" state.
+A verdict is a code reviewer's marker (`<!-- code-review:verdict verdict=... -->`, or the
+TypeScript Code Reviewer's `typescript-review:verdict`) or, from a person, GitHub's own "changes
+requested" or "approved" state. The round is the commit the latest verdict was given on; each
+reviewer's latest verdict on it counts. It refuses, on stderr with exit 1, a PR that is merged,
+closed or from a fork, and one whose round has a stop (the Captain decides), no request for
+changes, or no verdict at all.
 
-Otherwise it prints JSON: the PR's number, branch, base and head commit, the review's link,
-commit and verdict, `fix` (its blockers and majors, each with severity, file, line, claim, why,
-failure and fix), `left` (its minors and nits) and, for a person's review, its whole `text`.
+Otherwise it prints JSON: the PR's number, branch, base and head commit, `reviews` (each review
+that asks for changes: by, link, commit, verdict and, for a person's, its whole `text`), `fix`
+(their blockers and majors, each with severity, file, line, claim, why, failure, fix and by) and
+`left` (their minors and nits).
 `note` says when the review is of an older commit than the head. Exit 2: it could not run.
 
 Standard library plus gh.
@@ -25,10 +28,12 @@ import subprocess
 import sys
 from typing import Any, Dict, List, Optional
 
-MARKER = re.compile(r"<!--\s*code-review:verdict\s+([^>]*?)\s*-->")
-FINDING = re.compile(r"^\*\*(blocker|major|minor)\*\*\s+`([^`]+?)(?::(\d+))?`\s+[\u2014-]+\s+(.*)$")
+MARKER = re.compile(r"<!--\s*(code-review|typescript-review):verdict\s+([^>]*?)\s*-->")
+FINDING = re.compile(r"^\*\*(blocker|major|minor)\*\*(?:\s+\(([\w-]+)\))?\s+`([^`]+?)(?::(\d+))?`\s+[\u2014-]+\s+(.*)$")
 FIELD = re.compile(r"^-\s+(Why|Failure|Fix):\s*(.*)$")
+FIELDS = ("why", "failure", "fix")
 NITS = re.compile(r"^Nits \(optional, never blocking\):\s*(.*)$")
+ASKING = ("request-changes", "changes-requested")
 
 
 class Refused(Exception):
@@ -55,33 +60,59 @@ def reviews_of(number: int) -> List[Dict[str, Any]]:
     return [review for page in pages for review in page]
 
 
+def reviewer(review: Dict[str, Any]) -> str:
+    """Who gave the review: code-review or typescript-review for a reviewer's marker, else the person's login."""
+    found = MARKER.findall(review.get("body") or "")
+    return found[-1][0] if found else (review.get("user") or {}).get("login") or "someone"
+
+
 def verdict(review: Dict[str, Any]) -> Optional[str]:
-    """request-changes, approve or stop from the code reviewer's marker; changes-requested or approved from a
+    """request-changes, approve or stop from a code reviewer's marker; changes-requested or approved from a
     person; None for a comment that gives no verdict."""
     found = MARKER.findall(review.get("body") or "")
     if found:
-        return dict(part.split("=", 1) for part in found[-1].split() if "=" in part).get("verdict")
+        return dict(part.split("=", 1) for part in found[-1][1].split() if "=" in part).get("verdict")
     return {"CHANGES_REQUESTED": "changes-requested", "APPROVED": "approved"}.get(review.get("state"))
 
 
 def findings(body: str) -> List[Dict[str, Any]]:
+    """The findings of a reviewer's body. A line that is no header, field or nit line continues the field before
+    it, and a field label counts only in its order (Why, Failure, Fix): an earlier label inside a value is text."""
     out: List[Dict[str, Any]] = []
-    for line in body.splitlines():
-        line = line.strip()
-        head, field, nits = FINDING.match(line), FIELD.match(line), NITS.match(line)
+    field = None
+    for raw in body.splitlines():
+        line = raw.strip()
+        head, named, nits = FINDING.match(line), FIELD.match(line), NITS.match(line)
         if head:
-            out.append({"severity": head.group(1), "file": head.group(2),
-                        "line": int(head.group(3)) if head.group(3) else None, "claim": head.group(4).strip()})
-        elif field and out:
-            out[-1][field.group(1).lower()] = field.group(2).strip()
+            out.append({"severity": head.group(1), "file": head.group(3),
+                        "line": int(head.group(4)) if head.group(4) else None, "claim": head.group(5).strip()})
+            field = None
         elif nits:
-            out += [{"severity": "nit", "claim": part.strip()} for part in nits.group(1).split(";") if part.strip()]
+            out += [{"severity": "nit", "claim": part.strip()}
+                    for part in re.split(r";\s+(?=`)", nits.group(1)) if part.strip()]
+            field = None
+        elif named and out and out[-1]["severity"] != "nit" and (
+                field is None or FIELDS.index(named.group(1).lower()) > FIELDS.index(field)):
+            field = named.group(1).lower()
+            out[-1][field] = named.group(2).strip()
+        elif not line or line.startswith("<!--"):
+            field = None
+        elif field and out:
+            out[-1][field] += "\n" + line
     return out
 
 
-def latest(reviews: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    given = [r for r in reviews if verdict(r)]
-    return max(given, key=lambda r: r.get("submitted_at") or "") if given else None
+def current(reviews: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Each reviewer's latest verdict on the commit the latest verdict was given on: one round of review."""
+    given = sorted((r for r in reviews if verdict(r)), key=lambda r: r.get("submitted_at") or "")
+    if not given:
+        return []
+    commit = given[-1].get("commit_id")
+    last: Dict[str, Dict[str, Any]] = {}
+    for review in given:
+        if review.get("commit_id") == commit:
+            last[reviewer(review)] = review
+    return sorted(last.values(), key=lambda r: r.get("submitted_at") or "")
 
 
 def scope(pr: Dict[str, Any], reviews: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -89,26 +120,30 @@ def scope(pr: Dict[str, Any], reviews: List[Dict[str, Any]]) -> Dict[str, Any]:
         raise Refused("PR #%d is %s" % (pr["number"], pr["state"].lower()))
     if pr.get("isCrossRepository"):
         raise Refused("PR #%d is from a fork: its branch can't be pushed to from here" % pr["number"])
-    review = latest(reviews)
-    if review is None:
+    latest = current(reviews)
+    if not latest:
         raise Refused("PR #%d has no review that asks for changes" % pr["number"])
-    given = verdict(review)
-    if given == "stop":
+    if any(verdict(r) == "stop" for r in latest):
         raise Refused("PR #%d's review stopped after its fourth round: the Captain decides what happens next"
                       % pr["number"])
-    if given not in ("request-changes", "changes-requested"):
+    asking = [r for r in latest if verdict(r) in ASKING]
+    if not asking:
         raise Refused("PR #%d's latest review is an approve: no review that asks for changes is open" % pr["number"])
-    found = findings(review.get("body") or "") if given == "request-changes" else []
-    out = {"pr": pr["number"], "url": pr.get("url"), "branch": pr["headRefName"], "base": pr["baseRefName"],
-           "head": pr["headRefOid"],
-           "review": {"url": review.get("html_url"), "commit": review.get("commit_id"), "verdict": given},
-           "fix": [f for f in found if f["severity"] in ("blocker", "major")],
-           "left": [f for f in found if f["severity"] in ("minor", "nit")]}
-    if given == "changes-requested":
-        out["text"] = review.get("body") or ""
-    if review.get("commit_id") and review["commit_id"] != pr["headRefOid"]:
+    out: Dict[str, Any] = {"pr": pr["number"], "url": pr.get("url"), "branch": pr["headRefName"],
+                           "base": pr["baseRefName"], "head": pr["headRefOid"], "reviews": [], "fix": [], "left": []}
+    for review in asking:
+        by, given = reviewer(review), verdict(review)
+        entry = {"by": by, "url": review.get("html_url"), "commit": review.get("commit_id"), "verdict": given}
+        if given == "changes-requested":
+            entry["text"] = review.get("body") or ""
+        out["reviews"].append(entry)
+        for found in (findings(review.get("body") or "") if given == "request-changes" else []):
+            found["by"] = by
+            out["fix" if found["severity"] in ("blocker", "major") else "left"].append(found)
+    commit = asking[-1].get("commit_id")
+    if commit and commit != pr["headRefOid"]:
         out["note"] = ("the review is of an older commit (%s) than the head (%s): some findings may be fixed already"
-                       % (review["commit_id"][:7], pr["headRefOid"][:7]))
+                       % (commit[:7], pr["headRefOid"][:7]))
     return out
 
 

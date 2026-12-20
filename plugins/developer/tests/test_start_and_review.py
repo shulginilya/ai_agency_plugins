@@ -162,13 +162,27 @@ class StartTest(unittest.TestCase):
         git(self.repo, "add", ".")
         git(self.repo, "commit", "-qm", "other ticket")
         git(self.repo, "branch", "-qf", BRANCH, "HEAD")
-        git(self.repo, "checkout", "-q", "main")
+        git(self.repo, "checkout", "-q", BRANCH)
+        (self.repo / "e.txt").write_text("e\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "its own work, on top")
+        git(self.repo, "checkout", "-q", "5-feat-other")
         self.moves = []
-        code, _, err = self.start()
+        code, _, err = self.start()  # from 5-feat-other, which it must come back to
         self.assertEqual(code, 1)
         self.assertIn("5-feat-other", err)
-        self.assertEqual(git(self.repo, "branch", "--show-current"), "main")
+        self.assertEqual(git(self.repo, "branch", "--show-current"), "5-feat-other")
         self.assertEqual(self.moves, [])
+
+    def test_a_copy_of_its_own_branch_is_no_base(self):
+        git(self.repo, "checkout", "-qb", BRANCH)
+        (self.repo / "d.txt").write_text("d\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "work so far")
+        git(self.repo, "branch", BRANCH + "-backup")
+        git(self.repo, "checkout", "-q", "main")
+        code, _, err = self.start()
+        self.assertEqual(code, 0, err)
 
     def test_a_pull_that_cannot_fast_forward_changes_nothing(self):
         (self.repo / "local.txt").write_text("local\n", encoding="utf-8")  # no conflict: a merge would succeed
@@ -184,12 +198,17 @@ class StartTest(unittest.TestCase):
         git(other, "push", "-q", "origin", "HEAD:main")
         self.unchanged(*self.start()[::2], why="fast-forward")
         self.assertEqual(git(self.repo, "rev-parse", "main"), mine)
+        git(self.repo, "checkout", "-qb", "5-feat-other")  # it comes back to where it started
+        code, _, err = self.start()
+        self.assertEqual((code, git(self.repo, "branch", "--show-current")), (1, "5-feat-other"), err)
 
 
-def review(verdict=None, commit="abc", body="", state="COMMENTED", at="2026-12-20T10:00:00Z", url="https://r/1"):
+def review(verdict=None, commit="abc", body="", state="COMMENTED", at="2026-12-20T10:00:00Z", url="https://r/1",
+           kind="code-review", user="captain"):
     if verdict:
-        body += "\n<!-- code-review:verdict verdict=%s pr=9 commit=%s round=1 -->" % (verdict, commit)
-    return {"state": state, "body": body, "commit_id": commit, "submitted_at": at, "html_url": url}
+        body += "\n<!-- %s:verdict verdict=%s pr=9 commit=%s round=1 -->" % (kind, verdict, commit)
+    return {"state": state, "body": body, "commit_id": commit, "submitted_at": at, "html_url": url,
+            "user": {"login": user}}
 
 
 BODY = """Code review: **REQUEST CHANGES** — PR #9 · 7
@@ -204,12 +223,18 @@ BODY = """Code review: **REQUEST CHANGES** — PR #9 · 7
 - Failure: total of [1, 2] is 2.
 - Fix: include the last item.
 
+**major** `src/e.py` — The whole file is unused.
+- Why: nothing imports it.
+- Failure: a change to it
+ships without any effect.
+- Fix: delete it.
+
 **minor** `src/c.py:1` — A name is unclear.
 - Why: x.
 - Failure: a reader misreads it.
 - Fix: rename.
 
-Nits (optional, never blocking): `src/d.py:2` A typo.
+Nits (optional, never blocking): `src/d.py:2` A typo; a second one; `src/f.py:1` Another.
 """
 
 
@@ -237,14 +262,45 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         data = json.loads(out)
         self.assertEqual((data["pr"], data["branch"], data["base"], data["head"]), (9, BRANCH, "main", "abc"))
-        self.assertEqual(data["review"], {"url": "https://r/1", "commit": "abc", "verdict": "request-changes"})
+        self.assertEqual(data["reviews"], [{"by": "code-review", "url": "https://r/1", "commit": "abc",
+                                             "verdict": "request-changes"}])
         self.assertEqual([(f["severity"], f["file"], f["line"]) for f in data["fix"]],
-                         [("blocker", "src/a.py", 12), ("major", "src/b.py", 3)])
+                         [("blocker", "src/a.py", 12), ("major", "src/b.py", 3), ("major", "src/e.py", None)])
         self.assertEqual(data["fix"][0], {"severity": "blocker", "file": "src/a.py", "line": 12,
                                           "claim": "It crashes on empty input.", "why": "no guard.",
-                                          "failure": "`a([])` raises IndexError.", "fix": "return early."})
+                                          "failure": "`a([])` raises IndexError.", "fix": "return early.",
+                                          "by": "code-review"})
+        self.assertEqual(data["fix"][2]["failure"], "a change to it\nships without any effect.")
         self.assertEqual([(f["severity"], f["claim"]) for f in data["left"]],
-                         [("minor", "A name is unclear."), ("nit", "`src/d.py:2` A typo.")])
+                         [("minor", "A name is unclear."), ("nit", "`src/d.py:2` A typo; a second one"),
+                          ("nit", "`src/f.py:1` Another.")])
+
+    def test_a_field_label_inside_a_value_is_text(self):
+        body = "**major** `a.py:1` — Wrong.\n- Why: x.\n- Failure: input []\n- Why: not a label here\n- Fix: guard."
+        self.reviews = [review("request-changes", body=body)]
+        found = json.loads(self.found()[1])["fix"][0]
+        self.assertEqual((found["failure"], found["fix"]), ("input []\n- Why: not a label here", "guard."))
+
+    def test_the_typescript_reviewers_request_for_changes_counts_beside_the_code_reviewers(self):
+        ts = ("**major** (types) `web/a.ts:4` — An any leaks.\n- Why: untyped.\n- Failure: a string passes.\n"
+              "- Fix: type it.\n")
+        self.reviews = [review("approve", at="2026-12-20T10:00:00Z"),
+                        review("request-changes", body=ts, at="2026-12-20T10:05:00Z", kind="typescript-review",
+                               url="https://r/ts")]
+        code, out, err = self.found()
+        self.assertEqual(code, 0, err)
+        data = json.loads(out)
+        self.assertEqual([r["by"] for r in data["reviews"]], ["typescript-review"])
+        self.assertEqual([(f["file"], f["line"], f["by"]) for f in data["fix"]], [("web/a.ts", 4, "typescript-review")])
+        # both ask: every reviewer's blockers and majors come back
+        self.reviews[0] = review("request-changes", body=BODY, at="2026-12-20T10:00:00Z")
+        data = json.loads(self.found()[1])
+        self.assertEqual([r["by"] for r in data["reviews"]], ["code-review", "typescript-review"])
+        self.assertEqual(len(data["fix"]), 4)
+        # a request for changes on an older commit is a finished round
+        self.reviews = [review("request-changes", body=ts, commit="old", at="2026-12-19T10:00:00Z",
+                               kind="typescript-review"), review("approve")]
+        self.refused("approve")
 
     def test_a_merged_closed_or_forked_pr_is_refused(self):
         for state in ("MERGED", "CLOSED"):
@@ -274,9 +330,9 @@ class ReviewTest(unittest.TestCase):
         code, out, err = self.found()
         self.assertEqual(code, 0, err)
         data = json.loads(out)
-        self.assertEqual(data["review"]["verdict"], "changes-requested")
+        self.assertEqual([(r["by"], r["verdict"]) for r in data["reviews"]], [("captain", "changes-requested")])
         self.assertEqual(data["fix"], [])
-        self.assertEqual(data["text"], "Please rename `x` and add a test.")
+        self.assertEqual(data["reviews"][0]["text"], "Please rename `x` and add a test.")
 
     def test_a_review_of_an_older_commit_is_named(self):
         self.pr["headRefOid"] = "def"
@@ -300,6 +356,17 @@ class CommandTest(unittest.TestCase):
                      "git checkout \"$base\" && git pull --ff-only", "fixed", "not fixed"):
             self.assertIn(part, text)
         self.assertNotIn("--force-with-lease", text)
+
+    def test_the_crew_workflow_starts_tickets_and_answers_reviews_with_them(self):
+        text = (SHARED / "skills" / "crew-workflow" / "SKILL.md").read_text(encoding="utf-8")
+        steps = text.split('## "Do ticket #N"', 1)[1].split("## Routing", 1)[0]
+        ready = steps.split("   - Ready:", 1)[1].split("\n   - ", 1)[0]
+        self.assertIn("`/developer:start #N`", ready)
+        changes = steps.split("   - request changes:", 1)[1].split("\n   - ", 1)[0]
+        self.assertIn("`/developer:address-review <PR>`", changes)
+        moves = text.split("## Who moves which card", 1)[1]
+        self.assertIn("| Ready → In progress | `/developer:start`", moves)
+        self.assertIn("| In progress → In review, after a fix | `/developer:address-review`", moves)
 
     def test_both_developers_have_both_commands_from_one_source(self):
         root = PLUGIN.parent

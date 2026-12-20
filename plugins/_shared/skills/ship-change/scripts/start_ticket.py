@@ -87,8 +87,11 @@ def stacked_on(name: str, default: str, remote: str) -> List[str]:
     """The other branches, local or on the remote, that `name` is built on and that are not in the default branch."""
     base = "%s/%s" % (remote, default)
     own = {name, default, base, "%s/%s" % (remote, name), "%s/HEAD" % remote, remote}
-    refs = git("for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes/%s" % remote).stdout.split()
-    return [ref for ref in refs if ref not in own and not ship_check.is_ancestor(ref, base)
+    tip = git("rev-parse", name).stdout.strip()
+    refs = git("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads",
+               "refs/remotes/%s" % remote).stdout.splitlines()
+    return [ref for ref, commit in (line.split() for line in refs)
+            if ref not in own and commit != tip and not ship_check.is_ancestor(ref, base)
             and ship_check.is_ancestor(ref, name)]
 
 
@@ -114,6 +117,7 @@ def start(number: int, project: Optional[int], default: str, remote: str) -> Lis
     if git("rev-parse", "--verify", "-q", "refs/heads/" + name).returncode == 0:
         under = stacked_on(name, default, remote)
         if under:
+            git("checkout", "-q", before)
             raise Refused("its branch %s already exists and is built on the unmerged branch %s: start it again "
                           "from %s once that one is merged, or delete %s" % (name, under[0], default, name))
         git("checkout", "-q", name)

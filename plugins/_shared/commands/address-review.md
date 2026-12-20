@@ -11,15 +11,17 @@ Address the review of PR {{ARGS}}
 Follow the `ship-change` skill's Address a review section:
 
 1. Run `python {{PLUGIN_ROOT}}/skills/ship-change/scripts/review_findings.py --pr <N>`. Exit 1: say why, in its
-   words, and stop: the PR is merged, closed or from a fork, or no review asks for changes. Exit 2: say why
+   words, and stop: the PR is merged, closed or from a fork, its review stopped, or no review asks for
+   changes. Exit 2: say why
    and stop.
 2. The working tree must have no uncommitted changes to tracked files; otherwise stop and say so. Note the
    default branch: `base=$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name)`. Check out the
    PR's branch it printed (`git checkout <branch> && git pull --ff-only`), and confirm `git rev-parse HEAD`
    is its `head`.
-3. Fix each finding in `fix` (its blockers and majors), one at a time, with the `test-driven-development`
+3. Fix each finding in `fix` (the blockers and majors of every review that asks for changes, the code
+   reviewer's and the TypeScript Code Reviewer's alike), one at a time, with the `test-driven-development`
    skill: a test that fails for the reason the finding gives, then the smallest change that passes it. A
-   review from a person comes as `text`: take each change it asks for the same way. Leave the `left`
+   person's review in `reviews` comes with its `text`: take each change it asks for the same way. Leave the `left`
    findings (minors and nits) alone unless the Captain asked for them. A finding you can't reproduce, or
    whose fix is a decision, is not fixed: say why.
 4. Run the repository's checks (`/verify`). All must pass.
