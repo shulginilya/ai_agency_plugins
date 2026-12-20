@@ -27,16 +27,24 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 SERVER_NAME = "developer"
-SERVER_VERSION = "0.2.0"
+SERVER_VERSION = "0.2.1"
 DEFAULT_PROTOCOL = "2025-06-18"
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 SKILL_ROOT = PLUGIN_ROOT / "skills"
 
-sys.path.insert(0, str(SKILL_ROOT / "feature-implementation" / "scripts"))
+
+def shared_skill(skill: str) -> Path:
+    """A shared skill's folder: beside this plugin's own skills once built, in _shared in the source
+    (where git may have left a folder of caches behind)."""
+    built = PLUGIN_ROOT / "skills" / skill
+    return built if (built / "SKILL.md").is_file() else PLUGIN_ROOT.parent / "_shared" / "skills" / skill
+
+
+sys.path.insert(0, str(shared_skill("repo-checks") / "scripts"))
 sys.path.insert(0, str(SKILL_ROOT / "safe-refactoring" / "scripts"))
 sys.path.insert(0, str(SKILL_ROOT / "root-cause-analysis" / "scripts"))
-sys.path.insert(0, str(SKILL_ROOT / "regression-triage" / "scripts"))
+sys.path.insert(0, str(shared_skill("regression-triage") / "scripts"))
 
 from verify import discover as discover_checks  # noqa: E402
 from callers import scan as scan_callers  # noqa: E402
@@ -51,7 +59,7 @@ BUG_PLAYBOOKS = {
     "bug-classes": SKILL_ROOT / "root-cause-analysis" / "references" / "bug-classes.md",
     "reproduction": SKILL_ROOT / "root-cause-analysis" / "references" / "reproduction.md",
     "verification": SKILL_ROOT / "root-cause-analysis" / "references" / "verification.md",
-    "bisect": SKILL_ROOT / "regression-triage" / "references" / "bisect-recipes.md",
+    "bisect": shared_skill("regression-triage") / "references" / "bisect-recipes.md",
 }
 
 TOOLS: List[Dict[str, Any]] = [

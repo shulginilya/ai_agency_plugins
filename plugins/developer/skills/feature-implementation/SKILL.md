@@ -4,7 +4,7 @@ description: Implements a feature or fix end to end — orient in the existing c
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.1.0"
+  version: "0.1.1"
 ---
 
 # Feature implementation
@@ -30,8 +30,10 @@ Never write the first line until you can answer these:
   there are none, that is a finding to state now, not after you have finished.
 
 ```bash
-python scripts/verify.py             # the checks this repo actually runs
+python ../repo-checks/scripts/verify.py         # the checks this repo actually runs
 ```
+
+The script belongs to the `repo-checks` skill, which ships in this plugin too.
 
 Ask the user only what the code cannot tell you: an ambiguous requirement, a
 product decision, a missing credential. Do not ask what a `grep` answers.
@@ -84,7 +86,7 @@ yourself — the plan is still yours.
 ## 4. Verify with the project's own checks
 
 ```bash
-python scripts/verify.py --run       # runs them in order, stops at the first failure
+python ../repo-checks/scripts/verify.py --run   # runs them in order, stops at the first failure
 ```
 
 Run the whole set, not just the test you wrote. A green unit test beside a

@@ -10,11 +10,11 @@ Verify the working tree. Scope: {{ARGS}}
 
 If that is empty, verify the whole repository from its root.
 
-1. Discover the checks rather than guessing at them:
+1. Discover the checks rather than guessing at them, with the `repo-checks` skill:
 
    ```bash
-   python {{PLUGIN_ROOT}}/skills/feature-implementation/scripts/verify.py
-   python {{PLUGIN_ROOT}}/skills/feature-implementation/scripts/verify.py --run
+   python {{PLUGIN_ROOT}}/skills/repo-checks/scripts/verify.py
+   python {{PLUGIN_ROOT}}/skills/repo-checks/scripts/verify.py --run
    ```
 
    The script reads `package.json` scripts, `pyproject.toml` tooling, Makefile

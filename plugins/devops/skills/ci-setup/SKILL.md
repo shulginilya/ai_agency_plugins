@@ -4,7 +4,7 @@ description: Sets up or repairs continuous integration for a repository on GitHu
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.1.0"
+  version: "0.1.1"
 ---
 
 # CI setup
@@ -60,7 +60,7 @@ everything it reports.
 
 ## 3. Prove it
 
-1. Commit the workflow on a branch and open a PR (the `ship-change` skill, or
+1. Commit the workflow on a branch and open a PR (the developer's `ship` command, or
    the repo's own process).
 2. Watch the run: `gh run watch` or `gh run list --branch <branch>`.
 3. Red: run the `pipeline-triage` skill. A failure in the code is the

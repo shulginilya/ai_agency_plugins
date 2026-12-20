@@ -11,10 +11,11 @@ checks, and self-review before handing off. Plus the behaviour-preserving half
 | --- | --- | --- |
 | Skill | `feature-implementation` | The loop: orient → plan → slice → verify → self-review → report |
 | Skill | `safe-refactoring` | Pin behaviour, size the blast radius, apply mechanical moves |
-| Skill | `ship-change` | Ticket on a board, branch, commit, push, PR, card confirmed in review |
+| Skill (shared) | `repo-checks` | Find the checks the repo declares, and run them. Source: `plugins/_shared/skills/` |
+| Skill (shared) | `ship-change` | Ticket on a board, branch, commit, push, PR, card confirmed in review |
 | Skill | `root-cause-analysis` | Reproduce, narrow, prove the mechanism, fix the cause, leave a failing-first test |
-| Skill | `merge-conflict-resolution` | Only when asked: rebase a conflicting PR onto its base, resolve each file (generated: take base; decision: stop and ask), re-run checks, push with `--force-with-lease` |
-| Skill | `regression-triage` | "It worked before": bracket good and bad, script a verdict, bisect, read the culprit |
+| Skill (shared) | `merge-conflict-resolution` | Only when asked: rebase a conflicting PR onto its base, resolve each file (generated: take base; decision: stop and ask), re-run checks, push with `--force-with-lease` |
+| Skill (shared) | `regression-triage` | "It worked before": bracket good and bad, script a verdict, bisect, read the culprit |
 | Skill (shared) | `ticket-management` | Create, batch, edit, close and delete GitHub issues; board cards. Source: `plugins/_shared/skills/` |
 | Skill (shared) | `test-driven-development` | Red-green-refactor, one behaviour per cycle; `tdd.py` tells a real red from an errored or empty run. Source: `plugins/_shared/skills/` |
 | Command | `/implement` | Build a feature, ticket or fix end to end |
@@ -32,10 +33,14 @@ checks, and self-review before handing off. Plus the behaviour-preserving half
 | Hook | `PostToolUse` | After an edit, flags a change that hides a symptom (swallowed error, skipped test) |
 | MCP | `developer` | Dependency-free stdio server: `verify_commands`, `find_callers`, `dev_playbook`, `repro_command`, `change_history`, `bug_playbook` |
 
+`/tdd`, `/verify`, `/bisect`, `/ship` and `/resolve-conflicts` are shared with
+the other developer plugins: their one source is `plugins/_shared/commands/`,
+and each plugin gets its own built copy.
+
 Two scripts carry the logic, and everything else imports them rather than
 restating a rule:
 
-- `skills/feature-implementation/scripts/verify.py` — reads `package.json`
+- the shared `repo-checks` skill's `verify.py` — reads `package.json`
   scripts, `pyproject.toml` tooling, Makefile targets, `go.mod` and
   `Cargo.toml`, picks the package manager the lockfile implies, and can run the
   checks in feedback order. Exit 2 means the repo declares no checks — a
@@ -55,7 +60,7 @@ steps per move).
 
 ```bash
 # what would this repo run to verify a change?
-python plugins/developer/skills/feature-implementation/scripts/verify.py
+python plugins/_shared/skills/repo-checks/scripts/verify.py
 
 # who calls this?
 python plugins/developer/skills/safe-refactoring/scripts/callers.py validate_plugin --root tools

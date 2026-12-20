@@ -40,6 +40,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+from sources import command_files  # noqa: E402
 from team_diagram import PALETTE, Box, Edge, Line, crew_plugin_names, drawio_page, fit_box, section  # noqa: E402
 
 REPO = HERE.parent.parent
@@ -89,12 +90,10 @@ def moves_in(text: str, default: str) -> List[str]:
 def command_moves(plugins: Path, default: str) -> Dict[Tuple[str, str], List[str]]:
     """(plugin, column) -> the commands that move a card there."""
     out: Dict[Tuple[str, str], List[str]] = {}
-    for cmd in sorted(plugins.glob("*/commands/*.md")):
-        plugin = cmd.parent.parent.name
-        if plugin.startswith("_"):
-            continue
-        for column in moves_in(cmd.read_text(encoding="utf-8"), default):
-            out.setdefault((plugin, column), []).append(f"/{plugin}:{cmd.stem}")
+    for root in sorted(p for p in plugins.iterdir() if p.is_dir() and not p.name.startswith("_")):
+        for cmd in command_files(root):
+            for column in moves_in(cmd.read_text(encoding="utf-8"), default):
+                out.setdefault((root.name, column), []).append(f"/{root.name}:{cmd.stem}")
     return out
 
 

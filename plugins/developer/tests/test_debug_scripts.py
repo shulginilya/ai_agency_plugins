@@ -16,7 +16,7 @@ from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
 RCA = PLUGIN / "skills" / "root-cause-analysis" / "scripts"
-TRIAGE = PLUGIN / "skills" / "regression-triage" / "scripts"
+TRIAGE = PLUGIN.parent / "_shared" / "skills" / "regression-triage" / "scripts"
 REPRO = RCA / "repro.py"
 SUPPRESSION = RCA / "suppression.py"
 BISECT = TRIAGE / "git_bisect.py"
@@ -262,6 +262,100 @@ class BisectTest(unittest.TestCase):
         (repo / ".git" / "info").mkdir(parents=True, exist_ok=True)
         (repo / ".git" / "info" / "exclude").write_text("verdict.py\n", encoding="utf-8")
         return repo, good, quoted(sys.executable, str(verdict))
+
+    def _check(self, repo, command, *more):
+        return run([sys.executable, str(BISECT), "--cwd", str(repo), "--check", "--cmd", command, *more])
+
+    def _alternating(self, repo):
+        """A verdict that fails every second run, counted outside the repository's tracked files."""
+        count = repo / ".git" / "runs"
+        script = repo / ".git" / "flaky.py"
+        script.write_text("import pathlib, sys\np = pathlib.Path(%r)\n"
+                          "n = int(p.read_text()) if p.exists() else 0\np.write_text(str(n + 1))\n"
+                          "print('run', n + 1, 'failed' if n %% 2 else 'passed')\n"
+                          "sys.exit(n %% 2)\n" % str(count), encoding="utf-8")
+        return quoted(sys.executable, str(script)), count
+
+    def test_check_says_whether_the_verdict_is_steady_and_changes_nothing(self):
+        with temp_dir() as tmp:
+            repo, good, command = self._repo_with_a_regression(tmp)
+            flaky, _ = self._alternating(repo)
+            (repo / "value.txt").write_text("bug, uncommitted\n", encoding="utf-8")  # a dirty tree is fine here
+
+            def state():
+                return [run(["git", *a], cwd=repo).stdout
+                        for a in (("rev-parse", "HEAD"), ("status", "--porcelain"), ("diff",))]
+
+            before = state()
+            for cmd, code, said in ((quoted(sys.executable, "-c", "pass"), 0, "passed 5 of 5"),
+                                    (command, 1, "failed 5 of 5"), (flaky, 3, "failed 2 of 5")):
+                with self.subTest(code=code):
+                    done = self._check(repo, cmd)
+                    self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+                    self.assertIn(said, done.stdout)
+            self.assertEqual(state(), before)
+            self.assertFalse((repo / ".git" / "BISECT_START").exists())
+
+    def test_check_runs_the_verdict_as_often_as_asked(self):
+        with temp_dir() as tmp:
+            repo, _, _ = self._repo_with_a_regression(tmp)
+            flaky, count = self._alternating(repo)
+            done = self._check(repo, flaky, "--times", "4", "--json")
+            self.assertEqual(json.loads(done.stdout),
+                             {"verdict": "mixed", "runs": 4, "failures": 2, "output": "run 2 failed"})
+            self.assertEqual(count.read_text(), "4")
+
+    def test_check_runs_in_the_folder_it_is_given(self):
+        with temp_dir() as tmp:
+            repo, _, command = self._repo_with_a_regression(tmp)
+            (repo / "value.txt").write_text("ok\n", encoding="utf-8")  # in any other folder the file is missing
+            self.assertEqual(self._check(repo, command).returncode, 0)
+
+    def test_check_shows_the_end_of_the_first_failing_run(self):
+        with temp_dir() as tmp:
+            repo, _, _ = self._repo_with_a_regression(tmp)
+            done = self._check(repo, quoted(sys.executable, "-m", "no_such_module_xyz"))
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("No module named no_such_module_xyz", done.stdout)
+            noisy = quoted(sys.executable, "-c", "[print('line', i) for i in range(500)]; raise SystemExit(1)")
+            done = self._check(repo, noisy)
+            self.assertIn("line 499", done.stdout)
+            self.assertNotIn("line 400\n", done.stdout)
+
+    def test_check_shows_any_output_on_a_console_that_is_not_utf8(self):
+        with temp_dir() as tmp:
+            repo, _, _ = self._repo_with_a_regression(tmp)
+            flaky, _ = self._alternating(repo)
+            script = repo / ".git" / "flaky.py"
+            text = script.read_text(encoding="utf-8")
+            script.write_text(text.replace("sys.exit(", "sys.stdout.buffer.write(b'\\xe2\\x9d\\xaf \\xff\\n'); sys.exit("),
+                              encoding="utf-8")
+            done = subprocess.run([sys.executable, str(BISECT), "--cwd", str(repo), "--check", "--cmd", flaky],
+                                  capture_output=True, check=False, env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+            self.assertEqual(done.returncode, 3, done.stderr)
+            self.assertIn("\u276f", done.stdout.decode("utf-8"))
+
+    def test_check_names_a_command_that_does_not_exist(self):
+        with temp_dir() as tmp:
+            repo, _, _ = self._repo_with_a_regression(tmp)
+            done = self._check(repo, "no-such-command-xyz --now")
+            self.assertEqual(done.returncode, 1 if os.name == "nt" else 2)  # cmd.exe has no code of its own for it
+            self.assertIn("no-such-command-xyz", done.stdout + done.stderr)
+
+    def test_check_tells_a_command_that_cannot_run_or_set_up_from_a_failing_one(self):
+        with temp_dir() as tmp:
+            repo, _, command = self._repo_with_a_regression(tmp)
+            broken = quoted(sys.executable, "-c", "raise SystemExit(7)")
+            self.assertEqual(self._check(repo, quoted(sys.executable, "-c", "raise SystemExit(127)")).returncode, 2)
+            done = self._check(repo, command, "--setup", broken)
+            self.assertEqual(done.returncode, 2)
+            self.assertIn("setup", done.stderr)
+
+    def test_check_needs_a_command_and_does_not_run_a_bisect(self):
+        with temp_dir() as tmp:
+            repo, good, command = self._repo_with_a_regression(tmp)
+            self.assertEqual(run([sys.executable, str(BISECT), "--cwd", str(repo), "--check"]).returncode, 2)
+            self.assertEqual(self._check(repo, command, "--good", good, "--run").returncode, 2)
 
     def test_plan_does_not_touch_the_repository(self):
         with temp_dir() as tmp:

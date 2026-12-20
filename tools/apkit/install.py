@@ -192,12 +192,18 @@ def record(project_root: Path, plugin_name: str, target_id: str, scope: str, act
 def uninstall(project_root: Path, plugin_name: str, target_id: Optional[str] = None) -> List[str]:
     ledger = read_ledger(project_root)
     removed: List[str] = []
-    keep = []
+    keep, drop = [], []
     for entry in ledger.get("installs", []):
-        if entry.get("plugin") != plugin_name or (target_id and entry.get("target") != target_id):
-            keep.append(entry)
-            continue
+        other = entry.get("plugin") != plugin_name or (target_id and entry.get("target") != target_id)
+        (keep if other else drop).append(entry)
+    # a shared skill or command lands at the same place for every plugin that lists it
+    users = {raw: entry.get("plugin") for entry in keep for raw in entry.get("paths", [])}
+    for entry in drop:
         for raw in entry.get("paths", []):
+            if raw in users:
+                removed.append("%s (kept: %s uses it too; reinstall %s if it should be its own version)"
+                               % (raw, users[raw], users[raw]))
+                continue
             path = Path(raw)
             if path.is_symlink() or path.is_file():
                 path.unlink()

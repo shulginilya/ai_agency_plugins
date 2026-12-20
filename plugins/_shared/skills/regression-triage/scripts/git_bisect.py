@@ -2,6 +2,9 @@
 """Drive `git bisect run` against a scripted reproduction.
 
 Usage:
+    # is the verdict steady on the code as it is now? (runs it 5 times, or --times)
+    python scripts/git_bisect.py --check --cmd "npm test -- cart.total"
+
     # plan only — no checkout, no repo state touched (the default)
     python scripts/git_bisect.py --good v1.4.0 --cmd "npm test -- cart.total"
 
@@ -22,6 +25,13 @@ Exit codes:
     0   plan printed, or a first bad commit was found
     1   the bisect ran but did not identify a commit
     2   preconditions not met (not a repo, dirty tree, bad refs, usage)
+
+With --check, which starts no bisect and moves no commit:
+    0   every run passed
+    1   every run failed (steady: this is the answer to bisect on at the bad ref)
+    2   the setup failed, the shell could not run the command, or bad usage
+        (on Windows a command that does not exist is a 1: read the output shown)
+    3   mixed: some runs passed and some failed
 """
 
 from __future__ import annotations
@@ -33,7 +43,8 @@ import os
 import re
 import subprocess
 import sys
-from typing import Dict, List, Optional
+import tempfile
+from typing import Dict, List, Optional, Tuple
 
 LOCKFILES = [
     "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb",
@@ -60,6 +71,52 @@ def verdict(command: str, setup: Optional[str], times: int, cwd: str) -> int:
         if subprocess.run(command, shell=True, cwd=cwd, check=False).returncode != 0:
             return 1
     return 0
+
+
+CANNOT_RUN = (126, 127)  # what a POSIX shell returns for a command it can't run or find; cmd.exe returns 1
+SHOWN_LINES = 20
+
+
+def check(command: str, setup: Optional[str], times: int, cwd: str, as_json: bool) -> int:
+    """Run the verdict `times` times on the code as it is, and say whether it is steady.
+
+    The end of the first failing run is shown: a typo fails every time too, and
+    only its message tells it from the bug.
+    """
+    def run_once(cmd: str) -> Tuple[int, str]:
+        # a file, not a pipe: a server the command leaves running must not keep us waiting
+        with tempfile.TemporaryFile() as out:
+            code = subprocess.run(cmd, shell=True, cwd=cwd, check=False, stdin=subprocess.DEVNULL,
+                                  stdout=out, stderr=subprocess.STDOUT).returncode
+            if code == 0:
+                return code, ""
+            out.seek(0)
+            lines = out.read().decode("utf-8", "replace").strip().splitlines()
+            return code, "\n".join(lines[-SHOWN_LINES:])
+
+    if setup:
+        code, output = run_once(setup)
+        if code != 0:
+            sys.stderr.write("the setup command failed, so the verdict was not run\n%s\n" % output)
+            return 2
+    failures, shown = 0, ""
+    for _ in range(times):
+        code, output = run_once(command)
+        if code in CANNOT_RUN:
+            sys.stderr.write("the verdict command could not be run (exit %d)\n%s\n" % (code, output))
+            return 2
+        if code != 0:
+            shown = shown if failures else output
+            failures += 1
+    name = {0: "passes", times: "fails"}.get(failures, "mixed")
+    if as_json:
+        print(json.dumps({"verdict": name, "runs": times, "failures": failures, "output": shown}))
+    elif failures:
+        print("%s: failed %d of %d runs" % (name, failures, times))
+        print("\nthe end of the first failing run:\n%s" % (shown or "(it printed nothing)"))
+    else:
+        print("%s: passed %d of %d runs" % (name, times, times))
+    return {"passes": 0, "fails": 1, "mixed": 3}[name]
 
 
 # Git quotes the term in this line from 2.30-ish onward: "<sha> is the first 'bad'
@@ -172,30 +229,45 @@ def run(cwd: str, good: str, bad: str, command: str, setup: Optional[str], times
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):  # a command's output may hold what a Windows code page can't
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cwd", default=".", help="repository directory (default: .)")
     parser.add_argument("--good", help="a ref where the reproduction passes")
     parser.add_argument("--bad", default="HEAD", help="a ref where it fails (default: HEAD)")
     parser.add_argument("--cmd", help="the verdict command: exit 0 when good, non-zero when bad")
     parser.add_argument("--setup", help="build/install command run before each verdict; failure means skip")
-    parser.add_argument("--times", type=int, default=1, help="repeat the verdict N times (bad if any run fails)")
+    parser.add_argument("--times", type=int, help="repeat the verdict N times, bad if any run fails (default: 1, or 5 with --check)")
+    parser.add_argument("--check", action="store_true", help="only run the verdict on the current code, to see if it is steady")
     parser.add_argument("--first-parent", action="store_true", help="bisect merges only, not branch internals")
     parser.add_argument("--run", action="store_true", help="actually bisect; without it only the plan is printed")
     parser.add_argument("--verdict", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args()
 
+    if args.times is None:
+        args.times = 5 if args.check else 1
+
     if args.verdict:
         if not args.cmd:
             return 2
         return verdict(args.cmd, args.setup, max(1, args.times), args.cwd)
 
-    if not args.good or not args.cmd:
-        parser.error("--good and --cmd are required")
     if args.times < 1:
         parser.error("--times must be at least 1")
-
     cwd = os.path.abspath(args.cwd)
+    if args.check:
+        if not args.cmd:
+            parser.error("--check needs --cmd")
+        if args.run:
+            parser.error("--check and --run are separate steps")
+        if not os.path.isdir(cwd):
+            parser.error("no such folder: %s" % cwd)
+        return check(args.cmd, args.setup, args.times, cwd, args.json)
+    if not args.good or not args.cmd:
+        parser.error("--good and --cmd are required")
+
     try:
         git(["rev-parse", "--git-dir"], cwd)
         proposal = plan(cwd, args.good, args.bad, args.cmd, args.setup, args.times)
@@ -232,7 +304,7 @@ def main() -> int:
         print("first bad commit: %s\n" % report["culprit"])
         print(report.get("details", ""))
         print("The commit is a lead, not a cause. Read the hunk that touches the failing path,")
-        print("name the assumption it broke, then prove it with the root-cause-analysis skill.")
+        print("name the assumption it broke, then prove it by diagnosing that one commit.")
         return 0
     print(report["log"])
     sys.stderr.write("\nbisect did not identify a commit; see the log above.\n")

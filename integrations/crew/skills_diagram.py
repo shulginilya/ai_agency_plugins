@@ -10,7 +10,8 @@ Everything comes from the repo, so the picture follows the plugins as they chang
 * plugins/<name>/skills/*/SKILL.md — the skills each plugin owns;
   plugins/_shared/skills/ — the shared ones, bundled into the plugins whose
   plugin.json lists them under `shared_skills`;
-* plugins/<name>/commands/*.md — the commands, with the `model` and `effort`
+* plugins/<name>/commands/*.md, and the plugins/_shared/commands/ a plugin.json
+  lists under `shared_commands` — the commands, with the `model` and `effort`
   their frontmatter pins, and the skills and subagents each one names (by name
   in backticks, as "<name> skill", or through a script that lives in a skill);
 * plugins/<name>/agents/*.md — the subagents and their own model and effort;
@@ -45,6 +46,7 @@ from typing import Dict, List, Optional, Tuple
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+from sources import command_files  # noqa: E402
 from team_diagram import PALETTE, Box, Edge, Line, crew_plugin_names, drawio_page, fit_box, frontmatter  # noqa: E402
 
 REPO = HERE.parent.parent
@@ -143,7 +145,7 @@ def load_plugins(plugins: Path) -> Dict:
             if not fm.get("model"):
                 warn(f"subagent {d.name}:{name} pins no model, so it runs on whatever spawns it")
         commands = []
-        for c in sorted(d.glob("commands/*.md")):
+        for c in command_files(d):
             fm = frontmatter(c)
             commands.append({"name": f"/{d.name}:{c.stem}", "plugin": d.name, "model": fm.get("model", ""),
                              "effort": fm.get("effort", ""), "desc": fm.get("description", ""), "text": body(c)})

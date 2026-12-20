@@ -18,9 +18,17 @@ import sys
 from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+
+
+def shared_scripts(skill: str) -> Path:
+    """A shared skill's scripts: beside this plugin's own skills once built, in _shared in the source."""
+    built = PLUGIN_ROOT / "skills" / skill
+    return (built if (built / "SKILL.md").is_file() else PLUGIN_ROOT.parent / "_shared" / "skills" / skill) / "scripts"
+
+
 # One home for a rule: the check discovery lives in the skill, and is imported
 # here rather than restated.
-sys.path.insert(0, str(PLUGIN_ROOT / "skills" / "feature-implementation" / "scripts"))
+sys.path.insert(0, str(shared_scripts("repo-checks")))
 
 try:
     from verify import discover  # type: ignore
