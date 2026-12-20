@@ -68,10 +68,19 @@ def broken_paths(root: Path) -> list:
     """The script paths in a build's commands, agents and skills that are no file on this machine."""
     out = []
     for doc in (p for p in root.rglob("*") if p.suffix in (".md", ".toml") and p.name != "INSTALL.md"):
-        for path in re.findall(r"""(?:python |["`])((?:[A-Za-z]:)?[\\/][^"`\s]*?\.py)""", doc.read_text(encoding="utf-8")):
+        for path in re.findall(r"""(?:python |["`])((?:[A-Za-z]:)?[\\/][^"`\s]*?\.py)(?=["`\s]|$)""", doc.read_text(encoding="utf-8")):
             if not Path(path.replace("\\\\", "\\")).is_file():
                 out.append((doc.relative_to(root).as_posix(), path))
     return out
+
+
+class BrokenPathsTest(FixtureTest):
+    def test_a_checkout_under_a_folder_with_py_in_its_name_is_fine(self):
+        real = write(Path(self._tmp.name) / ".pyenv" / "go.py", "")
+        gone = real.with_name("gone.py")
+        out = Path(self._tmp.name) / "out"
+        write(out / "a.md", 'Run `python %s`, then "%s" --x.\n' % (real, gone))
+        self.assertEqual(broken_paths(out), [("a.md", str(gone))])
 
 
 class LoadTest(FixtureTest):
@@ -310,6 +319,7 @@ class DevelopersTest(unittest.TestCase):
             write(repo / "a.txt", "a\n")
             write(repo / "package.json", json.dumps({"scripts": {"test": "vitest"}}))
             for args in (("init", "-q"), ("add", "."), ("-c", "user.email=t@example.com", "-c", "user.name=T",
+                                                       "-c", "commit.gpgsign=false",
                                                        "commit", "-q", "-m", "first commit")):
                 subprocess.run(["git", *args], cwd=repo, check=True)
             calls = (("bug_playbook", {"topic": "bisect"}, "bisect"),

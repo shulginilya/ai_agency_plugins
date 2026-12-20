@@ -201,7 +201,8 @@ def uninstall(project_root: Path, plugin_name: str, target_id: Optional[str] = N
     for entry in drop:
         for raw in entry.get("paths", []):
             if raw in users:
-                removed.append("%s (kept: %s still uses it)" % (raw, users[raw]))
+                removed.append("%s (kept: %s uses it too; reinstall %s if it should be its own version)"
+                               % (raw, users[raw], users[raw]))
                 continue
             path = Path(raw)
             if path.is_symlink() or path.is_file():

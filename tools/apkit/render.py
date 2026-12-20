@@ -35,7 +35,7 @@ def plugin_root_value(target: Target, plugin: Plugin) -> str:
     its scripts and MCP servers actually live on this machine.
     """
     raw = target.placeholders.get("plugin_root", ".")
-    return str(plugin.root) if raw == "{{SOURCE}}" else raw
+    return plugin.root.as_posix() if raw == "{{SOURCE}}" else raw  # "\" is an escape in TOML
 
 
 def point_at_shared_skills(plugin: Plugin, target: Target) -> Plugin:
@@ -46,7 +46,7 @@ def point_at_shared_skills(plugin: Plugin, target: Target) -> Plugin:
     """
     if target.placeholders.get("plugin_root") != "{{SOURCE}}":
         return plugin
-    folders = {s.name: str(s.path) for s in plugin.skills}
+    folders = {s.name: s.path.as_posix() for s in plugin.skills}
 
     def fix(value: Any) -> Any:
         if not isinstance(value, str):

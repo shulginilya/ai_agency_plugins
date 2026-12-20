@@ -229,6 +229,9 @@ def run(cwd: str, good: str, bad: str, command: str, setup: Optional[str], times
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):  # a command's output may hold what a Windows code page can't
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cwd", default=".", help="repository directory (default: .)")
     parser.add_argument("--good", help="a ref where the reproduction passes")

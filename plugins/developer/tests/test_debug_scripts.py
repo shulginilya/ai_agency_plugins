@@ -322,6 +322,19 @@ class BisectTest(unittest.TestCase):
             self.assertIn("line 499", done.stdout)
             self.assertNotIn("line 400\n", done.stdout)
 
+    def test_check_shows_any_output_on_a_console_that_is_not_utf8(self):
+        with temp_dir() as tmp:
+            repo, _, _ = self._repo_with_a_regression(tmp)
+            flaky, _ = self._alternating(repo)
+            script = repo / ".git" / "flaky.py"
+            text = script.read_text(encoding="utf-8")
+            script.write_text(text.replace("sys.exit(", "sys.stdout.buffer.write(b'\\xe2\\x9d\\xaf \\xff\\n'); sys.exit("),
+                              encoding="utf-8")
+            done = subprocess.run([sys.executable, str(BISECT), "--cwd", str(repo), "--check", "--cmd", flaky],
+                                  capture_output=True, check=False, env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+            self.assertEqual(done.returncode, 3, done.stderr)
+            self.assertIn("\u276f", done.stdout.decode("utf-8"))
+
     def test_check_names_a_command_that_does_not_exist(self):
         with temp_dir() as tmp:
             repo, _, _ = self._repo_with_a_regression(tmp)

@@ -136,7 +136,7 @@ class LedgerTest(InstallTestCase):
         self.assertTrue((commands / "ship.md").is_file())
         self.assertTrue((skills / "ship-change" / "SKILL.md").is_file())
         self.assertFalse((skills / "typescript-development").exists())
-        self.assertTrue(any("ship.md" in r and "kept" in r and "developer" in r for r in removed), removed)
+        self.assertTrue(any("ship.md" in r and "kept" in r and "reinstall developer" in r for r in removed), removed)
         install.uninstall(self.project, "developer")
         self.assertFalse((commands / "ship.md").exists())
         self.assertFalse((skills / "ship-change").exists())
