@@ -284,7 +284,7 @@ class WhoTest(unittest.TestCase):
             with self.subTest(path):
                 self.assertEqual(self.commands(path), ["/%s:implement" % name])
 
-    def test_a_folder_is_judged_by_the_code_below_it_when_it_has_none_itself(self):
+    def test_a_folder_is_judged_by_all_the_code_in_it(self):
         for name in ("package.json", "backend/Dockerfile", "backend/app/main.py", "backend/app/b.py",
                      "backend/static/one.js", "backend/node_modules/x/1.js", "backend/node_modules/x/2.js",
                      "backend/node_modules/x/3.js", "front/src/a.ts", "front/src/b.ts", "front/tools/c.py"):
@@ -297,7 +297,18 @@ class WhoTest(unittest.TestCase):
         for name in ("app/package.json", "app/vite.config.ts", "app/tool.py", "app/gen.py"):
             (self.repo / "app").mkdir(exist_ok=True)
             (self.repo / name).write_text("", encoding="utf-8")
-        self.assertEqual(self.commands("app"), ["/typescript-developer:implement"])
+        for name in ("v/package.json", "v/gen.py", "v/src/a.ts", "dj/package.json", "dj/pyproject.toml",
+                     "dj/manage.py", "dj/conftest.py", "dj/postcss.config.js", "ui/package.json", "ui/setup.py",
+                     "ui/a.ts", "ui/b.ts"):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text("", encoding="utf-8")
+        for name in ("v/lib/gen.py", "v/lib/gen2.py", "v/lib/ui/a.ts", "v/lib/ui/b.ts", "v/lib/ui/c.ts"):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text("", encoding="utf-8")
+        (self.repo / "fonts.py").write_text("", encoding="utf-8")
+        for name in ("app", "v", "v/lib", "ui", "."):
+            self.assertEqual(self.commands(name), ["/typescript-developer:implement"], name)
+        self.assertEqual(self.commands("dj"), ["/developer:implement"])  # a Python project with some tooling
         for name in ("backend/n.ipynb", "backend/new.pyi"):
             self.assertEqual(self.commands(name), ["/developer:implement"], name)
 
@@ -413,6 +424,14 @@ class WhoTest(unittest.TestCase):
         (repo / "api" / "long.ts").write_text("x", encoding="utf-8")
         git("add", "package.json", "api/long.ts")
         git("commit", "-qm", "ported")
+        ported = self.who(more=("--changed", "HEAD~1")).stdout.splitlines()
+        self.assertEqual(len(ported), 2, ported)  # the deleted Python project file, and the TypeScript that is left
+        self.assertTrue(ported[0].endswith(": api/pyproject.toml"), ported)
+        self.assertTrue(ported[1].endswith(": api/long.ts, package.json"), ported)
+        git("rm", "-qf", "package.json")
+        git("commit", "-qm", "no root package")
+        git("mv", "web", "site")
+        git("commit", "-qm", "a package renamed: its old paths were TypeScript too")
         self.assertEqual(self.commands(more=("--changed", "HEAD~1")), ["/typescript-developer:implement"])
         bad = self.who(more=("--changed", "nowhere"))
         self.assertEqual(bad.returncode, 2)

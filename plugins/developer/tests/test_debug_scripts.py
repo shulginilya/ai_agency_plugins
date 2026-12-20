@@ -278,19 +278,25 @@ class BisectTest(unittest.TestCase):
         return quoted(sys.executable, str(script)), count
 
     def test_run_prints_a_name_that_is_not_ascii_whatever_the_console(self):
+        for encoding in ("utf-8", "cp1252"):  # git's default, and one that only --encoding=UTF-8 undoes
+            with self.subTest(encoding):
+                self._prints_jose(encoding)
+
+    def _prints_jose(self, encoding):
         with temp_dir() as tmp:
             repo, good, command = self._repo_with_a_regression(tmp)
             (repo / "value.txt").write_text("ok\n", encoding="utf-8")
             base = commit(repo, "fixed")
             (repo / "value.txt").write_text("bug\n", encoding="utf-8")
             bad = commit(repo, "bad")
-            # the same commit by Jos\u00e9, its bytes written as a repository with another commit encoding has them
-            run(["git", "config", "i18n.commitEncoding", "cp1252"], cwd=repo)
+            # the same commit by Jos\u00e9, its bytes written in the repository's commit encoding
+            run(["git", "config", "i18n.commitEncoding", encoding], cwd=repo)
             tree = run(["git", "rev-parse", bad + "^{tree}"], cwd=repo).stdout.strip()
             who = "Jos\u00e9 <t@example.com> 1700000000 +0000"
-            raw = "tree %s\nparent %s\nauthor %s\ncommitter %s\nencoding cp1252\n\ncaf\u00e9\n" % (tree, base, who, who)
+            raw = "tree %s\nparent %s\nauthor %s\ncommitter %s\nencoding %s\n\ncaf\u00e9\n" % (
+                tree, base, who, who, encoding)
             made = subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], cwd=str(repo), check=True,
-                                  input=raw.encode("cp1252"), stdout=subprocess.PIPE).stdout.decode("ascii").strip()
+                                  input=raw.encode(encoding), stdout=subprocess.PIPE).stdout.decode("ascii").strip()
             run(["git", "reset", "-q", "--hard", made], cwd=repo)
             # what Windows does: text read and printed with the code page, not UTF-8
             shim = ("import locale, runpy, subprocess, sys\n"
