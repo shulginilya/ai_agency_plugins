@@ -23,7 +23,7 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 def shared_scripts(skill: str) -> Path:
     """A shared skill's scripts: beside this plugin's own skills once built, in _shared in the source."""
     built = PLUGIN_ROOT / "skills" / skill
-    return (built if built.is_dir() else PLUGIN_ROOT.parent / "_shared" / "skills" / skill) / "scripts"
+    return (built if (built / "SKILL.md").is_file() else PLUGIN_ROOT.parent / "_shared" / "skills" / skill) / "scripts"
 
 
 # One home for a rule: the check discovery lives in the skill, and is imported

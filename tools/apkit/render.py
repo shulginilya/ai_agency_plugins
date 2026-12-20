@@ -7,7 +7,9 @@ adding a harness that reuses an existing dialect costs zero Python.
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -34,6 +36,30 @@ def plugin_root_value(target: Target, plugin: Plugin) -> str:
     """
     raw = target.placeholders.get("plugin_root", ".")
     return str(plugin.root) if raw == "{{SOURCE}}" else raw
+
+
+def point_at_shared_skills(plugin: Plugin, target: Target) -> Plugin:
+    """The plugin as a loose target needs it: paths to a shared skill lead to the shared folder.
+
+    Those targets point {{PLUGIN_ROOT}} at the plugin's source, and a skill it
+    borrows is not there but in plugins/_shared/skills.
+    """
+    if target.placeholders.get("plugin_root") != "{{SOURCE}}":
+        return plugin
+    folders = {s.name: str(s.path) for s in plugin.skills}
+
+    def fix(value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        return re.sub(r"\{\{PLUGIN_ROOT\}\}/skills/([a-z0-9-]+)",
+                      lambda m: folders.get(m.group(1), m.group(0)), value)
+
+    def moved(items: List[Any]) -> List[Any]:
+        return [dataclasses.replace(item, body=fix(item.body), meta={k: fix(v) for k, v in item.meta.items()})
+                for item in items]
+
+    return dataclasses.replace(plugin, skills=moved(plugin.skills), commands=moved(plugin.commands),
+                               agents=moved(plugin.agents))
 
 
 def substitute(

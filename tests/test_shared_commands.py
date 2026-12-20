@@ -64,6 +64,16 @@ class FixtureTest(unittest.TestCase):
             self.assertIn(part, str(caught.exception).replace(os.sep, "/"))
 
 
+def broken_paths(root: Path) -> list:
+    """The script paths in a build's commands, agents and skills that are no file on this machine."""
+    out = []
+    for doc in (p for p in root.rglob("*") if p.suffix in (".md", ".toml") and p.name != "INSTALL.md"):
+        for path in re.findall(r"""(?:python |["`])((?:[A-Za-z]:)?[\\/][^"`\s]*?\.py)""", doc.read_text(encoding="utf-8")):
+            if not Path(path.replace("\\\\", "\\")).is_file():
+                out.append((doc.relative_to(root).as_posix(), path))
+    return out
+
+
 class LoadTest(FixtureTest):
     def test_a_listed_command_joins_the_plugins_own(self):
         plugin = self.load(shared_commands=["check"], shared_skills=["common"])
@@ -104,6 +114,17 @@ class LoadTest(FixtureTest):
         self.shared("run", "Run `python {{PLUGIN_ROOT}}/skills/common/scripts/go.py`.")
         self.refused("demo/plugin.json", "'run'", "'common'", shared_commands=["run"])
 
+    def test_a_shared_skill_its_skill_sends_the_reader_to_is_needed_too(self):
+        write(self.plugins / "_shared" / "skills" / "common" / "SKILL.md",
+              SKILL % "common" + "\nThen use the `deeper` skill, not the `elsewhere` skill.\n")
+        write(self.plugins / "_shared" / "skills" / "deeper" / "SKILL.md",
+              SKILL % "deeper" + "\nRun `python ../deepest/scripts/x.py`.\n")
+        write(self.plugins / "_shared" / "skills" / "deepest" / "SKILL.md",
+              SKILL % "deepest" + "\nBack to the `common` skill.\n")
+        self.refused("'check'", "'deeper'", shared_commands=["check"], shared_skills=["common"])
+        self.refused("'check'", "'deepest'", shared_commands=["check"], shared_skills=["common", "deeper"])
+        self.load(shared_commands=["check"], shared_skills=["common", "deeper", "deepest"])
+
     def test_the_plugins_own_skill_satisfies_a_shared_command(self):
         self.shared("talk", "Follow the `own` skill.")
         self.assertIn("talk", [c.name for c in self.load(shared_commands=["talk"]).commands])
@@ -139,6 +160,9 @@ class BuildTest(FixtureTest):
                 self.assertNotIn("{{PLUGIN_ROOT}}", text)
                 self.assertIn("skills/common/scripts/go.py", text)
                 self.assertTrue(list(result.root.rglob("common/scripts/go.py")))
+                if target.id != "claude-code":  # no bundle at run time: the path must work as it stands
+                    self.assertRegex(text, r"python [^`]*common[\\/]+scripts[\\/]+go\.py")
+                    self.assertEqual(broken_paths(result.root), [])
         self.assertGreaterEqual(emitted, 2)
 
     def test_the_source_only_key_does_not_reach_the_harness(self):
@@ -217,6 +241,21 @@ class DevelopersTest(unittest.TestCase):
                                           capture_output=True, text=True, check=False)
                     self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_every_path_works_on_the_targets_without_a_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for target in load_targets(ROOT / "targets"):
+                for name in DEVELOPERS:
+                    with self.subTest(target=target.id, plugin=name):
+                        if target.id != "claude-code":
+                            root = build(load_plugin(ROOT / "plugins" / name), target, Path(tmp)).root
+                            self.assertEqual(broken_paths(root), [])
+
+    def test_bisect_checks_its_verdict_at_both_ends(self):
+        for name, root in self.built.items():
+            text = (root / "commands" / "bisect.md").read_text(encoding="utf-8")
+            self.assertRegex(text, r'git_bisect\.py" --check --cmd', name)
+            self.assertRegex(" ".join(text.split()), r"good ref[^.]*`--check`[^.]*exit 0", name)
+
     def test_every_sibling_skill_path_exists_in_each_build(self):
         for name, root in self.built.items():
             for skill in (root / "skills").glob("*/SKILL.md"):
@@ -228,11 +267,13 @@ class DevelopersTest(unittest.TestCase):
         skills = {n: {p.name for p in (r / "skills").iterdir()} for n, r in self.built.items()}
         commands = {n: {p.stem for p in (r / "commands").glob("*.md")} for n, r in self.built.items()}
         texts = {p: p.read_text(encoding="utf-8") for p in (ROOT / "plugins/_shared/commands").glob("*.md")}
-        for skill in ("repo-checks", "ship-change", "merge-conflict-resolution", "regression-triage"):
+        listed = [set(json.loads((ROOT / "plugins" / n / "plugin.json").read_text(encoding="utf-8"))["shared_skills"])
+                  for n in DEVELOPERS]
+        for skill in sorted(set.intersection(*listed)):
             for p in (ROOT / "plugins/_shared/skills" / skill).rglob("*"):
                 if p.suffix in (".md", ".py"):
                     texts[p] = p.read_text(encoding="utf-8")
-        self.assertGreaterEqual(len(texts), 9)
+        self.assertGreaterEqual(len(texts), 11)
         only = {n: skills[n] - skills[o] for n, o in (DEVELOPERS, DEVELOPERS[::-1])}
         for path, text in texts.items():
             with self.subTest(file=path.relative_to(ROOT).as_posix()):
@@ -254,6 +295,40 @@ class DevelopersTest(unittest.TestCase):
                         done = subprocess.run([sys.executable, str(root / script)], input=json.dumps(sent) + "\n",
                                               capture_output=True, text=True, check=False, cwd=tmp)
                         self.assertIn("npm run test", done.stdout, done.stderr)
+
+
+    def test_the_server_reads_the_moved_regression_tools_from_the_source_and_the_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # the source as it is after an update: git left the moved skill's caches behind
+            plugins = Path(tmp) / "plugins"
+            ignore = shutil.ignore_patterns("__pycache__")
+            shutil.copytree(ROOT / "plugins" / "developer", plugins / "developer", ignore=ignore)
+            shutil.copytree(ROOT / "plugins" / "_shared", plugins / "_shared", ignore=ignore)
+            for skill in ("regression-triage", "repo-checks"):
+                write(plugins / "developer" / "skills" / skill / "scripts" / "__pycache__" / "x.pyc", "")
+            repo = Path(tmp) / "repo"
+            write(repo / "a.txt", "a\n")
+            write(repo / "package.json", json.dumps({"scripts": {"test": "vitest"}}))
+            for args in (("init", "-q"), ("add", "."), ("-c", "user.email=t@example.com", "-c", "user.name=T",
+                                                       "commit", "-q", "-m", "first commit")):
+                subprocess.run(["git", *args], cwd=repo, check=True)
+            calls = (("bug_playbook", {"topic": "bisect"}, "bisect"),
+                     ("change_history", {"cwd": str(repo), "path": "a.txt"}, "first commit"),
+                     ("verify_commands", {"cwd": str(repo)}, "npm run test"))
+            for root in (plugins / "developer", self.built["developer"]):
+                sent = "".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                                           "params": {"name": n, "arguments": a}}) + "\n"
+                               for i, (n, a, _) in enumerate(calls))
+                done = subprocess.run([sys.executable, str(root / "mcp" / "server.py")], input=sent,
+                                      capture_output=True, text=True, check=False)
+                for line, (name, _, said) in zip(done.stdout.splitlines() or [""], calls):
+                    with self.subTest(root=root.name, tool=name):
+                        result = json.loads(line or '{"result": {"isError": true}}')["result"]
+                        self.assertFalse(result["isError"], line + done.stderr)
+                        self.assertIn(said, result["content"][0]["text"])
+                hook = subprocess.run([sys.executable, str(root / "scripts" / "dev_context.py")], text=True,
+                                      input=json.dumps({"cwd": str(repo)}), capture_output=True, check=False)
+                self.assertIn("npm run test", hook.stdout)
 
 
 if __name__ == "__main__":

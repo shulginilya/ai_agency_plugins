@@ -6,7 +6,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from . import frontmatter
 
@@ -135,8 +135,23 @@ def _load_shared_skills(
     return loaded
 
 
-# How a command names a skill: by the path to it, or as "the `name` skill"
-SKILL_USE = re.compile(r"\{\{PLUGIN_ROOT\}\}/skills/([a-z0-9-]+)|`([a-z0-9-]+)`\s+skill\b")
+# How a text names a skill: by the path to it, from a sibling skill's folder, or as "the `name` skill"
+SKILL_USE = re.compile(r"\{\{PLUGIN_ROOT\}\}/skills/([a-z0-9-]+)|\.\./([a-z0-9-]+)/|`([a-z0-9-]+)`\s+skill\b")
+
+
+def _skills_used(text: str, shared_root: Path, skills: Dict[str, Skill]) -> Set[str]:
+    """The skills a shared command needs: those it names, and the shared ones their own text names in turn."""
+    used = {a or c for a, _, c in SKILL_USE.findall(text)} - {""}  # a command has no sibling folders
+    todo = list(used)
+    while todo:
+        skill = skills.get(todo.pop())
+        if skill is None or shared_root.resolve() not in skill.path.parents:
+            continue  # missing, or the plugin's own
+        for name in {a or b or c for a, b, c in SKILL_USE.findall(skill.body)} - used:
+            if (shared_root / name / SKILL_FILE).is_file():
+                used.add(name)
+                todo.append(name)
+    return used
 
 
 def _load_shared_commands(root: Path, manifest: Dict[str, Any], manifest_path: Path, plugin: Plugin) -> List[Doc]:
@@ -150,7 +165,7 @@ def _load_shared_commands(root: Path, manifest: Dict[str, Any], manifest_path: P
     if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
         raise SourceError("%s: 'shared_commands' must be a list of command names" % manifest_path)
     taken = {command.name for command in plugin.commands}
-    skills = {skill.name for skill in plugin.skills}
+    skills = {skill.name: skill for skill in plugin.skills}
     shared_root = root.parent / SHARED_DIR / "commands"
     available = {p.stem: p for p in shared_root.glob("*.md")}
     loaded = []
@@ -160,7 +175,7 @@ def _load_shared_commands(root: Path, manifest: Dict[str, Any], manifest_path: P
         if name not in available:
             raise SourceError("%s: shared command %r not found in %s" % (manifest_path, name, shared_root))
         doc = _load_doc(available[name])
-        missing = sorted({a or b for a, b in SKILL_USE.findall(doc.body)} - skills)
+        missing = sorted(_skills_used(doc.body, root.parent / SHARED_DIR / "skills", skills) - set(skills))
         if missing:
             raise SourceError("%s: shared command %r uses skills the plugin does not have: %s"
                               % (manifest_path, name, ", ".join(repr(s) for s in missing)))

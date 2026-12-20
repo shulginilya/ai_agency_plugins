@@ -29,7 +29,8 @@ Exit codes:
 With --check, which starts no bisect and moves no commit:
     0   every run passed
     1   every run failed (steady: this is the answer to bisect on at the bad ref)
-    2   the setup failed, the command could not be run, or bad usage
+    2   the setup failed, the shell could not run the command, or bad usage
+        (on Windows a command that does not exist is a 1: read the output shown)
     3   mixed: some runs passed and some failed
 """
 
@@ -42,7 +43,8 @@ import os
 import re
 import subprocess
 import sys
-from typing import Dict, List, Optional
+import tempfile
+from typing import Dict, List, Optional, Tuple
 
 LOCKFILES = [
     "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb",
@@ -71,30 +73,47 @@ def verdict(command: str, setup: Optional[str], times: int, cwd: str) -> int:
     return 0
 
 
-CANNOT_RUN = (126, 127)  # what a shell returns for a command it may not or cannot find to run
+CANNOT_RUN = (126, 127)  # what a POSIX shell returns for a command it can't run or find; cmd.exe returns 1
+SHOWN_LINES = 20
 
 
 def check(command: str, setup: Optional[str], times: int, cwd: str, as_json: bool) -> int:
-    """Run the verdict `times` times on the code as it is, and say whether it is steady."""
-    def quiet(cmd: str) -> int:
-        return subprocess.run(cmd, shell=True, cwd=cwd, check=False, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    """Run the verdict `times` times on the code as it is, and say whether it is steady.
 
-    if setup and quiet(setup) != 0:
-        sys.stderr.write("the setup command failed, so the verdict was not run\n")
-        return 2
-    failures = 0
-    for _ in range(times):
-        code = quiet(command)
-        if code in CANNOT_RUN:
-            sys.stderr.write("the verdict command could not be run (exit %d)\n" % code)
+    The end of the first failing run is shown: a typo fails every time too, and
+    only its message tells it from the bug.
+    """
+    def run_once(cmd: str) -> Tuple[int, str]:
+        # a file, not a pipe: a server the command leaves running must not keep us waiting
+        with tempfile.TemporaryFile() as out:
+            code = subprocess.run(cmd, shell=True, cwd=cwd, check=False, stdin=subprocess.DEVNULL,
+                                  stdout=out, stderr=subprocess.STDOUT).returncode
+            if code == 0:
+                return code, ""
+            out.seek(0)
+            lines = out.read().decode("utf-8", "replace").strip().splitlines()
+            return code, "\n".join(lines[-SHOWN_LINES:])
+
+    if setup:
+        code, output = run_once(setup)
+        if code != 0:
+            sys.stderr.write("the setup command failed, so the verdict was not run\n%s\n" % output)
             return 2
-        failures += code != 0
+    failures, shown = 0, ""
+    for _ in range(times):
+        code, output = run_once(command)
+        if code in CANNOT_RUN:
+            sys.stderr.write("the verdict command could not be run (exit %d)\n%s\n" % (code, output))
+            return 2
+        if code != 0:
+            shown = shown if failures else output
+            failures += 1
     name = {0: "passes", times: "fails"}.get(failures, "mixed")
     if as_json:
-        print(json.dumps({"verdict": name, "runs": times, "failures": failures}))
+        print(json.dumps({"verdict": name, "runs": times, "failures": failures, "output": shown}))
     elif failures:
         print("%s: failed %d of %d runs" % (name, failures, times))
+        print("\nthe end of the first failing run:\n%s" % (shown or "(it printed nothing)"))
     else:
         print("%s: passed %d of %d runs" % (name, times, times))
     return {"passes": 0, "fails": 1, "mixed": 3}[name]

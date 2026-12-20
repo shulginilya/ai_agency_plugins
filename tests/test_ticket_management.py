@@ -116,7 +116,9 @@ class CrewBundlesTest(unittest.TestCase):
             self.assertEqual(json.loads(result.stdout)["title"], "Demo")
 
     def test_developer_has_no_board_script_of_its_own(self):
-        self.assertFalse((ROOT / "plugins" / "developer" / "skills" / "ship-change" / "scripts" / "board.py").exists())
+        scripts = ROOT / "plugins" / "_shared" / "skills" / "ship-change" / "scripts"
+        self.assertTrue((scripts / "ship_check.py").is_file())
+        self.assertFalse((scripts / "board.py").exists())
 
 
 class PlanTest(unittest.TestCase):

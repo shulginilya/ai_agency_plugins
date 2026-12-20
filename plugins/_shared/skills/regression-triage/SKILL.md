@@ -39,7 +39,9 @@ python scripts/git_bisect.py --check --cmd "npm test -- cart.total" --times 5
 ```
 
 Exit 0 means every run passed, 1 every run failed, 3 a mix, and 2 that the
-command could not be run. It moves no commit, so a dirty tree is fine.
+command could not be run. It shows the end of the first failing run. Read it: a
+mistyped command fails every time too. It moves no commit, so a dirty tree is
+fine, and `--cwd` points it at another checkout.
 
 Requirements the verdict command must meet:
 

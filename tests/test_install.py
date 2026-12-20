@@ -125,6 +125,22 @@ class PlanTest(InstallTestCase):
 
 
 class LedgerTest(InstallTestCase):
+    def test_uninstall_keeps_what_another_installed_plugin_shares(self):
+        target = self.targets["cursor"]
+        for name in ("developer", "typescript-developer"):
+            self.plugin = load_plugin(ROOT / "plugins" / name)
+            actions = self.install("cursor")
+            install.record(self.project, name, target.id, "project", actions)
+        commands, skills = self.project / ".cursor" / "commands", self.project / ".cursor" / "skills"
+        removed = install.uninstall(self.project, "typescript-developer")
+        self.assertTrue((commands / "ship.md").is_file())
+        self.assertTrue((skills / "ship-change" / "SKILL.md").is_file())
+        self.assertFalse((skills / "typescript-development").exists())
+        self.assertTrue(any("ship.md" in r and "kept" in r and "developer" in r for r in removed), removed)
+        install.uninstall(self.project, "developer")
+        self.assertFalse((commands / "ship.md").exists())
+        self.assertFalse((skills / "ship-change").exists())
+
     def test_uninstall_removes_what_install_recorded(self):
         ledger_root = self.project
         actions = self.install("agents")

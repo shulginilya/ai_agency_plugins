@@ -272,6 +272,7 @@ class BisectTest(unittest.TestCase):
         script = repo / ".git" / "flaky.py"
         script.write_text("import pathlib, sys\np = pathlib.Path(%r)\n"
                           "n = int(p.read_text()) if p.exists() else 0\np.write_text(str(n + 1))\n"
+                          "print('run', n + 1, 'failed' if n %% 2 else 'passed')\n"
                           "sys.exit(n %% 2)\n" % str(count), encoding="utf-8")
         return quoted(sys.executable, str(script)), count
 
@@ -300,8 +301,33 @@ class BisectTest(unittest.TestCase):
             repo, _, _ = self._repo_with_a_regression(tmp)
             flaky, count = self._alternating(repo)
             done = self._check(repo, flaky, "--times", "4", "--json")
-            self.assertEqual(json.loads(done.stdout), {"verdict": "mixed", "runs": 4, "failures": 2})
+            self.assertEqual(json.loads(done.stdout),
+                             {"verdict": "mixed", "runs": 4, "failures": 2, "output": "run 2 failed"})
             self.assertEqual(count.read_text(), "4")
+
+    def test_check_runs_in_the_folder_it_is_given(self):
+        with temp_dir() as tmp:
+            repo, _, command = self._repo_with_a_regression(tmp)
+            (repo / "value.txt").write_text("ok\n", encoding="utf-8")  # in any other folder the file is missing
+            self.assertEqual(self._check(repo, command).returncode, 0)
+
+    def test_check_shows_the_end_of_the_first_failing_run(self):
+        with temp_dir() as tmp:
+            repo, _, _ = self._repo_with_a_regression(tmp)
+            done = self._check(repo, quoted(sys.executable, "-m", "no_such_module_xyz"))
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("No module named no_such_module_xyz", done.stdout)
+            noisy = quoted(sys.executable, "-c", "[print('line', i) for i in range(500)]; raise SystemExit(1)")
+            done = self._check(repo, noisy)
+            self.assertIn("line 499", done.stdout)
+            self.assertNotIn("line 400\n", done.stdout)
+
+    def test_check_names_a_command_that_does_not_exist(self):
+        with temp_dir() as tmp:
+            repo, _, _ = self._repo_with_a_regression(tmp)
+            done = self._check(repo, "no-such-command-xyz --now")
+            self.assertEqual(done.returncode, 1 if os.name == "nt" else 2)  # cmd.exe has no code of its own for it
+            self.assertIn("no-such-command-xyz", done.stdout + done.stderr)
 
     def test_check_tells_a_command_that_cannot_run_or_set_up_from_a_failing_one(self):
         with temp_dir() as tmp:

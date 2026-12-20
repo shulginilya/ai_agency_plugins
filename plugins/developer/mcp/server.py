@@ -35,9 +35,10 @@ SKILL_ROOT = PLUGIN_ROOT / "skills"
 
 
 def shared_skill(skill: str) -> Path:
-    """A shared skill's folder: beside this plugin's own skills once built, in _shared in the source."""
+    """A shared skill's folder: beside this plugin's own skills once built, in _shared in the source
+    (where git may have left a folder of caches behind)."""
     built = PLUGIN_ROOT / "skills" / skill
-    return built if built.is_dir() else PLUGIN_ROOT.parent / "_shared" / "skills" / skill
+    return built if (built / "SKILL.md").is_file() else PLUGIN_ROOT.parent / "_shared" / "skills" / skill
 
 
 sys.path.insert(0, str(shared_skill("repo-checks") / "scripts"))

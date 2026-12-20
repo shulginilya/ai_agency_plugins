@@ -39,6 +39,7 @@ def build(plugin: Plugin, target: Target, dist_root: Path) -> BuildResult:
 
     result = BuildResult(target=target, plugin=plugin, root=dest_root)
     plugin_root = render.plugin_root_value(target, plugin)
+    plugin = render.point_at_shared_skills(plugin, target)
     emitted: Dict[str, bool] = {}
     override = plugin.target_override(target.id)
 
