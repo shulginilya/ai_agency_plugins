@@ -84,7 +84,7 @@
         "ref": "dist"
       },
       "description": "The development loop end to end, test-first: implement a feature in red-green-refactor slices, refactor without changing behaviour, diagnose a bug to its proved root cause, fix it with the failing test first, bisect a regression to its commit, run the repo's checks, ship it as a ticket, branch and PR, and, when asked, rebase a PR to clear its conflicts. Use when asked to implement, refactor, debug, fix a failing or flaky test, find what broke, open a PR, or resolve its merge conflicts.",
-      "version": "0.7.2",
+      "version": "0.8.0",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -107,7 +107,7 @@
         "ref": "dist"
       },
       "description": "CI/CD for the crew: sets up GitHub Actions that run a repo's own checks and triages failing runs to a cause and an owner. PR review links (previews) are paused for now. Never handles secret values. Use when asked to set up CI or CI/CD, fix a workflow, or find why CI is red.",
-      "version": "0.3.1",
+      "version": "0.3.2",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -313,8 +313,8 @@
         "path": "claude-code/typescript-developer",
         "ref": "dist"
       },
-      "description": "A developer for Node.js, TypeScript, React, Next.js, Vercel and eve: reads the project's stack and checks first, builds test-first to the best-practice checklists that apply, diagnoses bugs against the stack's bug classes and fixes them test-first, refactors in compiler-checked steps, and flags suppressions an edit adds. Use when asked to implement, fix, debug or refactor in a Node.js service, a TypeScript library, a React or Next.js app, a Vercel deployment or an eve agent.",
-      "version": "0.2.0",
+      "description": "A developer for Node.js, TypeScript, React, Next.js, Vercel and eve: reads the stack and checks first, builds test-first to the best-practice checklists that apply, diagnoses bugs by the stack's bug classes and fixes them test-first, refactors in compiler-checked steps, flags suppressions, and ships it as a ticket and PR. Use when asked to implement, fix, debug, refactor or ship in a Node.js service, a TypeScript library, a React or Next.js app, a Vercel deployment or an eve agent.",
+      "version": "0.3.0",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
