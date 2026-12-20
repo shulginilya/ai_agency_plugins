@@ -39,7 +39,7 @@
         "ref": "dist"
       },
       "description": "The crew's workflow, owned by no role: in a GitHub repository with a crew board it points every session at the crew-workflow skill (each step through its crew command, no asking until In approval, stops at In approval, starts QA when the Captain moves a card to QA, stops at Ready for Merge, moves merged tickets to Done); in one without, the session offers to create the board. Also creates crew boards. Use when asked to do, work or ship a ticket, pick up the next issue, or create a project board.",
-      "version": "0.8.0",
+      "version": "0.9.0",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -197,8 +197,8 @@
         "path": "claude-code/postgres",
         "ref": "dist"
       },
-      "description": "A PostgreSQL layer for the agency's Neon database that any plugin can use: one safe connection (TLS, passwords never shown), its own driver, and migrations that give each plugin its own schema. Its registry holds the crew's skills, agents, roles and crew, readable through MCP tools and shared as JSON files. Needs no other plugin. Use when the user asks to set up the Postgres layer, load the registry, look something up in it, export or import a crew, or run a plugin's migrations.",
-      "version": "0.5.3",
+      "description": "A PostgreSQL layer for the agency's Neon database that any plugin can use: one safe connection (TLS, passwords never shown), its own driver, and migrations that give each plugin its own schema. Its registry holds the agency's skills, agents, roles, members and crews, readable through MCP tools and shared as JSON files. Needs no other plugin. Use when the user asks to set up the Postgres layer, load the registry, look something up in it, export or import a crew, or run a plugin's migrations.",
+      "version": "0.6.0",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
