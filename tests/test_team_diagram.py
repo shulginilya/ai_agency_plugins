@@ -98,30 +98,24 @@ class RoutingTest(unittest.TestCase):
             self.assertTrue(routes.get(name), f"crew-workflow routes no work to {name}")
 
 
-class CaptainPluginRoutingTest(unittest.TestCase):
-    """A Captain plugin the crew uses when installed (typescript-developer, #240)."""
+class SpecialistTest(unittest.TestCase):
+    """A specialist on the default crew shares its role with the general member (typescript-developer, #281)."""
 
     def setUp(self):
         td.warnings.clear()
 
-    def test_the_real_skill_routes_the_typescript_stack(self):
-        routes = td.routing(td.CREW_SKILL)
-        self.assertEqual(routes.get("typescript-developer"), ["TypeScript stack"])
-        self.assertNotIn("TypeScript stack", routes["developer"])
-
-    def test_the_model_marks_routed_captain_plugins(self):
+    def test_the_model_marks_the_specialists_of_the_default_crew(self):
         model = td.load(CREW / "team.json")
         self.assertIn("typescript-developer", model["captain_only"])
-        self.assertEqual(model["captain_routed"], {"typescript-developer": ["TypeScript stack"]})
+        self.assertEqual(model["specialists"], {"typescript-developer": "Developer, typescript"})
         self.assertEqual(td.warnings, [])
 
-    def test_the_diagram_no_longer_says_no_work_goes_to_it(self):
+    def test_the_diagram_names_them_with_their_role(self):
         result, drawio = generate("--strict")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("routes no ticket work to them.", drawio)
-        self.assertIn("typescript-developer (when installed: TypeScript stack)", drawio)
+        self.assertIn("typescript-developer (when installed: Developer, typescript)", drawio)
 
-    def test_a_routed_command_the_captain_plugin_lacks_is_drift(self):
+    def test_a_routed_command_a_plugin_outside_the_crew_lacks_is_drift(self):
         with tempfile.TemporaryDirectory() as tmp:
             skill = Path(tmp) / "SKILL.md"
             skill.write_text(RoutingTest.SKILL.replace(

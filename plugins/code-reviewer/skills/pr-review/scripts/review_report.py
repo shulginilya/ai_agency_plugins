@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Turn recorded review findings into a verdict, approve or request changes, and the PR review body that says so.
 
-    review_report.py findings.json [--commit SHA] [--round N] [--captain LOGIN] [--skip-approval] [--json]
+    review_report.py findings.json [--commit SHA] [--round N] [--captain LOGIN] [--skip-approval] [--no-move] [--json]
 
 findings.json:
 
@@ -34,7 +34,10 @@ reviewed commit, which pr_scope.py reads to tell a re-review from an
 up-to-date one. An approved ticket moves to In approval, for the Captain's own
 code review, or straight to QA when it is labelled skip_approval
 (`--skip-approval`, or "skip_approval": true in the file); a
-ticket with changes requested moves back to In progress.
+ticket with changes requested moves back to In progress. `--no-move` is for a
+PR with a second reviewer: the body then says the card moves on both verdicts,
+instead of naming a move this review does not make. A stop reads the same either
+way: it is the strictest verdict, so it counts whatever the other one says.
 
 Standard library only. Exit status: 0 approve, 1 request changes, 2 bad input, 3 stop.
 """
@@ -156,6 +159,9 @@ def render(result: Dict[str, Any]) -> str:
                  % (result.get("commit") or "unknown", result["round"], ", ".join(result["passes"])))
     if result["verdict"] == "stop":
         lines.append("Moving the ticket to **Ready**. The review loop stops here until the Captain picks it up.")
+    elif result.get("no_move"):
+        lines.append("A second reviewer reads this commit too: the ticket moves once both verdicts are in, "
+                     "and the stricter one counts.")
     elif result["verdict"] == "request-changes":
         lines.append("Moving the ticket to **%s**: fix the blockers and majors below, push to this PR, "
                      "and it is reviewed again." % result["move_to"])
@@ -193,6 +199,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--captain", help="the Captain's GitHub login, @mentioned on a stop; overrides findings.json captain")
     parser.add_argument("--skip-approval", action="store_true",
                         help="the ticket is labelled %s: an approve moves it to QA" % SKIP_APPROVAL)
+    parser.add_argument("--no-move", action="store_true",
+                        help="a second reviewer reads this commit: name no card move in the review")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
@@ -210,7 +218,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     except (OSError, ValueError, ReportError) as exc:
         print("review_report: %s" % exc, file=sys.stderr)
         return 2
-    result = judge(data)
+    result = dict(judge(data), no_move=args.no_move)
     print(json.dumps(result, indent=2, ensure_ascii=False) if args.json else render(result), end="" if not args.json else "\n")
     return EXIT[result["verdict"]]
 

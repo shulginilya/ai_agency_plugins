@@ -1,13 +1,32 @@
 {
   "name": "typescript-developer",
   "displayName": "TypeScript Developer",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "A developer for Node.js, TypeScript, React, Next.js, Vercel and eve: reads the stack and checks first, builds test-first to the best-practice checklists that apply, diagnoses bugs by the stack's bug classes and fixes them test-first, refactors in compiler-checked steps, flags suppressions, and ships it as a ticket and PR. Use when asked to implement, fix, debug, refactor or ship in a Node.js service, a TypeScript library, a React or Next.js app, a Vercel deployment or an eve agent.",
   "author": {
     "name": "Ilya Shulgin",
     "email": "ishulgin8@gmail.com"
   },
   "license": "MIT",
+  "crew": {
+    "role": "developer",
+    "specialty": "typescript",
+    "files": ["package.json"],
+    "code": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
+    "on_default_crew": true,
+    "steps": {
+      "bisect": "/typescript-developer:bisect",
+      "diagnose": "/typescript-developer:diagnose",
+      "fix": "/typescript-developer:fix",
+      "implement": "/typescript-developer:implement",
+      "refactor": "/typescript-developer:refactor",
+      "resolve-conflicts": "/typescript-developer:resolve-conflicts",
+      "ship": "/typescript-developer:ship",
+      "tdd": "/typescript-developer:tdd",
+      "verify": "/typescript-developer:verify"
+    },
+    "moves_cards": true
+  },
   "shared_skills": ["merge-conflict-resolution", "regression-triage", "repo-checks", "ship-change", "test-driven-development", "ticket-management"],
   "shared_commands": ["bisect", "resolve-conflicts", "ship", "tdd", "verify"],
   "homepage": "https://github.com/shulginilya/ai_agency_plugins",

@@ -43,6 +43,21 @@ class VerdictTest(unittest.TestCase):
             self.assertEqual(result["move_to"], "In progress")
             self.assertEqual(result["findings"][0]["severity"], severity, "most severe first")
 
+    def test_no_move_names_no_card_move_except_on_a_stop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "findings.json"
+            for found, more, code in ((finding("minor"), (), 0), (finding("major"), (), 1),
+                                      (finding("minor"), ("--round", "4"), 3)):
+                with self.subTest(code=code):
+                    path.write_text(json.dumps(findings(found)), encoding="utf-8")
+                    result = subprocess.run([sys.executable, str(REPORT), str(path), "--no-move", *more],
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+                    text = result.stdout.decode("utf-8")
+                    self.assertEqual(result.returncode, code)
+                    self.assertEqual("Moving the ticket" in text, code == 3)
+                    self.assertEqual("once both verdicts are in" in text, code != 3)
+                    self.assertIn("code-review:verdict", text)
+
     def test_minor_and_nit_approve_into_in_approval(self):
         result = review_report.judge(review_report.load(findings(finding("minor"), finding("nit", failure=""))))
         self.assertEqual(result["verdict"], "approve")

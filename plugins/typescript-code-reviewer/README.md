@@ -6,8 +6,9 @@ already green, so it looks for where the types and the run-time values part
 ways, and for the React and Node.js defects no compiler checks. Every finding
 carries a concrete failure scenario, and the verdict follows fixed rules.
 
-It is a Captain plugin, not a crew role: the crew's `code-reviewer` stays the
-reviewer in the ticket flow. It never edits code, pushes, files tickets or
+The crew's `code-reviewer` is the reviewer in the ticket flow. A repository can add
+this one beside it for TypeScript code (`/crew:add-member
+typescript-code-reviewer`), or in its place (`--only`). It never edits code, pushes, files tickets or
 moves board cards. Installing dependencies and running a repo's checks run
 the change's code, so for a pull request from a fork or from another author
 it asks first.

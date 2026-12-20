@@ -34,18 +34,22 @@ A plugin that can take a crew role declares it in its `plugin.json`:
 ```
 
 for the role's default member (every key of `crew` in `team.json` but `crew`
-itself), or, for a plugin that can replace a role in a repository:
+itself), or, for a plugin that can take a role beside that member or in its place:
 
 ```json
 "crew": {"role": "code-reviewer",
+         "specialty": "typescript", "files": ["package.json"], "code": [".ts", ".js"],
          "steps": {"review": "/typescript-code-reviewer:review <PR> --post"},
          "moves_cards": false}
 ```
 
-A default member's steps are its own commands. A replacement maps some of them
-to its own commands (a step it doesn't map is skipped where it is on the crew)
+A default member's steps are its own commands. Another member maps some of them
+to its own commands (a step no member maps is skipped where it is on the crew)
 and says whether it moves the board cards the default would; when it doesn't,
-the session makes those moves on its verdict. Then run
+the session makes those moves on its verdict. `specialty` (`general` when left out)
+says which work it takes: code whose nearest project file is one of `files`, in the
+languages of `code` (any when left out). `"on_default_crew": true` puts it on the
+role in every repository that doesn't say otherwise. Then run
 `python integrations/crew/members.py`, which compiles every declaration into
 `plugins/_shared/skills/crew-workflow/scripts/members.json`, the catalogue the
 crew plugin's `/crew:add-member` reads. `tests/test_crew_members.py` fails when
@@ -80,6 +84,6 @@ done
 
 Install Captain-only plugins (every other plugin under `plugins/`) the same way when
 you want them in your own sessions. They are not part of the crew, and the
-crew-workflow skill routes no ticket work to them, with one exception: when
-`typescript-developer` is installed, its implement, diagnose, fix and refactor
-commands take the place of the developer's on a Node.js package.
+crew-workflow skill routes no ticket work to them, with one exception:
+`typescript-developer` shares the developer role on the default crew, so where it is
+installed it takes TypeScript and JavaScript code.

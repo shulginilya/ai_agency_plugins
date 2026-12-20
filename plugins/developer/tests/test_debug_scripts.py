@@ -60,6 +60,7 @@ def init_repo(path: Path) -> None:
     run(["git", "init", "-q"], cwd=path)
     run(["git", "config", "user.email", "t@example.com"], cwd=path)
     run(["git", "config", "user.name", "Test"], cwd=path)
+    run(["git", "config", "commit.gpgsign", "false"], cwd=path)
 
 
 def commit(path: Path, message: str) -> str:
@@ -275,6 +276,44 @@ class BisectTest(unittest.TestCase):
                           "print('run', n + 1, 'failed' if n %% 2 else 'passed')\n"
                           "sys.exit(n %% 2)\n" % str(count), encoding="utf-8")
         return quoted(sys.executable, str(script)), count
+
+    def test_run_prints_a_name_that_is_not_ascii_whatever_the_console(self):
+        for encoding in ("utf-8", "cp1252"):  # git's default, and one that only --encoding=UTF-8 undoes
+            with self.subTest(encoding):
+                self._prints_jose(encoding)
+
+    def _prints_jose(self, encoding):
+        with temp_dir() as tmp:
+            repo, good, command = self._repo_with_a_regression(tmp)
+            (repo / "value.txt").write_text("ok\n", encoding="utf-8")
+            base = commit(repo, "fixed")
+            (repo / "value.txt").write_text("bug\n", encoding="utf-8")
+            bad = commit(repo, "bad")
+            # the same commit by Jos\u00e9, its bytes written in the repository's commit encoding
+            run(["git", "config", "i18n.commitEncoding", encoding], cwd=repo)
+            tree = run(["git", "rev-parse", bad + "^{tree}"], cwd=repo).stdout.strip()
+            who = "Jos\u00e9 <t@example.com> 1700000000 +0000"
+            raw = "tree %s\nparent %s\nauthor %s\ncommitter %s\nencoding %s\n\ncaf\u00e9\n" % (
+                tree, base, who, who, encoding)
+            made = subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], cwd=str(repo), check=True,
+                                  input=raw.encode(encoding), stdout=subprocess.PIPE).stdout.decode("ascii").strip()
+            run(["git", "reset", "-q", "--hard", made], cwd=repo)
+            # what Windows does: text read and printed with the code page, not UTF-8
+            shim = ("import locale, runpy, subprocess, sys\n"
+                    "real = subprocess.Popen.__init__\n"
+                    "def init(self, *a, **k):\n"
+                    "    if (k.get('text') or k.get('universal_newlines')) and not k.get('encoding'):\n"
+                    "        k['encoding'] = 'cp1252'\n"
+                    "    real(self, *a, **k)\n"
+                    "subprocess.Popen.__init__ = init\n"
+                    "sys.argv = sys.argv[1:]\n"
+                    "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+            result = subprocess.run([sys.executable, "-c", shim, str(BISECT), "--cwd", str(repo), "--good", base,
+                                     "--cmd", command, "--run"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    check=False, env=dict(os.environ, PYTHONIOENCODING="cp1252"))
+        out = result.stdout.decode("utf-8")
+        self.assertIn("Jos\u00e9", out, result.stderr)
+        self.assertIn("caf\u00e9", out)
 
     def test_check_says_whether_the_verdict_is_steady_and_changes_nothing(self):
         with temp_dir() as tmp:

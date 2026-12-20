@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PLUGIN = Path(__file__).resolve().parent.parent
 SCRIPTS = PLUGIN.parent / "_shared" / "skills" / "crew-workflow" / "scripts"
@@ -17,6 +19,7 @@ sys.path.insert(0, str(SCRIPTS))
 import roster  # noqa: E402
 
 ROLES = ["developer", "designer", "scrum-master", "qa", "devops", "code-reviewer"]
+DEFAULT = {**{r: [r] for r in ROLES}, "developer": ["developer", "typescript-developer"]}
 
 
 class RosterTest(unittest.TestCase):
@@ -37,11 +40,12 @@ class RosterTest(unittest.TestCase):
         return json.loads(self.config.read_text(encoding="utf-8"))
 
     def test_without_a_config_the_default_crew_applies(self):
-        self.assertEqual(roster.effective(roster.load_members(), {}), {r: r for r in ROLES})
+        self.assertEqual(roster.effective(roster.load_members(), {}), DEFAULT)
         result = self.cli("show")
         self.assertEqual(result.returncode, 0, result.stderr)
         for role in ROLES:
-            self.assertIn("| %s | %s |" % (role, role), result.stdout)
+            self.assertIn("| %s | %s | general |" % (role, role), result.stdout)
+        self.assertIn("| developer | typescript-developer | typescript |", result.stdout)
         self.assertIsNone(roster.roster_line(self.repo))
         self.assertFalse(self.config.exists())
 
@@ -49,7 +53,7 @@ class RosterTest(unittest.TestCase):
         result = self.cli("remove", "designer")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.saved(), {"roles": {"designer": "off"}})
-        self.assertIn("| designer | off |", self.cli("show").stdout)
+        self.assertIn("| designer | off | - |", self.cli("show").stdout)
         self.assertIn("designer is off", roster.roster_line(self.repo))
 
     def test_any_role_can_be_removed_including_developer(self):
@@ -57,8 +61,8 @@ class RosterTest(unittest.TestCase):
             self.assertEqual(self.cli("remove", role).returncode, 0, role)
         self.assertEqual(self.saved()["roles"], {r: "off" for r in ROLES})
 
-    def test_add_member_replaces_a_role_and_names_its_commands(self):
-        result = self.cli("add", "typescript-code-reviewer")
+    def test_add_member_only_replaces_a_role_and_names_its_commands(self):
+        result = self.cli("add", "typescript-code-reviewer", "--only")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.saved(), {"roles": {"code-reviewer": "typescript-code-reviewer"}})
         line = roster.roster_line(self.repo)
@@ -68,8 +72,8 @@ class RosterTest(unittest.TestCase):
 
     def test_adding_the_default_back_drops_the_role_from_the_config(self):
         self.cli("remove", "designer")
-        self.cli("add", "typescript-code-reviewer")
-        self.assertEqual(self.cli("add", "code-reviewer").returncode, 0)
+        self.cli("add", "typescript-code-reviewer", "--only")
+        self.assertEqual(self.cli("add", "code-reviewer", "--only").returncode, 0)
         self.assertEqual(self.saved(), {"roles": {"designer": "off"}})
         self.assertEqual(self.cli("add", "designer", "--role", "designer").returncode, 0)
         self.assertEqual(self.saved(), {"roles": {}})
@@ -80,7 +84,7 @@ class RosterTest(unittest.TestCase):
         before = self.config.read_text(encoding="utf-8")
         for args, why in ((("add", "notes"), "notes declares no crew role"),
                           (("add", "typescript-code-reviewer", "--role", "qa"), "fills code-reviewer, not qa"),
-                          (("remove", "tester"), "no crew role 'tester'")):
+                          (("remove", "tester"), "no crew role or member 'tester'")):
             with self.subTest(args=args):
                 result = self.cli(*args)
                 self.assertEqual(result.returncode, 1, result.stdout)
@@ -103,7 +107,7 @@ class RosterTest(unittest.TestCase):
         self.config.write_text(json.dumps({"roles": {"qa": "notes", "designer": "off"}}), encoding="utf-8")
         members = roster.load_members()
         config, problems = roster.read_config(self.repo)
-        self.assertEqual(roster.effective(members, config)["qa"], "qa")
+        self.assertEqual(roster.effective(members, config)["qa"], ["qa"])
         line = roster.roster_line(self.repo)
         self.assertIn("qa names notes", line)
         self.assertIn("designer is off", line)
@@ -116,11 +120,397 @@ class RosterTest(unittest.TestCase):
         self.assertEqual(roster.step_command(members, ts, "code-reviewer", "review"),
                          "/typescript-code-reviewer:review <PR> --post")
 
+    def test_a_second_member_joins_and_leaves_a_role(self):
+        result = self.cli("add", "typescript-code-reviewer")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        both = ["code-reviewer", "typescript-code-reviewer"]
+        self.assertEqual(self.saved(), {"roles": {"code-reviewer": both}})
+        line = roster.roster_line(self.repo)
+        self.assertIn("code-reviewer is code-reviewer", line)
+        self.assertIn("and typescript-code-reviewer", line)
+        self.assertIn("| code-reviewer | typescript-code-reviewer | typescript |", self.cli("show").stdout)
+        self.assertEqual(self.cli("remove", "typescript-code-reviewer").returncode, 0)
+        self.assertEqual(self.saved(), {"roles": {}})
+
+    def test_a_replaced_role_takes_its_general_member_back_beside_the_replacement(self):
+        self.cli("add", "typescript-code-reviewer", "--only")
+        self.assertEqual(self.cli("add", "code-reviewer").returncode, 0)
+        self.assertEqual(self.saved()["roles"]["code-reviewer"], ["code-reviewer", "typescript-code-reviewer"])
+
+    def test_a_repository_can_turn_the_typescript_developer_off(self):
+        self.assertEqual(self.cli("remove", "typescript-developer").returncode, 0)
+        self.assertEqual(self.saved(), {"roles": {"developer": ["developer"]}})
+        members = roster.load_members()
+        config, _ = roster.read_config(self.repo)
+        self.assertEqual(roster.effective(members, config)["developer"], ["developer"])
+        self.assertIn("developer is developer (", roster.roster_line(self.repo))
+        self.assertEqual(self.cli("add", "typescript-developer").returncode, 0)
+        self.assertEqual(self.saved(), {"roles": {}})
+
+    def test_an_off_role_gets_only_the_member_added_or_its_default_crew_back(self):
+        self.cli("remove", "developer")
+        self.assertEqual(self.cli("add", "typescript-developer").returncode, 0)
+        self.assertEqual(self.saved(), {"roles": {"developer": "typescript-developer"}})
+        self.cli("remove", "developer")
+        self.assertEqual(self.cli("add", "developer").returncode, 0)
+        self.assertEqual(self.saved(), {"roles": {}})
+
+    def test_removing_the_last_member_turns_the_role_off(self):
+        self.cli("add", "typescript-code-reviewer", "--only")
+        self.assertEqual(self.cli("remove", "typescript-code-reviewer").returncode, 0)
+        self.assertEqual(self.saved(), {"roles": {"code-reviewer": "off"}})
+
+    def test_removing_a_member_that_is_not_on_the_crew_changes_nothing(self):
+        result = self.cli("remove", "typescript-code-reviewer")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("is not on this crew", result.stderr)
+        self.assertFalse(self.config.exists())
+
+    def test_removing_a_role_named_like_its_member_says_how_to_remove_only_the_member(self):
+        result = self.cli("remove", "developer")
+        self.assertIn("developer is off", result.stdout)
+        self.assertIn("add typescript-developer --only", result.stdout)
+
+    def _config(self, value):
+        self.config.parent.mkdir(exist_ok=True)
+        self.config.write_text(json.dumps({"roles": value}), encoding="utf-8")
+        config, error = roster.read_config(self.repo)
+        self.assertIsNone(error)
+        return config
+
+    def test_the_old_forms_give_the_same_crew_as_before(self):
+        members = roster.load_members()
+        for value, crew in (("typescript-code-reviewer", ["typescript-code-reviewer"]),
+                            ("code-reviewer", ["code-reviewer"]), ("off", [])):
+            with self.subTest(value):
+                self.assertEqual(roster.effective(members, self._config({"code-reviewer": value}))["code-reviewer"],
+                                 crew)
+        # "developer" was the default before too, the Node.js routing included; a list is taken as written
+        self.assertEqual(roster.effective(members, self._config({"developer": "developer"})), DEFAULT)
+        self.assertIsNone(roster.roster_line(self.repo))
+
+    def test_a_list_that_cannot_stand_is_named_and_the_default_applies(self):
+        members = roster.load_members()
+        for value in ([], ["developer", "notes"], ["developer", "developer"], ["off"]):
+            with self.subTest(value):
+                self.assertEqual(roster.effective(members, self._config({"developer": value})), DEFAULT)
+                self.assertIn("developer", roster.roster_line(self.repo))
+                self.assertIn("default", roster.roster_line(self.repo))
+
+    def test_the_line_says_why_an_entry_cannot_stand_and_who_moves_cards(self):
+        self._config({"developer": ["developer", "developer"]})
+        self.assertIn("two members with the same specialty", roster.roster_line(self.repo))
+        self._config({"developer": ["developer", "notes"]})
+        self.assertIn("which can't fill it", roster.roster_line(self.repo))
+        self._config({"developer": "typescript-developer"})
+        self.assertIn("moves its cards", roster.roster_line(self.repo))
+        self._config({"code-reviewer": ["code-reviewer", "typescript-code-reviewer"]})
+        general, ts = roster.roster_line(self.repo).split(" and typescript-code-reviewer")
+        self.assertIn("moves its cards", general)
+        self.assertIn("moves no cards", ts)
+
+    def test_adding_a_default_member_repairs_an_entry_that_cannot_stand(self):
+        for value in ("notes", [], ["qa", "notes"]):
+            with self.subTest(value):
+                self._config({"qa": value})
+                self.assertEqual(self.cli("add", "qa").returncode, 0)
+                self.assertEqual(self.saved(), {"roles": {}})
+
+    def test_two_members_with_one_specialty_are_refused(self):
+        members = roster.load_members()
+        members["plugins"]["other-ts"] = dict(members["plugins"]["typescript-developer"])
+        config, error = roster.with_member(members, {}, "developer", "other-ts")
+        self.assertIsNone(config)
+        self.assertIn("typescript-developer", error)
+        self.assertIn("typescript", error)
+        config, error = roster.with_member(members, {}, "developer", "other-ts", only=True)
+        self.assertEqual((config, error), ({"developer": "other-ts"}, None))
+        bad = {"developer": ["typescript-developer", "other-ts"]}
+        self.assertEqual(roster.effective(members, bad)["developer"], DEFAULT["developer"])
+
+    def test_step_command_prefers_the_general_member(self):
+        members = roster.load_members()
+        self.assertEqual(roster.step_command(members, {}, "developer", "ship"), "/developer:ship")
+        ts = {"developer": "typescript-developer"}
+        self.assertEqual(roster.step_command(members, ts, "developer", "ship"), "/typescript-developer:ship")
+
     def test_outside_a_repository_it_exits_2(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = subprocess.run([sys.executable, str(ROSTER), "show"], cwd=tmp, capture_output=True,
                                     text=True, check=False)
         self.assertEqual(result.returncode, 2)
+
+
+class WhoTest(unittest.TestCase):
+    """roster.py for: which member takes a path (#281)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name).resolve() / "repo"
+        for name in (".git/x", "web/package.json", "web/src/a.ts", "api/pyproject.toml", "api/src/b.py",
+                     "tools/c.py", "docs/d.md"):
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("", encoding="utf-8")
+        (Path(self.tmp.name) / "package.json").write_text("", encoding="utf-8")  # above the repository: never read
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def who(self, *paths, role="developer", step="implement", more=()):
+        return subprocess.run([sys.executable, str(ROSTER), "for", *paths, "--role", role, "--step", step,
+                               "--repo", str(self.repo), *more], capture_output=True, text=True, check=False)
+
+    def commands(self, *paths, **kw):
+        result = self.who(*paths, **kw)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return [line.split(" - ", 1)[0] for line in result.stdout.splitlines()]
+
+    def test_the_nearest_project_file_decides(self):
+        for path, name in (("web", "typescript-developer"), ("web/src", "typescript-developer"),
+                           ("web/src/a.ts", "typescript-developer"), ("web/new/deep/n.tsx", "typescript-developer"),
+                           ("web/src/a.css", "typescript-developer"), ("api", "developer"),
+                           ("api/src/b.py", "developer"), ("tools/c.py", "developer"), ("docs/d.md", "developer"),
+                           (".", "developer"), ("loose.ts", "developer")):
+            with self.subTest(path):
+                self.assertEqual(self.commands(path), ["/%s:implement" % name])
+
+    def test_python_under_a_root_package_json_stays_general(self):
+        (self.repo / "package.json").write_text("", encoding="utf-8")
+        for path, name in (("api", "developer"), ("api/src", "developer"), ("tools/c.py", "developer"),
+                           ("tools", "developer"), ("tools/new.py", "developer"),
+                           ("src/new.ts", "typescript-developer"), ("docs", "typescript-developer"),
+                           (".", "typescript-developer")):
+            with self.subTest(path):
+                self.assertEqual(self.commands(path), ["/%s:implement" % name])
+
+    def test_a_folder_is_judged_by_all_the_code_in_it(self):
+        for name in ("package.json", "backend/Dockerfile", "backend/app/main.py", "backend/app/b.py",
+                     "backend/static/one.js", "backend/node_modules/x/1.js", "backend/node_modules/x/2.js",
+                     "backend/node_modules/x/3.js", "front/src/a.ts", "front/src/b.ts", "front/tools/c.py"):
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("", encoding="utf-8")
+        self.assertEqual(self.commands("backend"), ["/developer:implement"])
+        self.assertEqual(self.commands("front"), ["/typescript-developer:implement"])
+        # a package of its own stays TypeScript whatever scripts lie beside its package.json
+        for name in ("app/package.json", "app/vite.config.ts", "app/tool.py", "app/gen.py"):
+            (self.repo / "app").mkdir(exist_ok=True)
+            (self.repo / name).write_text("", encoding="utf-8")
+        for name in ("v/package.json", "v/gen.py", "v/src/a.ts", "dj/package.json", "dj/pyproject.toml",
+                     "dj/manage.py", "dj/conftest.py", "dj/postcss.config.js", "ui/package.json", "ui/setup.py",
+                     "ui/a.ts", "ui/b.ts"):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text("", encoding="utf-8")
+        for name in ("v/lib/gen.py", "v/lib/gen2.py", "v/lib/ui/a.ts", "v/lib/ui/b.ts", "v/lib/ui/c.ts"):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text("", encoding="utf-8")
+        (self.repo / "fonts.py").write_text("", encoding="utf-8")
+        for name in ("app", "v", "v/lib", "ui", "."):
+            self.assertEqual(self.commands(name), ["/typescript-developer:implement"], name)
+        # a Python project with some tooling: everything in it, code or not, goes by the project's code
+        for name in ("dj/requirements.txt", "dj/t/x.html", "ui/t/x.html"):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text("", encoding="utf-8")
+        for name in ("dj", "dj/pyproject.toml", "dj/requirements.txt", "dj/t", "dj/t/x.html", "dj/t/new.html"):
+            self.assertEqual(self.commands(name), ["/developer:implement"], name)
+        self.assertEqual(self.commands("dj/postcss.config.js"), ["/typescript-developer:implement"])
+        self.assertEqual(self.commands("ui/t/x.html"), ["/typescript-developer:implement"])
+        for name in ("backend/n.ipynb", "backend/new.pyi"):
+            self.assertEqual(self.commands(name), ["/developer:implement"], name)
+
+    def test_many_files_that_are_not_code_hide_no_code(self):
+        for name in ("svc/package.json", "svc/pyproject.toml", "svc/src/app/a.py"):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text("", encoding="utf-8")
+        real = os.walk
+
+        def walk(top, *args, **kwargs):  # thousands of pictures, read before the code
+            yield str(Path(top) / "assets"), [], ["%d.svg" % n for n in range(20000)]
+            yield from real(top, *args, **kwargs)
+
+        with mock.patch.object(roster.os, "walk", walk):
+            found = roster.who(self.repo, roster.load_members(), {}, "developer", "fix", ["svc"])
+        self.assertEqual([f[0] for f in found], ["/developer:fix"])
+
+    def test_a_package_that_is_still_to_be_made(self):
+        self.assertEqual(self.commands("fresh/package.json", "fresh/src/a.ts"), ["/typescript-developer:implement"])
+
+    def test_absolute_paths(self):
+        self.assertEqual(self.commands(str(self.repo / "web" / "new.ts")), ["/typescript-developer:implement"])
+        with mock.patch.object(roster.os.path, "relpath", side_effect=ValueError("path is on mount 'C:'")):
+            self.assertIsNone(roster.relative(self.repo, "/elsewhere/a.ts"))
+        link = Path(self.tmp.name) / "link"
+        try:
+            link.symlink_to(self.repo, target_is_directory=True)
+        except OSError:
+            self.skipTest("no symlinks here")
+        self.assertEqual(roster.relative(self.repo, str(link / "web" / "new.ts")), "web/new.ts")
+        self.assertEqual(roster.relative(self.repo, str(link)), ".")
+        self.assertIsNone(roster.relative(self.repo, str(Path(self.tmp.name) / "x.ts")))
+
+    def test_a_path_the_console_cannot_print_is_escaped(self):
+        result = subprocess.run([sys.executable, str(ROSTER), "for", "\u65e5\u672c.ts", "--role", "developer",
+                                 "--step", "fix", "--repo", str(self.repo)], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, env=dict(os.environ, PYTHONIOENCODING="cp1252"), check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"\\u65e5\\u672c.ts", result.stdout)
+
+    def test_a_crew_file_that_cannot_be_read_means_the_default_crew(self):
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "crew.json").write_text("{oops", encoding="utf-8")
+        self.assertEqual(self.commands("web"), ["/typescript-developer:implement"])
+
+    def test_a_member_without_the_step_leaves_it_to_the_others(self):
+        members = roster.load_members()
+        del members["plugins"]["typescript-developer"]["steps"]["fix"]
+        found = roster.who(self.repo, members, {}, "developer", "fix", ["web/src/a.ts"])
+        self.assertEqual([f[0] for f in found], ["/developer:fix"])
+
+    def test_paths_of_two_specialties_name_both_members(self):
+        result = self.who("web/src/a.ts", "api/src/b.py", "web/package.json")
+        self.assertEqual(result.stdout.splitlines(),
+                         ["/developer:implement - developer (general): api/src/b.py",
+                          "/typescript-developer:implement - typescript-developer (typescript): "
+                          "web/src/a.ts, web/package.json"])
+
+    def test_a_step_for_the_whole_change_goes_to_the_general_member(self):
+        for step in ("tdd", "verify", "bisect", "ship", "resolve-conflicts"):
+            self.assertEqual(self.commands("web", step=step), ["/developer:%s" % step])
+            self.assertEqual(self.commands(step=step), ["/developer:%s" % step])
+
+    def test_a_role_with_one_member_gives_that_member(self):
+        self.assertEqual(self.commands("web", role="code-reviewer", step="review"), ["/code-reviewer:review"])
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "crew.json").write_text('{"roles": {"developer": "typescript-developer"}}',
+                                                         encoding="utf-8")
+        self.assertEqual(self.commands("api"), ["/typescript-developer:implement"])
+        self.assertEqual(self.commands(step="ship"), ["/typescript-developer:ship"])
+
+    def test_two_reviewers_split_a_pull_request(self):
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "crew.json").write_text(
+            '{"roles": {"code-reviewer": ["code-reviewer", "typescript-code-reviewer"]}}', encoding="utf-8")
+        self.assertEqual(self.commands("web/src/a.ts", "api/src/b.py", role="code-reviewer", step="review"),
+                         ["/code-reviewer:review", "/typescript-code-reviewer:review <PR> --post"])
+
+    def test_the_changed_files_of_a_branch(self):
+        repo = self.repo
+        (repo / ".git" / "x").unlink()
+        (repo / ".git").rmdir()
+
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c",
+                            "commit.gpgsign=false", *args], cwd=str(repo), check=True, capture_output=True)
+
+        git("init", "-q")
+        git("add", "-A")
+        git("commit", "-qm", "one")
+        git("branch", "base")
+        (repo / "web" / "src" / "caf\u00e9.ts").write_text("x", encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", "two")
+        self.assertEqual(self.commands(more=("--changed", "base")), ["/typescript-developer:implement"])
+        # a branch that is not checked out, adding a package, while its base moved on with a Python change
+        git("checkout", "-qb", "feature", "base")
+        (repo / "ui").mkdir()
+        (repo / "ui" / "package.json").write_text("{}", encoding="utf-8")
+        (repo / "ui" / "n.ts").write_text("x", encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", "ui")
+        git("checkout", "-q", "base")
+        (repo / "api" / "src" / "b.py").write_text("x", encoding="utf-8")
+        git("commit", "-qam", "base moves on")
+        self.assertFalse((repo / "ui" / "package.json").exists())
+        self.assertEqual(self.commands(more=("--changed", "base", "--head", "feature")),
+                         ["/typescript-developer:implement"])
+        # a package the base has had for long, read from the head although nothing here has it checked out
+        git("checkout", "-q", "feature")
+        git("branch", "later")
+        git("checkout", "-q", "later")
+        (repo / "ui" / "n.ts").write_text("y", encoding="utf-8")
+        git("commit", "-qam", "only n.ts")
+        git("checkout", "-q", "base")
+        self.assertEqual(self.commands(more=("--changed", "feature", "--head", "later")),
+                         ["/typescript-developer:implement"])
+        git("checkout", "-qb", "moved", "base")
+        (repo / "web" / "src" / "long.ts").write_text("a long enough file to count as moved\n" * 9, encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", "long")
+        git("branch", "before")
+        git("mv", "web/src/long.ts", "api/long.ts")
+        git("commit", "-qm", "moved")
+        (repo / "api" / "package.json").write_text("{}", encoding="utf-8")  # on the disk, not in the branch
+        self.assertEqual(self.commands(more=("--changed", "before")),
+                         ["/developer:implement", "/typescript-developer:implement"])
+        git("rm", "-q", "api/pyproject.toml")  # a branch that ports a Python service: its project file is gone
+        (repo / "package.json").write_text("{}", encoding="utf-8")
+        (repo / "api" / "long.ts").write_text("x", encoding="utf-8")
+        git("add", "package.json", "api/long.ts")
+        git("commit", "-qm", "ported")
+        ported = self.who(more=("--changed", "HEAD~1")).stdout.splitlines()
+        self.assertEqual(len(ported), 2, ported)  # the deleted Python project file, and the TypeScript that is left
+        self.assertTrue(ported[0].endswith(": api/pyproject.toml"), ported)
+        self.assertTrue(ported[1].endswith(": api/long.ts, package.json"), ported)
+        git("rm", "-qf", "package.json")
+        git("commit", "-qm", "no root package")
+        git("mv", "web", "site")
+        git("commit", "-qm", "a package renamed: its old paths were TypeScript too")
+        self.assertEqual(self.commands(more=("--changed", "HEAD~1")), ["/typescript-developer:implement"])
+        # a Python project with some tooling: a branch that changes only its project file, not checked out
+        git("checkout", "-qb", "tooling")
+        (repo / "dj").mkdir()
+        (repo / "dj" / "vendor").mkdir()
+        (repo / "more").mkdir()
+        (repo / "dj" / "old.html").write_text("", encoding="utf-8")
+        for name in ("package.json", "pyproject.toml", "a.py", "b.py", "c.js", "vendor/1.js", "vendor/2.js",
+                     "vendor/3.js", "../more/1.ts", "../more/2.ts", "../more/3.ts", "../more/4.ts", "../more/5.ts"):
+            (repo / "dj" / name).write_text("", encoding="utf-8")
+        git("add", "dj", "more")
+        git("commit", "-qm", "dj")
+        (repo / "dj" / "pyproject.toml").write_text("x", encoding="utf-8")
+        git("commit", "-qam", "only its project file")
+        git("checkout", "-q", "moved")
+        self.assertEqual(self.commands(more=("--changed", "tooling~1", "--head", "tooling")), ["/developer:implement"])
+        # the same project rewritten in JavaScript: what it deletes was Python's, what it adds is not
+        git("checkout", "-qb", "rewritten", "tooling")
+        git("rm", "-q", "dj/a.py", "dj/b.py", "dj/old.html")
+        (repo / "dj" / "new.html").write_text("", encoding="utf-8")
+        git("add", "dj/new.html")
+        git("commit", "-qm", "rewritten")
+        self.assertEqual(self.who(more=("--changed", "tooling")).stdout.splitlines(),
+                         ["/developer:implement - developer (general): dj/a.py, dj/b.py, dj/old.html",
+                          "/typescript-developer:implement - typescript-developer (typescript): dj/new.html"])
+        # a file the branch deletes, while its base has moved the whole package since
+        git("checkout", "-qb", "deletes", "before")
+        git("rm", "-q", "web/src/long.ts")
+        git("commit", "-qm", "deleted")
+        git("checkout", "-qb", "moved-on", "before")
+        git("mv", "web", "site")
+        git("commit", "-qm", "the base renames the package")
+        self.assertEqual(self.commands(more=("--changed", "moved-on", "--head", "deletes")),
+                         ["/typescript-developer:implement"])
+        bad = self.who(more=("--changed", "nowhere"))
+        self.assertEqual(bad.returncode, 2)
+        option = self.who(more=("--changed=--output=leak",))
+        self.assertEqual(option.returncode, 2)
+        self.assertFalse((repo / "leak...HEAD").exists())
+        same = self.who(more=("--changed", "HEAD"))
+        self.assertEqual((same.returncode, same.stdout), (0, "no files changed since HEAD\n"))
+
+    def test_an_off_role_and_bad_requests(self):
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "crew.json").write_text('{"roles": {"developer": "off"}}', encoding="utf-8")
+        result = self.who("web")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("developer is off", result.stdout)
+        for kw, why in ((dict(role="tester"), "no crew role"), (dict(role="qa", step="dance"), "no step")):
+            result = self.who("web", **kw)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(why, result.stderr)
+        result = self.who("../x", role="qa", step="plan")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("outside the repository", result.stderr)
 
 
 if __name__ == "__main__":
