@@ -1024,7 +1024,7 @@ class SpecialtyRoutingTest(unittest.TestCase):
         self.assertIn("/code-reviewer:review <PR> --no-move --round <R>", self.roster)
         self.assertIn("the stricter verdict counts", self.roster)
         self.assertIn("same commit", self.roster)
-        self.assertIn("since the last round both approved, or the last stop", self.roster)
+        self.assertIn("since the last round in which every reviewer who ran approved, or the last stop", self.roster)
         self.assertIn("When the second reviewer is not installed, run `/code-reviewer:review <PR>` alone", self.roster)
 
     def test_the_command_the_skill_gives_runs(self):

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -292,6 +293,11 @@ class WhoTest(unittest.TestCase):
             path.write_text("", encoding="utf-8")
         self.assertEqual(self.commands("backend"), ["/developer:implement"])
         self.assertEqual(self.commands("front"), ["/typescript-developer:implement"])
+        # a package of its own stays TypeScript whatever scripts lie beside its package.json
+        for name in ("app/package.json", "app/vite.config.ts", "app/tool.py", "app/gen.py"):
+            (self.repo / "app").mkdir(exist_ok=True)
+            (self.repo / name).write_text("", encoding="utf-8")
+        self.assertEqual(self.commands("app"), ["/typescript-developer:implement"])
         for name in ("backend/n.ipynb", "backend/new.pyi"):
             self.assertEqual(self.commands(name), ["/developer:implement"], name)
 
@@ -305,7 +311,15 @@ class WhoTest(unittest.TestCase):
         except OSError:
             self.skipTest("no symlinks here")
         self.assertEqual(roster.relative(self.repo, str(link / "web" / "new.ts")), "web/new.ts")
+        self.assertEqual(roster.relative(self.repo, str(link)), ".")
         self.assertIsNone(roster.relative(self.repo, str(Path(self.tmp.name) / "x.ts")))
+
+    def test_a_path_the_console_cannot_print_is_escaped(self):
+        result = subprocess.run([sys.executable, str(ROSTER), "for", "\u65e5\u672c.ts", "--role", "developer",
+                                 "--step", "fix", "--repo", str(self.repo)], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, env=dict(os.environ, PYTHONIOENCODING="cp1252"), check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"\\u65e5\\u672c.ts", result.stdout)
 
     def test_a_crew_file_that_cannot_be_read_means_the_default_crew(self):
         (self.repo / ".claude").mkdir()
@@ -394,6 +408,12 @@ class WhoTest(unittest.TestCase):
         (repo / "api" / "package.json").write_text("{}", encoding="utf-8")  # on the disk, not in the branch
         self.assertEqual(self.commands(more=("--changed", "before")),
                          ["/developer:implement", "/typescript-developer:implement"])
+        git("rm", "-q", "api/pyproject.toml")  # a branch that ports a Python service: its project file is gone
+        (repo / "package.json").write_text("{}", encoding="utf-8")
+        (repo / "api" / "long.ts").write_text("x", encoding="utf-8")
+        git("add", "package.json", "api/long.ts")
+        git("commit", "-qm", "ported")
+        self.assertEqual(self.commands(more=("--changed", "HEAD~1")), ["/typescript-developer:implement"])
         bad = self.who(more=("--changed", "nowhere"))
         self.assertEqual(bad.returncode, 2)
         option = self.who(more=("--changed=--output=leak",))

@@ -210,8 +210,9 @@ as above. `/crew:roster` shows the whole crew.
   `python scripts/roster.py for --changed origin/<default branch>
   --head origin/<PR branch> --role code-reviewer --step review`.
   - The round `R` is yours to count while the crew has two reviewers: 1 plus the
-    rounds that asked for changes since the last round both approved, or the
-    last stop. A round is one review of a commit, by one reviewer or both.
+    rounds that asked for changes since the last round in which every reviewer
+    who ran approved, or the last stop. A round is one review of a commit, by
+    one reviewer or both.
   - One command: run it, as above, `/code-reviewer:review` with `--round <R>`.
   - Two: the PR touches the code of both. Both review the same commit, one
     after the other, and neither moves a card:

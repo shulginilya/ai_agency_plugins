@@ -21,7 +21,7 @@ each plugin's "crew" declaration).
 Who takes a path: the nearest folder above it with a project file decides. A
 specialist's file there (package.json) gives the specialist, anything else the
 general member. Code in a language that is not the specialist's is not its work, nor is a
-folder mostly in one.
+folder inside its project that is mostly in one.
 A step for the whole change (ship, verify, ...) goes to the general member, and a
 role with one member gives that member. Paths are relative to the repository's root.
 
@@ -180,7 +180,7 @@ def member_for(root: Path, members: Dict[str, Any], role: str, names: List[str],
     """Which of the role's members takes `path`.
 
     `known` are files that count as there although the disk may not have them: the paths asked
-    about, and with `tree` every file of the branch looked at, which then replaces the disk.
+    about, or with `tree` every file of the branch looked at, which then replaces the disk.
     """
     general = _general_first(members, role, names)[0]
     here = Path(path)
@@ -196,7 +196,9 @@ def member_for(root: Path, members: Dict[str, Any], role: str, names: List[str],
             if specialty(members, role, name) == GENERAL or not has(folder, info.get("files", [])):
                 continue
             code = info.get("code") or list(CODE)
-            if 2 * sum(e in code for e in endings) >= len(endings):  # at least half of it, or no code at all
+            mine = sum(e in code for e in endings)
+            # its own project needs only some code it takes; a folder inside one, at least half of it
+            if not endings or (mine if folder == here else 2 * mine >= len(endings)):
                 return name
         if has(folder, PROJECT_FILES):
             break
@@ -214,7 +216,7 @@ def who(root: Path, members: Dict[str, Any], config: Config, role: str, step: st
         return []
     if step in members["roles"][role].get("whole_change", []):
         return [(steps_of(members, role, doing[0])[step], doing[0], [])]
-    known = set(paths) | (tree or set())
+    known = set(paths) if tree is None else tree  # a branch's own files: what it deletes is gone
     taken: Dict[str, List[str]] = {}
     for path in paths:
         taken.setdefault(member_for(root, members, role, doing, path, known, tree is not None), []).append(path)
@@ -342,6 +344,7 @@ def relative(root: Path, path: str) -> Optional[str]:
     tries = [given]
     if os.path.isabs(path):  # the root is resolved: a path through a symlink to it is inside too
         tries.append(os.path.join(os.path.realpath(os.path.dirname(given)), os.path.basename(given)))
+        tries.append(os.path.realpath(given))  # the path may be that symlink
     for full in tries:
         try:
             rel = os.path.relpath(full, str(root)).replace(os.sep, "/")
