@@ -63,6 +63,89 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(found["role"]["qa"]["agents"], ["checker"])
         self.assertIn("developer", found["role"])  # still a role, only not on this crew
 
+    def filled(self, crew="default"):
+        out = {}
+        for entry in seed.collect(self.root)["crew"][crew]["roles"]:
+            out.setdefault(entry["role"], []).append(entry["member"])
+        return out
+
+    def test_each_member_has_its_own_specialty_skills_and_agents(self):
+        fixture.specialist(self.root)
+        found = seed.collect(self.root)
+        self.assertEqual(sorted(found["member"]), ["developer", "other-qa", "qa", "ts-developer"])
+        self.assertEqual(found["member"]["developer"], {
+            "name": "developer", "role": "developer", "specialty": "general", "description": "The developer plugin.",
+            "skills": ["building", "tickets"], "agents": ["implementer"]})
+        self.assertEqual(found["member"]["ts-developer"], {
+            "name": "ts-developer", "role": "developer", "specialty": "typescript",
+            "description": "The ts-developer plugin.", "skills": ["typing"], "agents": ["typist"]})
+        self.assertEqual(found["member"]["other-qa"]["specialty"], "general")
+        # the role has what its members on the default crew use, and its general member's description
+        self.assertEqual(found["role"]["developer"]["skills"], ["building", "tickets", "typing"])
+        self.assertEqual(found["role"]["developer"]["agents"], ["implementer", "typist"])
+        self.assertEqual(found["role"]["developer"]["description"], "The developer plugin.")
+
+    def test_every_named_crew_is_read(self):
+        fixture.specialist(self.root)
+        self.assertEqual(self.filled(), {"developer": ["developer", "ts-developer"], "qa": ["qa"]})
+        self.assertEqual(self.filled("typescript"), {"developer": ["ts-developer"], "qa": ["qa"]})
+        self.assertEqual({name: crew["description"] for name, crew in seed.collect(self.root)["crew"].items()},
+                         {"default": "Everyone.", "typescript": "For TypeScript."})
+
+    def test_the_repos_roster_changes_only_the_crew_it_names(self):
+        fixture.specialist(self.root)
+        fixture.roster(self.root, {"qa": "other-qa"}, crew="typescript")
+        self.assertEqual(self.filled(), {"developer": ["developer", "ts-developer"], "qa": ["qa"]})
+        self.assertEqual(self.filled("typescript"), {"developer": ["ts-developer"], "qa": ["other-qa"]})
+        self.assertEqual(seed.collect(self.root)["role"]["qa"]["skills"], ["testing", "tickets"])
+        fixture.write(self.root / ".claude/crew.json", '{"crew": "typescript"}')
+        self.assertEqual(self.filled("typescript")["qa"], ["qa"])
+
+    def test_a_roster_takes_a_list_of_members(self):
+        fixture.specialist(self.root)
+        for value, names in ((["developer"], ["developer"]), ("developer", ["developer", "ts-developer"]),
+                             (["ts-developer", "developer"], ["developer", "ts-developer"]),
+                             ("ts-developer", ["ts-developer"])):
+            with self.subTest(value=value):
+                fixture.roster(self.root, {"developer": value})
+                self.assertEqual(self.filled()["developer"], names)
+        fixture.roster(self.root, {"developer": ["ts-developer", "developer"]})
+        self.assertEqual(seed.collect(self.root)["role"]["developer"]["description"], "The developer plugin.")
+
+    def test_a_crew_that_cannot_stand_is_refused_naming_its_place(self):
+        fixture.specialist(self.root)
+        for value, why in ((["qa", "other-qa"], "two members with the same specialty"), ([], "not a plugin"),
+                           (["qa", "developer"], "not a plugin"), (["qa", 5], "not a plugin"), ("nobody", "not a plugin"),
+                           (["qa", "off"], "not a plugin")):
+            with self.subTest(value=value):
+                fixture.roster(self.root, {"qa": value})
+                self.refused(".claude/crew.json: /roles/qa: " + why)
+        for name in ("rust", 5, None, ["default"]):
+            fixture.roster(self.root, {}, crew=name)
+            self.refused(".claude/crew.json: /crew: no such crew")
+        (self.root / ".claude/crew.json").unlink()
+        for data, place in (([], "/: expected"), ({"a": 5}, "/a: expected"), ({"a": {}}, "/a/roles: expected"),
+                            ({"a": {"roles": {"qa": "developer"}}}, "/a/roles/qa: not a plugin"),
+                            ({"a": {"roles": {"cook": "off"}}}, "/a/roles/cook: no such role"),
+                            ({"A B": {"roles": {}}}, "/A B/name: "),
+                            ({"a": {"roles": {}, "description": 5}}, "/a/description: ")):
+            with self.subTest(crews=data):
+                fixture.crews(self.root, data)
+                self.refused("crew-workflow/scripts/crews.json: " + place)
+
+    def test_a_member_that_cannot_stand_is_refused(self):
+        fixture.specialist(self.root)
+        fixture.manifest(self.root, "ts-developer", crew={"role": "developer", "specialty": "Type Script"})
+        self.refused("plugins/ts-developer/plugin.json: /specialty: ")
+        fixture.specialist(self.root)
+        for more, place in (("ts-developer", "/specialists: expected"), (["qa"], "/specialists/0: not a plugin"),
+                            ([["x"]], "/specialists/0: not a plugin")):
+            with self.subTest(more=more):
+                data = json.loads(json.dumps(fixture.MEMBERS))
+                data["roles"]["developer"]["specialists"] = more
+                fixture.members(self.root, data)
+                self.refused("members.json: /roles/developer" + place)
+
     def test_a_roster_naming_an_unknown_role_or_member_is_refused(self):
         for roles, field in (({"cook": "off"}, "/roles/cook"), ({"qa": "developer"}, "/roles/qa"), ([], "/roles"),
                              ({"qa": 5}, "/roles/qa")):
@@ -227,6 +310,21 @@ class ThisRepoTests(unittest.TestCase):
         self.assertEqual(sorted(found["skill"]), sorted(p.parent.name for p in files))
         self.assertEqual(sorted(found["agent"]), sorted(p.stem for p in agents))
         self.assertIn("ticket-management", found["role"]["developer"]["skills"])
+        self.assertEqual(found["member"]["typescript-developer"]["specialty"], "typescript")
+        self.assertIn("typescript-development", found["member"]["typescript-developer"]["skills"])
+        self.assertNotIn("typescript-development", found["member"]["developer"]["skills"])
+
+    def test_its_crews_are_the_ones_the_crew_plugin_switches_between(self):
+        sys.path.insert(0, str(ROOT / "plugins/_shared/skills/crew-workflow/scripts"))
+        import roster
+        members, crews = roster.load_members(), roster.load_crews()
+        found = seed.collect(ROOT)["crew"]
+        self.assertEqual(sorted(found), ["default", "typescript"])
+        self.assertEqual(sorted(crews), sorted(found))
+        if not (ROOT / ".claude" / "crew.json").exists():
+            for name, crew in found.items():
+                expected = [(role, member) for role, names in roster.effective(members, crews[name]).items() for member in names]
+                self.assertEqual(sorted((entry["role"], entry["member"]) for entry in crew["roles"]), sorted(expected))
 
     def test_the_reader_agrees_with_the_repos_own_frontmatter_reader(self):
         for path in list(ROOT.glob("plugins/*/skills/*/SKILL.md")) + list(ROOT.glob("plugins/*/agents/*.md")):

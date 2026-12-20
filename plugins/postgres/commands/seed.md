@@ -1,5 +1,5 @@
 ---
-description: Load this repository's skills, agents, crew roles and crew into the registry. Safe to run again - only what changed is written.
+description: Load this repository's skills, agents, crew roles, members and crews into the registry. Safe to run again - only what changed is written.
 model: haiku
 allowed_tools: Bash(python:*)
 ---

@@ -16,7 +16,8 @@ to other plugins without uninstalling anything (see
 | Skill (shared) | `board-setup` | Create a GitHub Projects board with the crew's columns and the `skip_approval` label, linked to the repo. Only crew lists it. Source: `plugins/_shared/skills/` |
 | Skill (shared) | `ticket-management` | The board scripts `board-setup` relies on (`board.py boards`). Source: `plugins/_shared/skills/` |
 | Command | `/create-board` | Create the board a new project's tickets go on |
-| Command | `/roster` | Show this repository's crew: each role's members and their specialties, or off, and the commands their steps run |
+| Command | `/use` | Switch this repository to a named crew: `typescript` or `default` |
+| Command | `/roster` | Show this repository's crew: its name, what is changed on top of it, each role's members and their specialties, or off, and the commands their steps run |
 | Command | `/add-member` | Put a plugin on a role of this repository's crew, beside its other members or (`--only`) in their place |
 | Command | `/remove-member` | Take a role, or one of its members, off this repository's crew |
 | Hook | `SessionStart`, `UserPromptSubmit` | See below |
@@ -97,18 +98,24 @@ without the file the whole default crew applies.
 {"roles": {"designer": "off", "code-reviewer": ["code-reviewer", "typescript-code-reviewer"]}}
 ```
 
+**A whole crew at once:** `/crew:use typescript` gives the repository the TypeScript developer and code
+reviewer, with the other roles as usual; `/crew:use default` goes back. The file then names the crew,
+`{"crew": "typescript", "roles": {}}`, and `roles` changes single roles on top of it. Switching drops
+those changes and names them. The crews are in the `crew-workflow` skill's `scripts/crews.json`.
+
 A role takes `"off"`, one member, or a list. `"developer": "developer"` means the
 role's default members, `typescript-developer` included; `["developer"]` means
 only that one.
 
 | Command | What it does |
 | --- | --- |
-| `/crew:roster` | Shows the crew with each member's specialty, as `roster.py show` prints it |
+| `/crew:use typescript` | Switches to the TypeScript crew, and names any of its plugins that is not installed |
+| `/crew:roster` | Shows the crew's name, the roles changed on top of it, and the crew with each member's specialty, as `roster.py show` prints it |
 | `/crew:remove-member designer` | Takes the role off: `"designer": "off"` |
 | `/crew:remove-member typescript-developer` | Takes one member off; the role's others take its work |
 | `/crew:add-member typescript-code-reviewer` | Adds it beside code-reviewer |
 | `/crew:add-member typescript-code-reviewer --only` | Makes it the role's only member |
-| `/crew:add-member developer` | Puts the role's general member back; a role back at its defaults leaves the file |
+| `/crew:add-member developer` | Puts the role's general member back; a role back at what the crew gives it leaves the file |
 
 A role holds one member per specialty: a second one with the same specialty is
 refused.

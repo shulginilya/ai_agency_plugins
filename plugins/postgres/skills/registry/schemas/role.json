@@ -37,7 +37,7 @@
         "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
         "description": "Lowercase letters, digits and single hyphens, 1 to 64 characters, as the Agent Skills spec names a skill."
       },
-      "description": "Names of the skills the role uses."
+      "description": "Names of the skills the role uses: those of its members on the default crew."
     },
     "agents": {
       "type": "array",
@@ -48,7 +48,7 @@
         "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
         "description": "Lowercase letters, digits and single hyphens, 1 to 64 characters, as the Agent Skills spec names a skill."
       },
-      "description": "Names of the agents the role uses."
+      "description": "Names of the agents the role uses: those of its members on the default crew."
     }
   },
   "additionalProperties": false

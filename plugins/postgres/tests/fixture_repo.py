@@ -36,8 +36,24 @@ def members(root: Path, data=MEMBERS) -> Path:
                  json.dumps(data))
 
 
-def roster(root: Path, roles) -> Path:
-    return write(root / ".claude" / "crew.json", json.dumps({"roles": roles}))
+def roster(root: Path, roles, **more) -> Path:
+    return write(root / ".claude" / "crew.json", json.dumps(dict({"roles": roles}, **more)))
+
+
+def crews(root: Path, data) -> Path:
+    return write(root / "plugins" / "_shared" / "skills" / "crew-workflow" / "scripts" / "crews.json", json.dumps(data))
+
+
+def specialist(root: Path) -> None:
+    """A second developer, on the default crew, and a crew where it is the only one."""
+    manifest(root, "ts-developer", crew={"role": "developer", "specialty": "typescript"})
+    skill(root, "ts-developer", "typing")
+    agent(root, "ts-developer", "typist")
+    data = json.loads(json.dumps(MEMBERS))
+    data["roles"]["developer"]["specialists"] = ["ts-developer"]
+    members(root, data)
+    crews(root, {"default": {"description": "Everyone.", "roles": {}},
+                 "typescript": {"description": "For TypeScript.", "roles": {"developer": "ts-developer"}}})
 
 
 def make(root: Path) -> Path:

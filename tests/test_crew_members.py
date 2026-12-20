@@ -100,6 +100,24 @@ class BuildTest(unittest.TestCase):
                                                   "moves_cards": False, "specialty": "general", "files": [],
                                                   "code": []})
 
+    def test_bad_crews_are_named(self):
+        data = json.loads(MEMBERS.read_text(encoding="utf-8"))
+        self.assertEqual(members.crew_problems(data, json.loads(members.CREWS.read_text(encoding="utf-8"))), [])
+
+        def crew(**roles):
+            return {"default": {"description": "D.", "roles": {}}, "ts": {"description": "T.", "roles": roles}}
+
+        fine = {"developer": ["developer", "typescript-developer"], "qa": "off", "code-reviewer": "code-reviewer"}
+        self.assertEqual(members.crew_problems(data, crew(**fine)), [])
+        for crews, why in (([], "expected an object"), ({"ts": {}}, "default among them"),
+                           ({"default": {"description": "D.", "roles": {"qa": "off"}}}, "the default members"),
+                           ({"default": {"roles": {}}}, "needs a description"), (dict(crew(), **{"T S": {}}), "short lowercase"),
+                           (crew(cook="off"), "'cook' is no crew role"), (crew(qa="developer"), "can't fill qa"),
+                           (crew(qa=[]), "no member can't fill qa"), (crew(qa=["off"]), "can't fill qa"),
+                           (crew(qa=[5]), "can't fill qa"), (crew(qa=["qa", "qa"]), "two members with the same specialty")):
+            with self.subTest(why=why):
+                self.assertIn(why, "\n".join(members.crew_problems(data, crews)))
+
     def test_bad_declarations_are_named(self):
         _plugin(self.root, "a", {"role": "nobody"})
         _plugin(self.root, "b", {"role": "reviewer", "steps": {"deploy": "/b:deploy"}}, ["deploy"])

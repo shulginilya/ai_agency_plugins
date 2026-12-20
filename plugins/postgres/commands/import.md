@@ -1,5 +1,5 @@
 ---
-description: Import an exported crew, role, skill or agent file into the registry - it lists what would change, and writes only after you approve.
+description: Import an exported crew, member, role, skill or agent file into the registry - it lists what would change, and writes only after you approve.
 argument_hint: "<file>"
 model: sonnet
 allowed_tools: Bash(python:*)

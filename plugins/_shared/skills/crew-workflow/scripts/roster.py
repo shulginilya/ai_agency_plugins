@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """This repository's crew: which plugins fill each crew role, or that the role is off.
 
-    python roster.py show                             # the effective crew, as a table
+    python roster.py show                             # the crew in use, as a table
+    python roster.py use CREW                         # switch to a named crew: default, typescript
     python roster.py for PATH... --role R --step S    # the command to run for those paths, per member
     python roster.py for --changed BASE [--head REF] --role R --step S    # the same, for a branch's changed files
     python roster.py add PLUGIN [--role ROLE] [--only]    # put a member on a role, or make it the only one
@@ -9,10 +10,11 @@
 
 The roster lives in the repository's checked-in .claude/crew.json:
 
-    {"roles": {"designer": "off", "code-reviewer": ["code-reviewer", "typescript-code-reviewer"]}}
+    {"crew": "typescript", "roles": {"designer": "off"}}
 
-A role takes "off", one member, or a list of members with different specialties.
-A role it does not name keeps its default members, so no file means the full
+"crew" is one of the crews in crews.json beside this script; without it, default. "roles"
+changes single roles on top of it. A role takes "off", one member, or a list of members with different specialties.
+A role neither names keeps its default members, so no file means the full
 default crew. A role's own name ("developer": "developer") means its default
 members too; a list is taken as written. Which plugins can fill which role, with
 which specialty and commands, is members.json beside this script (compiled from
@@ -44,8 +46,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 MEMBERS = Path(__file__).resolve().parent / "members.json"
+CREWS = MEMBERS.with_name("crews.json")
 CONFIG = Path(".claude") / "crew.json"
 OFF = "off"
+DEFAULT_CREW = "default"
 GENERAL = "general"
 # a project file that starts a project of its own: the nearest one above a path decides who takes it
 PROJECT_FILES = ("pyproject.toml", "setup.py", "requirements.txt", "Pipfile", "go.mod", "Cargo.toml", "Gemfile",
@@ -86,19 +90,41 @@ def _entry(value: Any) -> bool:
     return isinstance(value, str) or (isinstance(value, list) and all(isinstance(v, str) for v in value))
 
 
-def read_config(root: Path) -> Tuple[Config, Optional[str]]:
-    """({role: plugin, list of plugins or "off"} as the file says, or {} and why it could not be read)."""
+def load_crews(path: Path = CREWS) -> Dict[str, Config]:
+    """{crew: what it changes of the default members, as a crew.json's "roles" would}."""
+    return {name: info["roles"] for name, info in json.loads(path.read_text(encoding="utf-8")).items()}
+
+
+def _read_file(root: Path) -> Tuple[Any, Config, Optional[str]]:
+    """(the crew the file names, its roles, None), or the default crew, {} and why it could not be read."""
     path = root / CONFIG
     if not path.is_file():
-        return {}, None
+        return DEFAULT_CREW, {}, None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        roles = data["roles"] if isinstance(data, dict) else None
+        roles = data.get("roles", {} if "crew" in data else None) if isinstance(data, dict) else None
         if not isinstance(roles, dict) or not all(_entry(v) for v in roles.values()):
             raise ValueError('expected {"roles": {"<role>": "<plugin>", ["<plugin>", ...] or "off"}}')
-    except (OSError, ValueError, KeyError) as exc:
-        return {}, "%s could not be read (%s)" % (CONFIG.as_posix(), str(exc).splitlines()[0][:120])
-    return {str(k): v for k, v in roles.items()}, None
+    except (OSError, ValueError, RecursionError) as exc:
+        return DEFAULT_CREW, {}, "%s could not be read (%s)" % (CONFIG.as_posix(), str(exc).splitlines()[0][:120])
+    return data.get("crew", DEFAULT_CREW), {str(k): v for k, v in roles.items()}, None
+
+
+def read_crew(root: Path) -> Tuple[str, Config, Optional[str]]:
+    """(the crew in use, {role: plugin, list of plugins or "off"} as that crew and the file's own roles give
+    it, None), or the default crew, {} and why the file does not count."""
+    crew, roles, error = _read_file(root)
+    if error:
+        return DEFAULT_CREW, {}, error
+    crews = load_crews()
+    if not isinstance(crew, str) or crew not in crews:
+        return DEFAULT_CREW, {}, "%s names no crew of this plugin (crews: %s)" % (CONFIG.as_posix(), ", ".join(crews))
+    return crew, {**crews[crew], **roles}, None
+
+
+def read_config(root: Path) -> Tuple[Config, Optional[str]]:
+    """What read_crew gives, without the crew's name."""
+    return read_crew(root)[1:]
 
 
 def fills(members: Dict[str, Any], role: str, plugin: str) -> bool:
@@ -158,20 +184,20 @@ def step_command(members: Dict[str, Any], config: Config, role: str, step: str) 
     return None
 
 
-def _code_in(root: Path, folder: Path, tree: Optional[Set[str]]) -> List[str]:
-    """The ending of every code file in the folder and below it, on the disk or in a branch's `tree`.
-    Dependencies and build output are left out."""
+def _code_in(root: Path, folder: Path, named: Set[str], tree: Optional[Set[str]]) -> List[str]:
+    """The ending of every code file in the folder and below it: on the disk and `named`, whether written
+    yet or not, or in a branch's `tree`. Dependencies and build output are left out."""
     names: List[str] = []
     if tree is None:
         for _, folders, files in os.walk(str(root / folder)):
             names += files
             folders[:] = [f for f in folders if _ours(f)]
-    else:
-        depth = len(folder.parts)
-        for path in tree:
-            parts = tuple(path.split("/"))
-            if parts[:depth] == folder.parts and all(_ours(p) for p in parts[depth:-1]):
-                names.append(parts[-1])
+        tree = {path for path in named if not (root / path).exists()}
+    depth = len(folder.parts)
+    for path in tree:
+        parts = tuple(path.split("/"))
+        if parts[:depth] == folder.parts and all(_ours(p) for p in parts[depth:-1]):
+            names.append(parts[-1])
     return [e for e in (Path(n).suffix.lower() for n in names) if e in CODE]
 
 
@@ -193,7 +219,7 @@ def member_for(root: Path, members: Dict[str, Any], role: str, names: List[str],
 
     def code_in(folder: Path) -> List[str]:
         if folder not in read:
-            read[folder] = _code_in(root, folder, tree)
+            read[folder] = _code_in(root, folder, named, tree)
         return read[folder]
 
     def has(folder: Path, files: Any) -> bool:
@@ -248,7 +274,7 @@ def _member_text(members: Dict[str, Any], role: str, plugin: str) -> str:
 
 def roster_line(root: Path, members: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """The session-start line naming every role that differs from the default crew, or None for that crew."""
-    config, error = read_config(root)
+    crew, config, error = read_crew(root)
     if error:
         line = "crew roster: %s, so the default crew applies. Tell the Captain; /crew:roster shows it." % error
         return " ".join(line.encode("ascii", "replace").decode("ascii").split())
@@ -276,8 +302,8 @@ def roster_line(root: Path, members: Optional[Dict[str, Any]] = None) -> Optiona
                                                           "is" if unknown == 1 else "are"))
     if not parts:
         return None
-    line = ("crew roster (.claude/crew.json): %s. Follow the crew-workflow skill's Roster section for these roles."
-            % "; ".join(parts))
+    line = ("crew roster (.claude/crew.json): %s%s. Follow the crew-workflow skill's Roster section for these roles."
+            % ("" if crew == DEFAULT_CREW else "the %s crew: " % crew, "; ".join(parts)))
     return line.encode("ascii", "replace").decode("ascii")
 
 
@@ -315,19 +341,75 @@ def with_member(members: Dict[str, Any], config: Config, role: str, plugin: str,
     return _with(members, config, role, now + [plugin]), None
 
 
-def write_config(root: Path, config: Config, members: Dict[str, Any]) -> None:
+def own_roles(members: Dict[str, Any], config: Config, crew: str) -> Config:
+    """What the file itself has to say for this config: only what the crew does not give already."""
+    base = load_crews()[crew]
+    out = {role: value for role, value in config.items() if role not in base or value != base[role]}
+    out.update({role: members["roles"][role]["default"] for role in base if role not in config})
+    return out
+
+
+def write_config(root: Path, config: Config, members: Dict[str, Any], crew: str = DEFAULT_CREW) -> None:
     order = list(members["roles"])
+    config = own_roles(members, config, crew)
     roles = {r: config[r] for r in sorted(config, key=lambda r: (order.index(r) if r in order else len(order), r))}
     path = root / CONFIG
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".crew.", suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(json.dumps({"roles": roles}, indent=2) + "\n")
+        named = {} if crew == DEFAULT_CREW else {"crew": crew}
+        f.write(json.dumps({**named, "roles": roles}, indent=2) + "\n")
     os.replace(tmp, path)
 
 
-def show(members: Dict[str, Any], config: Config) -> str:
-    lines = ["| Role | Member | Specialty | Steps |", "| --- | --- | --- | --- |"]
+def changed_roles(members: Dict[str, Any], config: Config, crew: str) -> List[str]:
+    """The roles whose members are not the ones the crew gives them."""
+    now, usual = effective(members, config), effective(members, load_crews()[crew])
+    return [role for role in now if now[role] != usual[role]]
+
+
+def not_installed(plugins: List[str]) -> Optional[List[str]]:
+    """Which of the plugins are not beside this one, or None when this is no folder of plugins."""
+    here = Path(__file__).resolve().parents[3]
+    if here.name not in ("crew", "_shared"):  # a marketplace's cache keeps each version in a folder of its own
+        return None
+    return [name for name in plugins if not any(
+        (here.parent / name / f).is_file() for f in ("plugin.json", ".claude-plugin/plugin.json"))]
+
+
+def _use(root: Path, members: Dict[str, Any], crew: str) -> int:
+    crews = load_crews()
+    if crew not in crews:
+        print("no crew %r (crews: %s); nothing was changed" % (crew, ", ".join(crews)), file=sys.stderr)
+        return 1
+    error = _read_file(root)[2]
+    if error:
+        print("%s; fix or delete it, nothing was changed" % error, file=sys.stderr)
+        return 2
+    now, config, unknown = read_crew(root)
+    dropped = [] if unknown else changed_roles(members, config, now)
+    if now == crew and not unknown and not own_roles(members, config, crew):
+        print("This repository already uses the %s crew; nothing changed." % crew)
+    else:
+        write_config(root, crews[crew], members, crew)
+        print("This repository now uses the %s crew (%s)." % (crew, CONFIG.as_posix()))
+        if dropped:
+            print("Its roles are the crew's own, no longer changed here: %s." % ", ".join(dropped))
+    needed = [name for names in effective(members, crews[crew]).values() for name in names]
+    missing = not_installed(needed)
+    if missing is None:
+        print("Check that these plugins are installed: %s." % ", ".join(needed))
+    elif missing:
+        print("Not installed: %s. From the plugins repository: %s; then /reload-plugins."
+              % (", ".join(missing), " and ".join(
+                  "python -m tools.apkit install %s --target claude-code" % name for name in missing)))
+    return 0
+
+
+def show(members: Dict[str, Any], config: Config, crew: str = DEFAULT_CREW) -> str:
+    changed = changed_roles(members, config, crew)
+    lines = ["Crew: %s%s" % (crew, ", changed here: %s" % ", ".join(changed) if changed else ""), "",
+             "| Role | Member | Specialty | Steps |", "| --- | --- | --- | --- |"]
     for role, plugins in effective(members, config).items():
         for plugin in plugins:
             lines.append("| %s | %s | %s | %s |" % (role, plugin, specialty(members, role, plugin),
@@ -424,12 +506,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             stream.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("show", "for", "add", "remove"):
+    for name in ("show", "use", "for", "add", "remove"):
         p = sub.add_parser(name)
         if name == "add":
             p.add_argument("plugin")
             p.add_argument("--role")
             p.add_argument("--only", action="store_true", help="replace the role's members instead of joining them")
+        elif name == "use":
+            p.add_argument("crew", help="one of the crews in crews.json")
         elif name == "remove":
             p.add_argument("target", metavar="role|plugin")
         elif name == "for":
@@ -448,7 +532,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("not in a repository: the roster is kept in its .claude/crew.json", file=sys.stderr)
         return 2
     members = load_members()
-    config, error = read_config(root)
+    if args.cmd == "use":
+        return _use(root, members, args.crew)
+    crew, config, error = read_crew(root)
     if error and args.cmd == "for":
         print("%s, so the default crew applies" % error, file=sys.stderr)
     elif error:
@@ -459,7 +545,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _for(args, root, members, config)
 
     if args.cmd == "show":
-        print(show(members, config))
+        print(show(members, config, crew))
         note = roster_line(root, members)
         if note:
             print("\n" + note)
@@ -470,7 +556,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         target = args.target
         if target in members["roles"]:
             others = [n for n in effective(members, config)[target] if n != target]
-            write_config(root, _with(members, config, target, []), members)
+            write_config(root, _with(members, config, target, []), members, crew)
             print("%s is off for this repository (%s). Its steps are skipped; see the crew-workflow skill's "
                   "Roster section." % (target, CONFIG.as_posix()))
             if others:
@@ -486,7 +572,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print("%s is not on this crew" % target, file=sys.stderr)
             return 1
         left = [n for n in now if n != target]
-        write_config(root, _with(members, config, role, left), members)
+        write_config(root, _with(members, config, role, left), members, crew)
         print("%s is off this repository's crew; %s (%s)."
               % (target, "the %s role keeps %s" % (role, " and ".join(left)) if left
                  else "the %s role has no member left, so it is off" % role, CONFIG.as_posix()))
@@ -508,7 +594,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if changed == config:
         print("%s is already on this repository's crew; nothing changed." % plugin)
         return 0
-    write_config(root, changed, members)
+    write_config(root, changed, members, crew)
     print("The %s role of this repository is now %s (%s)."
           % (role, " and ".join("%s, %s" % (n, specialty(members, role, n))
                                 for n in effective(members, changed)[role]), CONFIG.as_posix()))

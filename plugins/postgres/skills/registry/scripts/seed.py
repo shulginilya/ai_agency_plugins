@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Load the ai_agency_plugins repository's skills, agents, crew roles and crew into the registry.
+"""Load the ai_agency_plugins repository's skills, agents, crew roles, members and crews into the registry.
 
     seed.py        # from any folder inside the repository
 
 The repository's files are the data: every SKILL.md and agent file under plugins/ (_template left out),
-the roles and their default members in the crew-workflow skill's members.json, each member's plugin.json,
-and the repository's own .claude/crew.json when it has one. Each record is checked first. When any file is
+the roles and their default members in the crew-workflow skill's members.json, the crews in its crews.json,
+each member's plugin.json, and the repository's own .claude/crew.json when it has one, which changes the crew
+it names. Each record is checked first. When any file is
 invalid, every problem is listed with its file and field, and nothing is written. The write is one
 transaction: new records are inserted, changed ones updated, the rest left alone. A record the repository
 no longer has is reported, never deleted. Exit 0 when the registry matches the repository, else 1.
@@ -29,7 +30,9 @@ import store  # noqa: E402
 from store import Records, stored  # noqa: E402
 
 CREW = "default"
+GENERAL = "general"  # the specialty of a member that declares none
 MEMBERS = Path("plugins") / "_shared" / "skills" / "crew-workflow" / "scripts" / "members.json"
+CREWS = MEMBERS.with_name("crews.json")
 ROSTER = Path(".claude") / "crew.json"
 OFF = "off"
 # a whole quoted value, then at most a comment
@@ -280,7 +283,7 @@ class _Source:
                     self.skills[name].append(skill)
 
     def member(self, role: str, member: str, path: Path, at: str) -> bool:
-        """Whether the crew can hold this member; a name it cannot is named at its own place in the file."""
+        """Whether the registry can hold this member; a name it cannot is named at its own place in the file."""
         try:
             registry.validate("crew", {"name": CREW, "roles": [{"role": role, "member": member}]})
         except registry.Invalid as exc:
@@ -288,8 +291,13 @@ class _Source:
             return False
         return True
 
-    def roles(self) -> Dict[str, str]:
-        """{role: its default member}, each title checked."""
+    def declared(self, plugin: Any) -> Dict[str, Any]:
+        """What the plugin's manifest says of its place on a crew."""
+        found = self.manifests.get(plugin, {}).get("crew") if isinstance(plugin, str) else None
+        return found if isinstance(found, dict) else {}
+
+    def roles(self) -> Dict[str, List[str]]:
+        """{role: its default members, the general one first}, each title checked."""
         path = self.root / MEMBERS
         data = self.json(path)
         if data is None:
@@ -300,62 +308,109 @@ class _Source:
             return {}
         out = {}
         for role, info in roles.items():
+            at = "/roles/%s" % role
             if not isinstance(info, dict):
-                self.problem(path, "/roles/%s: expected an object" % role)
-            elif not isinstance(info.get("default"), str) or info["default"] not in self.manifests:
-                self.problem(path, "/roles/%s/default: no such plugin" % role)
+                self.problem(path, at + ": expected an object")
+                continue
+            more = info.get("specialists", [])
+            if not isinstance(info.get("default"), str) or info["default"] not in self.manifests:
+                self.problem(path, at + "/default: no such plugin")
+            elif not isinstance(more, list):
+                self.problem(path, at + "/specialists: expected an array")
             elif self.valid("role", {k: v for k, v in (("name", role), ("title", info.get("title"))) if v is not None},
-                            path, "/roles/%s" % role) and \
-                    self.member(role, info["default"], path, "/roles/%s/default" % role):
-                out[role] = info["default"]
+                            path, at) and self.member(role, info["default"], path, at + "/default"):
+                wrong = [n for n, name in enumerate(more) if self.declared(name).get("role") != role]
+                for n in wrong:
+                    self.problem(path, "%s/specialists/%d: not a plugin that fills this role" % (at, n))
+                if not wrong:
+                    out[role] = [info["default"]] + more
         self.titles = {role: roles[role]["title"] for role in out}
         return out
 
-    def roster(self, defaults: Dict[str, str]) -> Dict[str, str]:
-        """{role: the plugin filling it, or "off"}: the defaults, as the repository's crew.json changes them."""
-        chosen = dict(defaults)
+    def specialty(self, role: str, plugin: str) -> Any:
+        return GENERAL if plugin == self.defaults[role][0] else self.declared(plugin).get("specialty", GENERAL)
+
+    def chosen(self, given: Any, crew: Dict[str, List[str]], path: Path, at: str) -> Dict[str, List[str]]:
+        """{role: the plugins filling it, none when it is off}: the crew, as a file's "roles" change it."""
+        crew = dict(crew)
+        if not isinstance(given, dict):
+            self.problem(path, at + ": expected an object")
+            return crew
+        for role, value in given.items():
+            here = "%s/%s" % (at, role)
+            names = value if isinstance(value, list) else [value]
+            if role not in self.defaults:
+                self.problem(path, here + ": no such role")
+            elif value == OFF:
+                crew[role] = []
+            elif value == self.defaults[role][0]:  # a role's own name means its default members
+                crew[role] = self.defaults[role]
+            elif not names or not all(isinstance(name, str) and (
+                    name == self.defaults[role][0] or self.declared(name).get("role") == role) for name in names):
+                self.problem(path, here + ": not a plugin that fills this role, nor a list of them, nor \"off\"")
+            elif len({json.dumps(self.specialty(role, name)) for name in names}) < len(names):
+                self.problem(path, here + ": two members with the same specialty")
+            elif all(self.member(role, name, path, here) for name in names):
+                crew[role] = names
+        return crew
+
+    def crews(self) -> Dict[str, Dict[str, Any]]:
+        """{crew: its description and {role: members}}, the one the repository's crew.json names as it changes it."""
+        out: Dict[str, Dict[str, Any]] = {
+            CREW: {"description": "The crew of the ai_agency_plugins repository.", "roles": dict(self.defaults)}}
+        path = self.root / CREWS
+        for name, info in ((self.json(path) or {}) if path.is_file() else {}).items():
+            if not isinstance(info, dict):
+                self.problem(path, "/%s: expected an object" % name)
+            else:
+                out[name] = {"description": info.get("description"),
+                             "roles": self.chosen(info.get("roles"), self.defaults, path, "/%s/roles" % name)}
         path = self.root / ROSTER
         data = self.json(path) if path.is_file() else {"roles": {}}
-        if data is None:
-            return chosen
-        roles = data.get("roles")
-        if not isinstance(roles, dict):
-            self.problem(path, "/roles: expected an object")
-            return chosen
-        for role, member in roles.items():
-            if role not in defaults:
-                self.problem(path, "/roles/%s: no such role" % role)
-                continue
-            declared = self.manifests.get(member, {}).get("crew") if isinstance(member, str) else None
-            fills = isinstance(declared, dict) and declared.get("role") == role
-            if member in (OFF, defaults[role]):
-                chosen[role] = member
-            elif fills:
-                if self.member(role, member, path, "/roles/%s" % role):
-                    chosen[role] = member
+        if data is not None:
+            name = data.get("crew", CREW)
+            if not isinstance(name, str) or name not in out:
+                self.problem(path, "/crew: no such crew")
             else:
-                self.problem(path, "/roles/%s: not a plugin that fills this role, nor \"off\"" % role)
-        return chosen
+                given = data.get("roles", {} if "crew" in data else None)
+                out[name]["roles"] = self.chosen(given, out[name]["roles"], path, "/roles")
+        return out
+
+    def filling(self) -> None:
+        """The role, member and crew records."""
+        self.defaults = self.roles()
+        crews = self.crews()
+        for role, usual in self.defaults.items():
+            names = crews[CREW]["roles"][role] or usual  # a role that is off is still a role
+            first = min(names, key=lambda name: self.specialty(role, name) != GENERAL)
+            self.add("role", {"name": role, "title": self.titles[role],
+                              "description": self.manifests[first].get("description"),
+                              "skills": sorted({skill for name in names for skill in self.skills[name]}),
+                              "agents": sorted({agent for name in names for agent in self.agents[name]})},
+                     self.root / "plugins" / first / "plugin.json")
+        for plugin in sorted(self.manifests):
+            role = next((role for role, usual in self.defaults.items() if plugin == usual[0]),
+                        self.declared(plugin).get("role"))
+            if isinstance(role, str) and role in self.defaults:
+                self.add("member", {"name": plugin, "role": role, "specialty": self.specialty(role, plugin),
+                                    "description": self.manifests[plugin].get("description"),
+                                    "skills": sorted(self.skills[plugin]), "agents": sorted(self.agents[plugin])},
+                         self.root / "plugins" / plugin / "plugin.json")
+        path = self.root / CREWS
+        for name, info in crews.items():
+            record = {"name": name, "description": info["description"], "roles": [
+                {"role": role, "member": member} for role in sorted(info["roles"]) for member in sorted(info["roles"][role])]}
+            if self.valid("crew", record, path, "/%s" % name):
+                self.records["crew"][name] = record
 
     def read(self) -> Records:
         for folder in sorted((self.root / "plugins").iterdir()):
             if folder.is_dir() and folder.name != "_template" and _has_files(folder):
                 self.plugin(folder)
         self.shared()
-        defaults = self.roles()
-        chosen = self.roster(defaults)
-        for role, default in defaults.items():
-            member = default if chosen[role] == OFF else chosen[role]
-            self.add("role", {"name": role, "title": self.titles[role],
-                              "description": self.manifests[member].get("description"),
-                              "skills": sorted(self.skills[member]), "agents": sorted(self.agents[member])},
-                     self.root / "plugins" / member / "plugin.json")
-        crew = {"name": CREW, "description": "The crew of the ai_agency_plugins repository.",
-                "roles": [{"role": role, "member": chosen[role]} for role in sorted(chosen) if chosen[role] != OFF]}
-        if self.valid("crew", crew, self.root / MEMBERS):
-            self.records["crew"][CREW] = crew
+        self.filling()
         if self.problems:
-            raise SourceError("\n".join(self.problems))
+            raise SourceError("\n".join(dict.fromkeys(self.problems)))
         return self.records
 
 

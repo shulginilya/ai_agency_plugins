@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "plugins" / "_shared" / "skills" / "postgres-layer
 import pgmigrate  # noqa: E402
 import registry  # noqa: E402
 
-KINDS = ("skill", "agent", "role", "crew")
+KINDS = ("skill", "agent", "role", "member", "crew")
 VALID = {
     "skill": {"name": "pdf-tools", "description": "Reads and writes PDF files.", "license": "MIT",
               "version": "1.0.0"},
@@ -27,13 +27,16 @@ VALID = {
               "tools": ["Read", "Grep"]},
     "role": {"name": "developer", "title": "Developer", "description": "Builds the change.",
              "skills": ["pdf-tools"], "agents": ["reviewer"]},
+    "member": {"name": "developer", "role": "developer", "specialty": "general", "description": "Builds it.",
+               "skills": ["pdf-tools"], "agents": ["reviewer"]},
     "crew": {"name": "default", "description": "The agency's crew.",
              "roles": [{"role": "developer", "member": "developer"}]},
 }
 # per kind: a field given the wrong JSON type, and a required field left out
 WRONG_TYPE = {"skill": ("description", 5), "agent": ("tools", "Read"), "role": ("skills", "pdf-tools"),
+              "member": ("specialty", 5),
               "crew": ("roles", {"role": "developer"})}
-REQUIRED = {"skill": "description", "agent": "description", "role": "title", "crew": "roles"}
+REQUIRED = {"skill": "description", "agent": "description", "role": "title", "member": "role", "crew": "roles"}
 
 
 class SchemaFileTests(unittest.TestCase):
@@ -47,7 +50,7 @@ class SchemaFileTests(unittest.TestCase):
             ids.add(schema["$id"])
         self.assertEqual(len(ids), len(KINDS))
 
-    def test_the_kinds_are_exactly_the_four_resources(self):
+    def test_the_kinds_are_exactly_the_five_resources(self):
         self.assertEqual(sorted(registry.KINDS), sorted(KINDS))
 
 
@@ -147,8 +150,14 @@ class ValidationTests(unittest.TestCase):
         for value in ([5], [""], ["x" * 129]):
             self.refused("agent", dict(VALID["agent"], tools=value), "/tools/0")
 
+    def test_a_member_names_its_role_and_specialty_by_the_name_rule(self):
+        for field in ("role", "specialty"):
+            self.refused("member", {k: v for k, v in VALID["member"].items() if k != field}, "/" + field)
+            for value in ("", "Type Script", "x" * 65, 5):
+                self.refused("member", dict(VALID["member"], **{field: value}), "/" + field)
+
     def test_every_link_list_holds_names(self):
-        for kind, field in (("role", "skills"), ("role", "agents")):
+        for kind, field in (("role", "skills"), ("role", "agents"), ("member", "skills"), ("member", "agents")):
             for value in (["Bad Name"], [5]):
                 self.refused(kind, dict(VALID[kind], **{field: value}), "/%s/0" % field)
 
@@ -160,8 +169,11 @@ class ValidationTests(unittest.TestCase):
                 self.refused("crew", dict(VALID["crew"], roles=[entry]), "/roles/0")
 
     def test_a_repeated_link_is_refused_as_the_table_would(self):
-        twice = [{"role": "developer", "member": "a"}, {"role": "developer", "member": "b"}]
-        self.refused("crew", dict(VALID["crew"], roles=twice), "/roles/1/role")
+        one, other = {"role": "developer", "member": "a"}, {"member": "b", "role": "developer"}
+        registry.validate("crew", dict(VALID["crew"], roles=[one, other]))  # a role may have several members
+        self.refused("crew", dict(VALID["crew"], roles=[one, other, {"member": "a", "role": "developer"}]),
+                     "/roles/2: duplicate")
+        self.refused("member", dict(VALID["member"], skills=["pdf-tools", "pdf-tools"]), "/skills/1")
         self.refused("role", dict(VALID["role"], skills=["pdf-tools", "pdf-tools"]), "/skills/1")
         self.refused("role", dict(VALID["role"], agents=["reviewer", "reviewer"]), "/agents/1")
 

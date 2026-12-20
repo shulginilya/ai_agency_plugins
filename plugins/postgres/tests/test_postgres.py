@@ -172,17 +172,18 @@ class LayerTests(unittest.TestCase):
 
 
 REGISTRY = ROOT / "plugins" / "postgres" / "skills" / "registry" / "migrations"
-REGISTRY_TABLES = ["agent", "crew", "crew_role", "role", "role_agent", "role_skill", "schema_migrations", "skill"]
+REGISTRY_TABLES = ["agent", "crew", "crew_member", "crew_role", "member", "member_agent", "member_skill", "role",
+                   "role_agent", "role_skill", "schema_migrations", "skill"]
 
 
 @unittest.skipIf(REASON is not None, "database tests skipped: %s" % REASON)
 class RegistryTests(unittest.TestCase):
     """The registry tables (#254), applied the way /postgres:setup applies them."""
 
-    def migrate(self):
+    def migrate(self, folder=REGISTRY):
         env = dict(self.env, AI_AGENCY_PG_URI=self.uri)
         return subprocess.run([sys.executable, str(SCRIPTS / "pgmigrate.py"), "--schema", "registry",
-                               "--migrations", str(REGISTRY)], capture_output=True, text=True, env=env,
+                               "--migrations", str(folder)], capture_output=True, text=True, env=env,
                               stdin=subprocess.DEVNULL, timeout=120)
 
     tables = LayerTests.tables
@@ -205,7 +206,10 @@ class RegistryTests(unittest.TestCase):
             "JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = tc.constraint_name "
             "AND ccu.constraint_schema = tc.constraint_schema WHERE tc.constraint_type = 'FOREIGN KEY' "
             "AND tc.table_schema = 'registry' ORDER BY 1, 2").fetchall()
-        self.assertEqual(links, [("crew_role", "crew"), ("crew_role", "role"), ("role_agent", "agent"),
+        self.assertEqual(links, [("crew_member", "crew"), ("crew_member", "member"), ("crew_member", "role"),
+                                 ("crew_role", "crew"), ("crew_role", "role"), ("member", "role"),
+                                 ("member_agent", "agent"), ("member_agent", "member"),
+                                 ("member_skill", "member"), ("member_skill", "skill"), ("role_agent", "agent"),
                                  ("role_agent", "role"), ("role_skill", "role"), ("role_skill", "skill")])
 
     def test_a_link_to_a_missing_record_is_refused_and_one_to_existing_records_is_kept(self):
@@ -214,53 +218,93 @@ class RegistryTests(unittest.TestCase):
         db.execute("INSERT INTO registry.skill (name, description) VALUES ('pdf-tools', 'PDFs')")
         db.execute("INSERT INTO registry.role (name, title) VALUES ('developer', 'Developer')")
         db.execute("INSERT INTO registry.role_skill (role, skill) VALUES ('developer', 'pdf-tools')")
+        db.execute("INSERT INTO registry.crew (name) VALUES ('default')")
+        for member in ("ada", "bob"):  # several members on one role of one crew
+            db.execute("INSERT INTO registry.member (name, role) VALUES (%s, 'developer')", (member,))
+            db.execute("INSERT INTO registry.crew_member VALUES ('default', 'developer', %s)", (member,))
+        db.execute("DELETE FROM registry.member WHERE name = 'bob'")
+        self.assertEqual(db.execute("SELECT member FROM registry.crew_member").fetchall(), [("ada",)])
         for statement in ("INSERT INTO registry.role_skill (role, skill) VALUES ('developer', 'gone')",
                           "INSERT INTO registry.role_agent (role, agent) VALUES ('nobody', 'gone')",
-                          "INSERT INTO registry.crew_role (crew, role, member) VALUES ('none', 'developer', 'x')"):
+                          "INSERT INTO registry.member (name, role) VALUES ('cy', 'nobody')",
+                          "INSERT INTO registry.member_skill VALUES ('nobody', 'pdf-tools')",
+                          "INSERT INTO registry.crew_member (crew, role, member) VALUES ('none', 'developer', 'ada')",
+                          "INSERT INTO registry.crew_member (crew, role, member) VALUES ('default', 'developer', 'x')"):
             with self.subTest(statement=statement):
                 with self.assertRaises(psycopg.errors.ForeignKeyViolation):
                     db.execute(statement)
 
     def test_removing_a_record_removes_its_links(self):
         db = self.db
-        db.execute("INSERT INTO registry.role (name, title) VALUES ('developer', 'Developer')")
-        db.execute("INSERT INTO registry.crew (name) VALUES ('default')")
-        db.execute("INSERT INTO registry.crew_role (crew, role, member) VALUES ('default', 'developer', 'developer')")
-        db.execute("DELETE FROM registry.crew WHERE name = 'default'")
-        self.assertEqual(db.execute("SELECT count(*) FROM registry.crew_role").fetchone()[0], 0)
-        db.execute("INSERT INTO registry.skill (name, description) VALUES ('pdf-tools', 'PDFs')")
-        db.execute("INSERT INTO registry.agent (name, description) VALUES ('reviewer', 'Reviews')")
-        db.execute("INSERT INTO registry.crew (name) VALUES ('default')")
-        for link in ("INSERT INTO registry.role_skill VALUES ('developer', 'pdf-tools')",
-                     "INSERT INTO registry.role_agent VALUES ('developer', 'reviewer')",
-                     "INSERT INTO registry.crew_role VALUES ('default', 'developer', 'developer')"):
-            db.execute(link)
-        db.execute("DELETE FROM registry.role WHERE name = 'developer'")
-        for table in ("role_skill", "role_agent", "crew_role"):
-            self.assertEqual(db.execute("SELECT count(*) FROM registry.%s" % table).fetchone()[0], 0, table)
-        db.execute("INSERT INTO registry.role (name, title) VALUES ('developer', 'Developer')")
-        db.execute("INSERT INTO registry.role_skill VALUES ('developer', 'pdf-tools')")
-        db.execute("INSERT INTO registry.role_agent VALUES ('developer', 'reviewer')")
-        db.execute("DELETE FROM registry.skill")
-        db.execute("DELETE FROM registry.agent")
-        for table in ("role_skill", "role_agent"):
-            self.assertEqual(db.execute("SELECT count(*) FROM registry.%s" % table).fetchone()[0], 0, table)
+        links = {"role_skill": ("developer", "pdf-tools"), "role_agent": ("developer", "reviewer"),
+                 "member_skill": ("ada", "pdf-tools"), "member_agent": ("ada", "reviewer"),
+                 "crew_member": ("default", "developer", "ada")}
+        for gone, emptied in (("crew", ["crew_member"]), ("member", ["crew_member", "member_agent", "member_skill"]),
+                              ("skill", ["member_skill", "role_skill"]), ("agent", ["member_agent", "role_agent"]),
+                              ("role", sorted(links))):
+            with self.subTest(gone=gone):
+                db.execute("TRUNCATE registry.skill, registry.agent, registry.role, registry.crew CASCADE")
+                db.execute("INSERT INTO registry.skill (name, description) VALUES ('pdf-tools', 'PDFs')")
+                db.execute("INSERT INTO registry.agent (name, description) VALUES ('reviewer', 'Reviews')")
+                db.execute("INSERT INTO registry.role (name, title) VALUES ('developer', 'Developer')")
+                db.execute("INSERT INTO registry.crew (name) VALUES ('default')")
+                db.execute("INSERT INTO registry.member (name, role) VALUES ('ada', 'developer')")
+                for table, row in links.items():
+                    db.execute("INSERT INTO registry.%s VALUES (%s)" % (table, ", ".join(["%s"] * len(row))), row)
+                db.execute("DELETE FROM registry.%s" % gone)
+                self.assertEqual([table for table in sorted(links) if not db.execute(
+                    "SELECT count(*) FROM registry.%s" % table).fetchone()[0]], emptied)
+
+    def test_the_members_migration_keeps_what_the_registry_holds(self):
+        db = self.db
+        db.execute("DROP SCHEMA registry CASCADE")
+        first = self.folder / "first"
+        first.mkdir()
+        shutil.copy(str(REGISTRY / "0001_registry.sql"), str(first))
+        self.assertEqual(self.migrate(first).returncode, 0)
+        for statement in (
+                "INSERT INTO registry.skill (name, description) VALUES ('building', 'B'), ('testing', 'T'), ('alone', 'A')",
+                "INSERT INTO registry.agent (name, description) VALUES ('implementer', 'I')",
+                "INSERT INTO registry.role (name, title, description) VALUES ('developer', 'Developer', 'Builds.'), "
+                "('qa', 'QA', NULL), ('devops', 'DevOps', 'Off everywhere.'), ('design', 'D', NULL)",
+                "INSERT INTO registry.crew (name) VALUES ('default'), ('other')",
+                "INSERT INTO registry.role_skill VALUES ('developer', 'building'), ('qa', 'testing'), ('devops', 'alone')",
+                "INSERT INTO registry.role_agent VALUES ('developer', 'implementer')",
+                "INSERT INTO registry.crew_role VALUES ('default', 'developer', 'ada'), ('default', 'qa', 'qa'), "
+                "('other', 'developer', 'qa'), ('other', 'design', 'both'), ('default', 'design', 'ada'), "
+                "('other', 'qa', 'both')"):
+            db.execute(statement)
+        kept = ["skill", "agent", "role", "crew", "role_skill", "role_agent", "crew_role"]
+        before = {table: db.execute("SELECT * FROM registry.%s ORDER BY 1, 2" % table).fetchall() for table in kept}
+        result = self.migrate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual({table: db.execute("SELECT * FROM registry.%s ORDER BY 1, 2" % table).fetchall()
+                          for table in kept}, before)
+        self.assertEqual(sorted(db.execute("SELECT * FROM registry.crew_member").fetchall()), sorted(before["crew_role"]))
+        # the role named like the member first, else the first by name
+        self.assertEqual(db.execute("SELECT name, role, specialty, description FROM registry.member ORDER BY 1").fetchall(),
+                         [("ada", "design", "general", None), ("both", "design", "general", None),
+                          ("qa", "qa", "general", None)])
+        self.assertEqual(db.execute("SELECT * FROM registry.member_skill").fetchall(), [("qa", "testing")])
+        for kind, records in store.stored(db).items():
+            for record in records.values():
+                registry.validate(kind, record)
 
     def test_a_name_the_schemas_refuse_is_refused_by_the_table_too(self):
         import psycopg
         inserts = {"skill": "INSERT INTO registry.skill (name, description) VALUES (%s, 'x')",
                    "agent": "INSERT INTO registry.agent (name, description) VALUES (%s, 'x')",
                    "role": "INSERT INTO registry.role (name, title) VALUES (%s, 'x')",
+                   "member": "INSERT INTO registry.member (name, role) VALUES (%s, 'developer')",
                    "crew": "INSERT INTO registry.crew (name) VALUES (%s)"}
+        self.db.execute("INSERT INTO registry.role (name, title) VALUES ('developer', 'Developer')")
         for table, statement in inserts.items():
             for name in ("Pdf", "a--b", "-a", "pdf\n", "x" * 65, ""):
                 with self.subTest(table=table, name=name):
                     with self.assertRaises(psycopg.errors.CheckViolation):
                         self.db.execute(statement, (name,))
-        self.db.execute("INSERT INTO registry.role (name, title) VALUES ('developer', 'Developer')")
-        self.db.execute("INSERT INTO registry.crew (name) VALUES ('default')")
         with self.assertRaises(psycopg.errors.CheckViolation):
-            self.db.execute("INSERT INTO registry.crew_role VALUES ('default', 'developer', 'Bad')")
+            self.db.execute("INSERT INTO registry.member (name, role, specialty) VALUES ('ada', 'developer', 'Type Script')")
 
 
 @unittest.skipIf(REASON is not None, "database tests skipped: %s" % REASON)
@@ -287,7 +331,7 @@ class SeedTests(unittest.TestCase):
         return self.db.execute(sql).fetchall()
 
     def stamps(self):
-        return {(kind, name): at for kind in ("skill", "agent", "role", "crew")
+        return {(kind, name): at for kind in registry.KINDS
                 for name, at in self.rows("SELECT name, updated_at FROM registry.%s" % kind)}
 
     def changed(self, before):
@@ -301,16 +345,46 @@ class SeedTests(unittest.TestCase):
     def test_every_record_and_link_is_loaded(self):
         self.assertEqual(self.migrate().returncode, 0)
         out = self.seeded()
-        self.assertIn("Registry: 10 inserted, 0 updated, 0 unchanged", out)
+        self.assertIn("Registry: 13 inserted, 0 updated, 0 unchanged", out)
         self.assertEqual(self.rows("SELECT name, description, license, version FROM registry.skill "
                                    "WHERE name = 'building'"), [("building", "Does a thing.", "MIT", "0.1.0")])
         self.assertEqual(self.rows("SELECT name, model, tools FROM registry.agent ORDER BY 1"),
                          [("checker", "sonnet", ["Read", "Grep"]), ("implementer", "sonnet", ["Read", "Grep"])])
-        self.assertEqual(self.rows("SELECT crew, role, member FROM registry.crew_role ORDER BY 2"),
+        self.assertEqual(self.rows("SELECT crew, role, member FROM registry.crew_member ORDER BY 2"),
                          [("default", "developer", "developer"), ("default", "qa", "qa")])
         self.assertEqual(self.rows("SELECT role, skill FROM registry.role_skill ORDER BY 1, 2"),
                          [("developer", "building"), ("developer", "tickets"), ("qa", "testing"), ("qa", "tickets")])
         self.assertEqual(self.rows("SELECT role, agent FROM registry.role_agent"), [("developer", "implementer")])
+        self.assertEqual(self.rows("SELECT name, role, specialty FROM registry.member ORDER BY 1"),
+                         [("developer", "developer", "general"), ("other-qa", "qa", "general"), ("qa", "qa", "general")])
+        self.assertEqual(self.rows("SELECT member, skill FROM registry.member_skill ORDER BY 1, 2"),
+                         [("developer", "building"), ("developer", "tickets"), ("other-qa", "other-testing"),
+                          ("qa", "testing"), ("qa", "tickets")])
+        self.assertEqual(self.rows("SELECT member, agent FROM registry.member_agent ORDER BY 1"),
+                         [("developer", "implementer"), ("other-qa", "checker")])
+
+    def test_a_seed_after_the_migration_gives_each_member_its_own_skills(self):
+        first = self.folder / "first"
+        first.mkdir()
+        shutil.copy(str(REGISTRY / "0001_registry.sql"), str(first))
+        self.assertEqual(self.migrate(first).returncode, 0)
+        before = self.seed()  # this version needs the new tables, and says how to get them
+        self.assertEqual(before.returncode, 1)
+        self.assertIn("an older version's. Run /postgres:setup", before.stdout)
+        self.db.execute("INSERT INTO registry.role (name, title) VALUES ('developer', 'Developer')")
+        self.db.execute("INSERT INTO registry.skill (name, description) VALUES ('mixed', 'Both.')")
+        self.db.execute("INSERT INTO registry.role_skill VALUES ('developer', 'mixed')")
+        self.db.execute("INSERT INTO registry.crew (name) VALUES ('default')")
+        self.db.execute("INSERT INTO registry.crew_role VALUES ('default', 'developer', 'developer')")
+        self.assertEqual(self.migrate().returncode, 0)
+        fixture.specialist(self.repo)
+        self.seeded()
+        self.assertEqual(self.rows("SELECT member, skill FROM registry.member_skill WHERE member LIKE '%developer' "
+                                   "ORDER BY 1, 2"),
+                         [("developer", "building"), ("developer", "tickets"), ("ts-developer", "typing")])
+        self.assertEqual(self.rows("SELECT crew, member FROM registry.crew_member WHERE role = 'developer' ORDER BY 1, 2"),
+                         [("default", "developer"), ("default", "ts-developer"), ("typescript", "ts-developer")])
+        self.assertIn("Registry: 0 inserted, 0 updated", self.seeded())
 
     def test_this_repo_loads_and_a_second_run_changes_nothing(self):
         self.assertEqual(self.migrate().returncode, 0)
@@ -322,7 +396,7 @@ class SeedTests(unittest.TestCase):
     def test_the_consoles_client_encoding_does_not_change_what_is_read(self):
         self.ready()
         self.env["PGCLIENTENCODING"] = "SQL_ASCII"
-        self.assertIn("Registry: 0 inserted, 0 updated, 10 unchanged", self.seeded())
+        self.assertIn("Registry: 0 inserted, 0 updated, 13 unchanged", self.seeded())
 
     def test_one_changed_version_updates_only_that_row(self):
         self.ready()
@@ -344,7 +418,7 @@ class SeedTests(unittest.TestCase):
         fixture.roster(self.repo, {"qa": "other-qa", "developer": "off"})
         self.assertIn("Registry: 0 inserted, 2 updated", self.seeded())
         self.assertEqual(self.changed(before), [("crew", "default"), ("role", "qa")])
-        self.assertEqual(self.rows("SELECT role, member FROM registry.crew_role"), [("qa", "other-qa")])
+        self.assertEqual(self.rows("SELECT role, member FROM registry.crew_member"), [("qa", "other-qa")])
         self.assertEqual(self.rows("SELECT skill FROM registry.role_skill WHERE role = 'qa'"), [("other-testing",)])
         self.assertEqual(self.rows("SELECT agent FROM registry.role_agent WHERE role = 'qa'"), [("checker",)])
 
@@ -352,7 +426,7 @@ class SeedTests(unittest.TestCase):
         self.ready()
         shutil.rmtree(str(self.repo / "plugins" / "other-qa" / "skills"))
         out = self.seeded()
-        self.assertIn("Registry: 0 inserted, 0 updated", out)
+        self.assertIn("Registry: 0 inserted, 1 updated", out)  # the member that used it
         self.assertIn("skill other-testing", out)
         self.assertEqual(self.rows("SELECT count(*) FROM registry.skill WHERE name = 'other-testing'"), [(1,)])
 
@@ -433,7 +507,8 @@ class ReadTests(unittest.TestCase):
     def test_get_gives_one_record(self):
         self.seeded()
         source = seed.collect(self.repo)
-        for kind, name in (("skill", "building"), ("agent", "implementer"), ("role", "developer")):
+        for kind, name in (("skill", "building"), ("agent", "implementer"), ("role", "developer"),
+                           ("member", "other-qa")):
             with self.subTest(kind=kind):
                 self.assertEqual(self.read("get", kind, name),
                                  {"api_version": 1, "type": kind, "item": source[kind][name]})
@@ -446,9 +521,10 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(data["item"], source["crew"]["default"])
         self.assertEqual(data["item"]["roles"], [{"role": "developer", "member": "developer"}])
         self.assertEqual(data["roles"], [source["role"]["developer"]])
+        self.assertEqual(data["members"], [source["member"]["developer"]])
         self.assertEqual(data["skills"], [source["skill"][name] for name in ("building", "tickets")])
         self.assertEqual(data["agents"], [source["agent"]["implementer"]])
-        for field, kind in (("roles", "role"), ("skills", "skill"), ("agents", "agent")):
+        for field, kind in (("roles", "role"), ("members", "member"), ("skills", "skill"), ("agents", "agent")):
             for record in data[field]:
                 registry.validate(kind, record)
 
@@ -532,17 +608,18 @@ class ReadTests(unittest.TestCase):
 
     def test_links_come_back_in_name_order_however_they_are_stored(self):
         self.seeded()
-        for table, field, kind in (("role_skill", "skill", "skill"), ("role_agent", "agent", "agent")):
-            names = sorted(seed.collect(self.repo)[kind])
-            self.db.execute("DELETE FROM registry.%s" % table)
+        for owner, field in (("role", "skill"), ("role", "agent"), ("member", "skill"), ("member", "agent")):
+            names = sorted(seed.collect(self.repo)[field])
+            self.db.execute("DELETE FROM registry.%s_%s" % (owner, field))
             for name in reversed(names):
-                self.db.execute("INSERT INTO registry.%s (role, %s) VALUES ('qa', %%s)" % (table, field), (name,))
-            self.assertEqual(self.read("get", "role", "qa")["item"][field + "s"], names)
-        self.db.execute("DELETE FROM registry.crew_role")
-        for role in ("qa", "developer"):
-            self.db.execute("INSERT INTO registry.crew_role (crew, role, member) VALUES ('default', %s, %s)", (role, role))
-        self.assertEqual([entry["role"] for entry in self.read("get", "crew", "default")["item"]["roles"]],
-                         ["developer", "qa"])
+                self.db.execute("INSERT INTO registry.%s_%s VALUES ('qa', %%s)" % (owner, field), (name,))
+            self.assertEqual(self.read("get", owner, "qa")["item"][field + "s"], names)
+        self.db.execute("DELETE FROM registry.crew_member")
+        filled = [("qa", "qa"), ("qa", "other-qa"), ("developer", "developer")]
+        for role, member in filled:
+            self.db.execute("INSERT INTO registry.crew_member VALUES ('default', %s, %s)", (role, member))
+        self.assertEqual([(entry["role"], entry["member"]) for entry in self.read("get", "crew", "default")["item"]["roles"]],
+                         sorted(filled))
 
     def test_the_database_refuses_a_write_on_the_connection_reads_use(self):
         import psycopg
@@ -598,8 +675,8 @@ class TransferTests(unittest.TestCase):
 
     def everything(self):
         """Every row of every table, when each was written aside."""
-        columns = dict(store.COLUMNS, crew_role=("crew", "role", "member"), role_skill=("role", "skill"),
-                       role_agent=("role", "agent"))
+        columns = dict(store.COLUMNS, crew_member=("crew", "role", "member"), role_skill=("role", "skill"),
+                       role_agent=("role", "agent"), member_skill=("member", "skill"), member_agent=("member", "agent"))
         return {table: sorted(self.db.execute("SELECT %s FROM registry.%s" % (", ".join(names), table)).fetchall(), key=str)
                 for table, names in columns.items()}
 
@@ -610,6 +687,7 @@ class TransferTests(unittest.TestCase):
         self.seeded()
         self.db.execute("DELETE FROM registry.skill WHERE name IN ('crew-workflow', 'other-testing')")
         self.db.execute("DELETE FROM registry.agent WHERE name = 'checker'")  # what the crew does not use
+        self.db.execute("DELETE FROM registry.member WHERE name = 'other-qa'")
         self.db.execute("UPDATE registry.skill SET description = %s WHERE name = 'testing'", ("T \u2014 \U0001f600 \"q\"\nx",))
         self.db.execute("UPDATE registry.agent SET tools = '{\"Bash(a, b)\",Read}'")
         before = self.everything()
@@ -627,27 +705,61 @@ class TransferTests(unittest.TestCase):
             len(before[kind]) for kind in registry.KINDS), out)
         self.assertIsNone(code)
 
-    def test_this_repositorys_own_crew_goes_through(self):
-        self.seeded(ROOT)
+    def test_this_repositorys_own_crews_go_through(self):
+        for name in ("default", "typescript"):
+            with self.subTest(crew=name):
+                self.emptied()
+                self.seeded(ROOT)
+                self.file = self.out / ("crew-%s.json" % name)
+                self.exported("crew", name)
+                self.emptied()
+                code = self.preview()[1]
+                self.assertEqual(self.transfer("import", self.file, "--approved", code).returncode, 0)
+                again = self.out / "again.json"
+                self.exported("crew", name, again)
+                self.assertEqual(again.read_bytes(), self.file.read_bytes())
+                again.unlink()
+                source = seed.collect(ROOT)
+                crew = source["crew"][name]
+                with store.session(self.env) as connection:
+                    now = store.stored(connection)
+                self.assertEqual(now["crew"], {name: crew})
+                self.assertEqual(now["member"], {entry["member"]: source["member"][entry["member"]] for entry in crew["roles"]})
+
+    def older(self):
+        """The exported crew as the version before members wrote it."""
+        data = json.loads(self.file.read_text(encoding="utf-8"))
+        del data["members"]
+        self.file.write_text(json.dumps(dict(data, format_version=1)), encoding="utf-8")
+
+    def test_a_file_from_before_members_imports_with_members_from_its_roles(self):
+        self.seeded()
         self.exported("crew", "default")
+        source = seed.collect(self.repo)["member"]
+        self.older()
+        self.assertIsNone(self.preview()[1])  # the registry knows these members: nothing to change
         self.emptied()
-        code = self.preview()[1]
+        out, code = self.preview()
+        self.assertIn("insert  member qa\n      role: qa\n      specialty: general\n", out)
         self.assertEqual(self.transfer("import", self.file, "--approved", code).returncode, 0)
-        again = self.out / "again.json"
-        self.exported("crew", "default", again)
-        self.assertEqual(again.read_bytes(), self.file.read_bytes())
+        with store.session(self.env) as connection:
+            self.assertEqual(store.stored(connection)["member"], {name: source[name] for name in ("developer", "qa")})
+        self.emptied()
+        self.assertIn("crew default needs member qa", self.refused("import", self.file, "--skip", "member/qa"))
 
     def test_each_export_holds_what_it_references_and_no_more(self):
         self.seeded()
         source = seed.collect(self.repo)
         for kind, name, expected in (
-                ("crew", "default", (["building", "testing", "tickets"], ["implementer"], ["developer", "qa"], ["default"])),
-                ("role", "developer", (["building", "tickets"], ["implementer"], ["developer"], [])),
-                ("skill", "testing", (["testing"], [], [], [])), ("agent", "checker", ([], ["checker"], [], []))):
+                ("crew", "default", (["building", "testing", "tickets"], ["implementer"], ["developer", "qa"],
+                                     ["developer", "qa"], ["default"])),
+                ("role", "developer", (["building", "tickets"], ["implementer"], ["developer"], [], [])),
+                ("member", "other-qa", (["other-testing", "testing", "tickets"], ["checker"], ["qa"], ["other-qa"], [])),
+                ("skill", "testing", (["testing"], [], [], [], [])), ("agent", "checker", ([], ["checker"], [], [], []))):
             with self.subTest(kind=kind):
                 self.exported(kind, name)
                 data = json.loads((self.out / ("%s-%s.json" % (kind, name))).read_text(encoding="utf-8"))
-                self.assertEqual((data["format_version"], data["type"], data["name"]), (1, kind, name))
+                self.assertEqual((data["format_version"], data["type"], data["name"]), (2, kind, name))
                 for one, names in zip(registry.KINDS, expected):
                     self.assertEqual(data[one + "s"], [source[one][each] for each in names])
                     for record in data[one + "s"]:
@@ -673,7 +785,8 @@ class TransferTests(unittest.TestCase):
         self.exported("skill", "building")  # one it does not touch
 
     def test_the_password_of_the_database_itself_is_never_exported(self):
-        records = {"skill": {"a": {"name": "a", "description": "it is My-Pa55word."}}, "agent": {}, "role": {}, "crew": {}}
+        records = {"skill": {"a": {"name": "a", "description": "it is My-Pa55word."}}, "agent": {}, "role": {}, "member": {},
+                   "crew": {}}
         env = dict(self.env, AI_AGENCY_PG_URI="postgresql://u:My-Pa55word@h/db")
         with mock.patch.object(store, "reading"), mock.patch.object(store, "stored", return_value=records), \
                 self.assertRaises(transfer.Refused) as caught:
@@ -722,7 +835,8 @@ class TransferTests(unittest.TestCase):
         self.seeded()
         self.exported("crew", "default")
         self.db.execute("DELETE FROM registry.agent WHERE name = 'implementer'")
-        self.db.execute("UPDATE registry.crew_role SET member = 'old' WHERE role = 'qa'")
+        self.db.execute("INSERT INTO registry.member (name, role) VALUES ('old', 'qa')")
+        self.db.execute("UPDATE registry.crew_member SET member = 'old' WHERE role = 'qa'")
         data = json.loads(self.file.read_text(encoding="utf-8"))
         data["skills"][0]["description"] = "New\n\x1b[31m" + "x" * 500 + " end"
         data["skills"][1]["description"] = "z" * 300 + " new"
@@ -754,10 +868,11 @@ class TransferTests(unittest.TestCase):
         self.assertIn("insert  skill building\n", out)
         self.assertIn("update  role developer (agents, skills)\n", out)
         self.assertIn("update  role qa (title)\n", out)
-        self.assertIn("1 to insert, 2 to update, 0 skipped, 4 unchanged", out)
+        self.assertIn("update  member developer (skills)\n", out)
+        self.assertIn("1 to insert, 3 to update, 0 skipped, 5 unchanged", out)
         done = self.transfer("import", self.file, "--approved", code)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("1 inserted, 2 updated, 0 skipped, 4 unchanged", done.stdout)
+        self.assertIn("1 inserted, 3 updated, 0 skipped, 5 unchanged", done.stdout)
         now = self.everything()
         now["skill"] = [row for row in now["skill"] if row[0] != "mine"]  # what the file does not hold stays
         self.assertEqual(now, wanted)
@@ -799,7 +914,7 @@ class TransferTests(unittest.TestCase):
         self.assertIn("building", self.refused("import", self.file, "--skip", "building"))
         self.emptied()
         for skip, needs in (("skill/tickets", "role developer"), ("agent/implementer", "role developer"),
-                            ("role/qa", "crew default")):
+                            ("role/qa", "member qa"), ("member/qa", "crew default")):
             with self.subTest(skip=skip):
                 out = self.refused("import", self.file, "--skip", skip)
                 self.assertIn(needs, out)
@@ -811,7 +926,7 @@ class TransferTests(unittest.TestCase):
         good = json.loads(self.file.read_text(encoding="utf-8"))
         self.emptied()
         code = self.preview()[1]
-        for bad, named in ((dict(good, format_version=2), "/format_version"),
+        for bad, named in ((dict(good, format_version=3), "/format_version"),
                            (dict(good, skills=good["skills"][1:]), "/roles/0/skills/0"),
                            (dict(good, crews=[{"name": "default"}]), "/crews/0/roles: required")):
             with self.subTest(named=named):

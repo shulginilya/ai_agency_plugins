@@ -21,12 +21,16 @@ import jsonschema_lite  # noqa: E402
 
 SECRET = "s3cr3t-pa55"
 GOOD = {
-    "format_version": 1, "type": "crew", "name": "default",
+    "format_version": 2, "type": "crew", "name": "default",
     "skills": [{"name": "building", "description": "Builds."}, {"name": "tickets", "description": "Files."}],
     "agents": [{"name": "implementer", "description": "Builds one slice.", "tools": ["Read"]}],
     "roles": [{"name": "developer", "title": "Developer", "skills": ["building", "tickets"], "agents": ["implementer"]}],
-    "crews": [{"name": "default", "roles": [{"role": "developer", "member": "developer"}]}],
+    "members": [{"name": "ada", "role": "developer", "specialty": "general", "skills": ["building"]}],
+    "crews": [{"name": "default", "roles": [{"role": "developer", "member": "ada"}]}],
 }
+# as the version before members wrote it
+OLDER = dict({key: value for key, value in GOOD.items() if key != "members"}, format_version=1)
+EMPTY = {kind: {} for kind in registry.KINDS}
 
 
 def changed(*path, to):
@@ -63,29 +67,60 @@ class FileTests(unittest.TestCase):
             self.assertEqual((kind, name), ("crew", "default"))
             self.assertEqual({kind: sorted(records[kind]) for kind in records},
                              {"skill": ["building", "tickets"], "agent": ["implementer"], "role": ["developer"],
-                              "crew": ["default"]})
+                              "member": ["ada"], "crew": ["default"]})
 
     def test_records_are_read_in_the_shape_the_registry_gives_them_back(self):
         data = changed("roles", 0, "skills", to=["tickets", "building"])
         data["agents"][0]["tools"] = []
         data["skills"].append({"name": "alone", "description": "Alone."})
         data["roles"].append({"name": "a-role", "title": "A", "skills": [], "agents": []})
-        data["crews"][0]["roles"].append({"role": "a-role", "member": "x"})
+        data["members"] += [{"name": "x", "role": "a-role", "specialty": "general", "skills": []},
+                            {"name": "a", "role": "developer", "specialty": "typescript", "skills": ["tickets", "building"]}]
+        data["crews"][0]["roles"] += [{"role": "developer", "member": "a"}, {"role": "a-role", "member": "x"}]
         data["crews"].append({"name": "empty", "roles": []})
         self.file.write_text(json.dumps(data), encoding="utf-8")
         records = transfer.read(self.file)[2]
         self.assertEqual(records["role"]["developer"]["skills"], ["building", "tickets"])
         self.assertEqual(records["role"]["a-role"], {"name": "a-role", "title": "A"})
         self.assertNotIn("tools", records["agent"]["implementer"])
-        self.assertEqual([entry["role"] for entry in records["crew"]["default"]["roles"]], ["a-role", "developer"])
+        self.assertEqual([(entry["role"], entry["member"]) for entry in records["crew"]["default"]["roles"]],
+                         [("a-role", "x"), ("developer", "a"), ("developer", "ada")])
+        self.assertEqual(records["member"]["a"]["skills"], ["building", "tickets"])
+        self.assertEqual(records["member"]["x"], {"name": "x", "role": "a-role", "specialty": "general"})
         self.assertEqual(records["crew"]["empty"], {"name": "empty", "roles": []})
 
     def test_an_unknown_format_version_is_named_before_anything_else(self):
-        for version in (2, 0, "1", True, 1.5, [1], {}):
+        for version in (3, 0, "1", True, 1.5, [1], {}):
             with self.subTest(version=version):
                 self.assertIn("/format_version", self.refused({"format_version": version, "new_shape": 1}))
-                self.assertIn("this plugin reads version 1", self.refused({"format_version": version}))
+                self.assertIn("this plugin reads versions 1 and 2", self.refused({"format_version": version}))
         self.assertIn("/format_version: required", self.refused(changed("format_version", to=None)))
+
+    def test_a_file_from_before_members_is_read_and_its_members_come_from_their_roles(self):
+        data = json.loads(json.dumps(OLDER))
+        data["roles"][0]["description"] = "Builds."
+        data["roles"].append({"name": "qa", "title": "QA"})
+        data["crews"][0]["roles"] += [{"role": "qa", "member": "zoe"}]
+        # one that fills two roles on two crews: the role named like it counts, as in the migration
+        data["crews"].append({"name": "other", "roles": [{"role": "developer", "member": "qa"}, {"role": "qa", "member": "qa"}]})
+        self.file.write_text(json.dumps(data), encoding="utf-8")
+        records = transfer.read(self.file)[2]
+        self.assertEqual(records["member"], {})
+        ada = {"name": "ada", "role": "developer", "specialty": "general", "description": "Builds.",
+               "skills": ["building", "tickets"], "agents": ["implementer"]}
+        found = transfer.with_members(records, EMPTY)["member"]
+        self.assertEqual(found, {"ada": ada, "zoe": {"name": "zoe", "role": "qa", "specialty": "general"},
+                                 "qa": {"name": "qa", "role": "qa", "specialty": "general"}})
+        for record in found.values():
+            registry.validate("member", record)
+        # what the registry knows of a member is better than a guess
+        known = dict(EMPTY, member={"ada": dict(ada, specialty="typescript")})
+        self.assertEqual(sorted(transfer.with_members(records, known)["member"]), ["qa", "zoe"])
+        self.assertIn("/crews/0/roles/0/role: no role", self.refused(dict(OLDER, roles=[])))
+
+    def test_a_file_from_before_members_cannot_hold_any(self):
+        for data in (dict(OLDER, members=[]), dict(OLDER, type="member", name="ada")):
+            self.assertIn("version 1 has no members", self.refused(data))
 
     def test_a_file_that_is_not_an_export_is_refused(self):
         for raw in (b"", b"{", b"\xff\xfe{}", b"[" * 200000, b"[]", b"1", b"null"):
@@ -114,6 +149,10 @@ class FileTests(unittest.TestCase):
                 (changed("roles", 0, "skills", 1, to="nope"), "/roles/0/skills/1: no skill nope in this file"),
                 (changed("agents", to=[]), "/roles/0/agents/0: no agent implementer in this file"),
                 (changed("roles", to=[]), "/crews/0/roles/0/role: no role developer in this file"),
+                (changed("roles", to=[]), "/members/0/role: no role developer in this file"),
+                (changed("members", to=[]), "/crews/0/roles/0/member: no member ada in this file"),
+                (changed("members", to=None), "/members: required"),
+                (changed("members", 0, "skills", 0, to="nope"), "/members/0/skills/0: no skill nope in this file"),
                 (changed("name", to="other"), "/name: no crew other in this file")):
             with self.subTest(problem=problem):
                 self.assertIn(problem, self.refused(data))
@@ -133,7 +172,7 @@ class FileTests(unittest.TestCase):
     def test_a_file_cannot_flood_the_output(self):
         self.assertLess(len(self.refused(changed("x" * 100000, to=1))), 1000)
         self.assertIn("more than 1000 records", self.refused(changed("skills", to=[{}] * 1001)))
-        self.assertNotIn("records", self.refused(dict(GOOD, skills=[{}] * 1000, agents=[], roles=[], crews=[])))
+        self.assertNotIn("records", self.refused(dict(GOOD, skills=[{}] * 1000, agents=[], roles=[], members=[], crews=[])))
         self.file.write_bytes(b" " * (transfer.MAX_BYTES + 1))
         with self.assertRaisesRegex(transfer.Refused, "too large"):
             transfer.read(self.file)
@@ -180,7 +219,7 @@ class FileTests(unittest.TestCase):
 
 class SecretTests(unittest.TestCase):
     def found(self, text, uri=None, field="description"):
-        records = {"skill": {"a": {"name": "a", field: text}}, "agent": {}, "role": {}, "crew": {}}
+        records = {"skill": {"a": {"name": "a", field: text}}, "agent": {}, "role": {}, "member": {}, "crew": {}}
         return transfer.secrets_in(records, uri)
 
     def test_a_secret_is_found_and_its_place_named(self):
@@ -215,13 +254,13 @@ class SecretTests(unittest.TestCase):
 
     def test_every_secret_in_a_record_is_named(self):
         records = {"skill": {"a": {"name": "a", "description": "password=x", "license": "password=y"}}, "agent": {},
-                   "role": {}, "crew": {}}
+                   "role": {}, "member": {}, "crew": {}}
         self.assertEqual([problem.split(": ")[1] for problem in transfer.secrets_in(records, None)],
                          ["/description", "/license"])
 
     def test_a_secret_in_a_list_is_found(self):
         records = {"skill": {}, "agent": {"a": {"name": "a", "tools": ["Read", "npg_" + "a1B2c3D4e5F6"]}},
-                   "role": {}, "crew": {}}
+                   "role": {}, "member": {}, "crew": {}}
         self.assertTrue(transfer.secrets_in(records, None)[0].startswith("agent a: /tools/1: "))
 
     def test_this_databases_own_password_is_found_as_written_and_decoded(self):

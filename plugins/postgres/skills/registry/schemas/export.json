@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/shulginilya/ai_agency_plugins/schemas/registry/export.json",
   "title": "Export",
-  "description": "A file that carries one skill, agent, role or crew with every record it links to. Each record also matches its own kind's schema, and each link names a record in this file.",
+  "description": "A file that carries one skill, agent, role, member or crew with every record it links to. Each record also matches its own kind's schema, and each link names a record in this file. Version 1 files have no members.",
   "type": "object",
   "required": [
     "format_version",
@@ -11,15 +11,16 @@
     "skills",
     "agents",
     "roles",
+    "members",
     "crews"
   ],
   "properties": {
     "format_version": {
       "type": "integer",
       "enum": [
-        1
+        2
       ],
-      "description": "The version of this file format."
+      "description": "The version of this file format. The import also reads version 1, which has no members."
     },
     "type": {
       "type": "string",
@@ -27,6 +28,7 @@
         "skill",
         "agent",
         "role",
+        "member",
         "crew"
       ],
       "description": "What was exported."
@@ -60,6 +62,14 @@
       "items": {
         "type": "object",
         "description": "A record that matches role.json."
+      }
+    },
+    "members": {
+      "type": "array",
+      "description": "Each one matches member.json.",
+      "items": {
+        "type": "object",
+        "description": "A record that matches member.json."
       }
     },
     "crews": {

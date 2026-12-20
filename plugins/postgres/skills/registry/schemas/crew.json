@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/shulginilya/ai_agency_plugins/schemas/registry/crew.json",
   "title": "Crew",
-  "description": "A crew: which member fills each role.",
+  "description": "A crew: which members fill each role.",
   "type": "object",
   "required": [
     "name",
@@ -24,7 +24,7 @@
     },
     "roles": {
       "type": "array",
-      "description": "Each role on the crew and the member that fills it.",
+      "description": "Each role on the crew with a member that fills it. A role with several members has one entry for each.",
       "items": {
         "type": "object",
         "required": [

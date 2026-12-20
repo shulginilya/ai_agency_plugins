@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/shulginilya/ai_agency_plugins/schemas/registry/member.json",
+  "title": "Member",
+  "description": "A member of a crew: a plugin that fills a role, with its specialty and the skills and agents it works with.",
+  "type": "object",
+  "required": [
+    "name",
+    "role",
+    "specialty"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "description": "Lowercase letters, digits and single hyphens, 1 to 64 characters, as the Agent Skills spec names a skill."
+    },
+    "role": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "description": "The role it fills, by name."
+    },
+    "specialty": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "description": "What it is best at: general, or a narrower field such as typescript."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "What the member does."
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+        "description": "Lowercase letters, digits and single hyphens, 1 to 64 characters, as the Agent Skills spec names a skill."
+      },
+      "description": "Names of the skills the member uses."
+    },
+    "agents": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+        "description": "Lowercase letters, digits and single hyphens, 1 to 64 characters, as the Agent Skills spec names a skill."
+      },
+      "description": "Names of the agents the member uses."
+    }
+  },
+  "additionalProperties": false
+}

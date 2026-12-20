@@ -28,8 +28,10 @@ and where no ai_agency_plugins folder is known, the string setup saved in
 ## Registry
 
 Setup also creates the Postgres schema `registry` (on a first run that stops to ask for the
-connection string, run `/postgres:setup` again once the string is saved): tables for skills, agents, roles and crews,
-and the links between them (`crew_role`, `role_skill`, `role_agent`), all with foreign keys.
+connection string, run `/postgres:setup` again once the string is saved): tables for skills, agents, roles, members and crews,
+and the links between them, all with foreign keys. A **member** is a plugin that fills a role, with its
+specialty and its own skills and agents; a role on a crew may have several.
+After an update that brings a new migration, run `/postgres:setup` again: what is stored is kept.
 Each kind has a draft 2020-12 JSON Schema in `skills/registry/schemas/`, and
 `python skills/registry/scripts/registry.py check <kind> <file.json>` names every field a record
 gets wrong. See the `registry` skill.
@@ -40,13 +42,13 @@ Fill it from the ai_agency_plugins repository, in a session opened there:
 /postgres:seed
 ```
 
-It loads every skill, agent, crew role and the crew, each checked first. If any file is invalid it
+It loads every skill, agent, crew role, member and crew (`default` and `typescript`), each checked first. If any file is invalid it
 names the file and field and writes nothing. Run it again after a change: only what changed is
 written, and a record the repository no longer has is reported, never deleted.
 
 ## Read it
 
-In a session, ask which skills, agents, roles or crews the registry holds: the plugin's MCP tools
+In a session, ask which skills, agents, roles, members or crews the registry holds: the plugin's MCP tools
 `list` (`type`) and `get` (`type`, `name`) answer. A script or another project runs:
 
 ```bash
@@ -54,7 +56,7 @@ python skills/registry/scripts/registry.py list skill
 python skills/registry/scripts/registry.py get crew default
 ```
 
-Both give the same JSON. `<type>` is `skill`, `agent`, `role` or `crew`.
+Both give the same JSON. `<type>` is `skill`, `agent`, `role`, `member` or `crew`.
 
 ```json
 {"api_version": 1, "type": "agent", "items": [{"name": "reviewer", "description": "Reviews a change."}]}
@@ -66,14 +68,16 @@ Both give the same JSON. `<type>` is `skill`, `agent`, `role` or `crew`.
   "type": "crew",
   "item": {"name": "default", "roles": [{"role": "developer", "member": "developer"}]},
   "roles": [{"name": "developer", "title": "Developer", "skills": ["shipping"], "agents": ["implementer"]}],
+  "members": [{"name": "developer", "role": "developer", "specialty": "general", "skills": ["shipping"], "agents": ["implementer"]}],
   "skills": [{"name": "shipping", "description": "Ships a change."}],
   "agents": [{"name": "implementer", "description": "Builds one slice."}]
 }
 ```
 
 - `list` gives `items`, by name; `[]` when there are none. `get` gives one `item`.
-- `get crew` adds the full records of the `roles` on it and of their `skills` and `agents`. No other
-  type has these three.
+- `get crew` adds the full records of the `roles` and `members` on it and of their `skills` and `agents`.
+  No other type has these four.
+- A crew's own `roles` has one entry per member, so a role with two members is there twice.
 - Every record matches its schema in `skills/registry/schemas/`. A field with no value is left out.
 - **Failures:** the script exits 1 with the reason on stderr and nothing on stdout; the tool returns
   an error. An unknown type or name is always a failure, never an empty answer.
@@ -84,18 +88,21 @@ Both give the same JSON. `<type>` is `skill`, `agent`, `role` or `crew`.
 ## Share it
 
 ```
-/postgres:export crew default            # writes crew-default.json; or: role, skill, agent
+/postgres:export crew default            # writes crew-default.json; or: role, member, skill, agent
 /postgres:import crew-default.json       # lists what would change, then asks
 ```
 
-The file is JSON and complete on its own: a crew brings its roles and their skills and agents, and a
-role brings its skills and agents. `skills/registry/schemas/export.json` describes it, and each
+The file is JSON and complete on its own: a crew brings its roles and members and their skills and
+agents, a member its role, skills and agents, and a role its skills and agents. `skills/registry/schemas/export.json` describes it, and each
 record in it matches its own kind's schema.
 
 ```json
-{"format_version": 1, "type": "skill", "name": "shipping",
- "skills": [{"name": "shipping", "description": "Ships a change."}], "agents": [], "roles": [], "crews": []}
+{"format_version": 2, "type": "skill", "name": "shipping",
+ "skills": [{"name": "shipping", "description": "Ships a change."}], "agents": [], "roles": [], "members": [], "crews": []}
 ```
+
+A file of `format_version` 1, from before members, still imports: a member it names that the registry
+does not hold gets its role's skills and agents, and the preview lists it.
 
 - **Export** never replaces a file. It is refused when a record's text looks like it holds a
   connection string, a password, a token or a private key; the record is named, the secret is not shown.
