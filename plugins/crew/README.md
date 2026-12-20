@@ -5,7 +5,7 @@ designer, qa, devops, code-reviewer) each do their own step; this plugin holds
 what connects them: the order of the steps, the Captain's gates, and the board
 the tickets move on. Removing a role plugin removes only that role's commands,
 never the workflow, and each repository can take a role off its crew or give it
-to another plugin without uninstalling anything (see
+to other plugins without uninstalling anything (see
 [This repository's crew](#this-repositorys-crew)).
 
 ## What it does
@@ -16,9 +16,9 @@ to another plugin without uninstalling anything (see
 | Skill (shared) | `board-setup` | Create a GitHub Projects board with the crew's columns and the `skip_approval` label, linked to the repo. Only crew lists it. Source: `plugins/_shared/skills/` |
 | Skill (shared) | `ticket-management` | The board scripts `board-setup` relies on (`board.py boards`). Source: `plugins/_shared/skills/` |
 | Command | `/create-board` | Create the board a new project's tickets go on |
-| Command | `/roster` | Show this repository's crew: each role's member, or off, and the commands its steps run |
-| Command | `/add-member` | Put a plugin on this repository's crew: a role's default back, or a replacement for a role |
-| Command | `/remove-member` | Take a role off this repository's crew; its steps are skipped |
+| Command | `/roster` | Show this repository's crew: each role's members and their specialties, or off, and the commands their steps run |
+| Command | `/add-member` | Put a plugin on a role of this repository's crew, beside its other members or (`--only`) in their place |
+| Command | `/remove-member` | Take a role, or one of its members, off this repository's crew |
 | Hook | `SessionStart`, `UserPromptSubmit` | See below |
 
 ## The session-start hook
@@ -88,24 +88,52 @@ harm.
 ## This repository's crew
 
 Every role (developer, designer, scrum-master, qa, devops, code-reviewer) can be
-taken off a repository's crew or given to another plugin. The roster is the
-repository's checked-in `.claude/crew.json`; a role it doesn't name keeps its
-default member, so without the file the whole default crew applies.
+taken off a repository's crew, given to another plugin, or given several members
+with different specialties. The roster is the repository's checked-in
+`.claude/crew.json`; a role it doesn't name keeps its default members, so
+without the file the whole default crew applies.
 
 ```json
-{"roles": {"designer": "off", "code-reviewer": "typescript-code-reviewer"}}
+{"roles": {"designer": "off", "code-reviewer": ["code-reviewer", "typescript-code-reviewer"]}}
 ```
+
+A role takes `"off"`, one member, or a list. `"developer": "developer"` means the
+role's default members, `typescript-developer` included; `["developer"]` means
+only that one.
 
 | Command | What it does |
 | --- | --- |
-| `/crew:roster` | Shows the crew, as `roster.py show` prints it |
+| `/crew:roster` | Shows the crew with each member's specialty, as `roster.py show` prints it |
 | `/crew:remove-member designer` | Takes the role off: `"designer": "off"` |
-| `/crew:add-member typescript-code-reviewer` | Gives the code-reviewer role to typescript-code-reviewer |
-| `/crew:add-member code-reviewer` | Puts the role's default member back and drops the role from the file |
+| `/crew:remove-member typescript-developer` | Takes one member off; the role's others take its work |
+| `/crew:add-member typescript-code-reviewer` | Adds it beside code-reviewer |
+| `/crew:add-member typescript-code-reviewer --only` | Makes it the role's only member |
+| `/crew:add-member developer` | Puts the role's general member back; a role back at its defaults leaves the file |
+
+A role holds one member per specialty: a second one with the same specialty is
+refused.
+
+### Who takes a change
+
+`roster.py for <paths> --role developer --step implement` names the command for
+each path:
+
+| The path | Goes to |
+| --- | --- |
+| Its nearest project file is a `package.json` | the `typescript` member |
+| Its nearest project file is another one (`pyproject.toml`, `go.mod`, ...), or there is none | the general member |
+| Code in another language (`.py`, `.go`, ...), even under a `package.json` | the general member |
+| Any, for a step that covers the whole change (`tdd`, `verify`, `bisect`, `ship`, `resolve-conflicts`) | the general member |
+| Any, when the role has one member | that member |
+
+`typescript-developer` is on the default crew and is used where it is installed;
+`typescript-code-reviewer` joins only where a repository adds it. With both
+reviewers on the crew, a pull request that touches both kinds of code is
+reviewed by both, and the stricter verdict counts.
 
 The commands change only `.claude/crew.json` and leave it uncommitted; no plugin
 is installed or uninstalled. On a crew board, the session-start line names every
-role that is off or replaced, with the replacement's commands, and the
+role that differs from the default crew, with its members' commands, and the
 `crew-workflow` skill's Roster section says what happens to each step. With QA
 off the hook starts no `/qa:verify`. A file that can't be read is reported, and
 the default crew applies until it is fixed.

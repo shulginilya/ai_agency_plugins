@@ -4,7 +4,7 @@ description: Reviews a pull request's code in a fresh context — correctness an
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.4.0"
+  version: "0.5.0"
 ---
 
 # PR review
@@ -137,7 +137,10 @@ their own PR. The verdict is in the body, and its
 `<!-- code-review:verdict ... -->` marker is what `pr_scope.py` reads next
 time.
 
-Then move the card of every ticket the PR closes, on every board
+With `--no-move`, stop here: move no card and send no email. A crew with two
+reviewers asks for this, and its session makes the one move on both verdicts.
+
+Otherwise move the card of every ticket the PR closes, on every board
 `pr_scope.py` listed:
 
 - **stop**: `board.py move --project N --issue I --status "Ready"

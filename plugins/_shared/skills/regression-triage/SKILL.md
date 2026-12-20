@@ -4,7 +4,7 @@ description: Finds the change that broke something that used to work — establi
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.2.0"
+  version: "0.2.1"
 ---
 
 # Regression triage

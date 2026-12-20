@@ -276,6 +276,31 @@ class BisectTest(unittest.TestCase):
                           "sys.exit(n %% 2)\n" % str(count), encoding="utf-8")
         return quoted(sys.executable, str(script)), count
 
+    def test_run_prints_a_name_that_is_not_ascii_whatever_the_console(self):
+        with temp_dir() as tmp:
+            repo, good, command = self._repo_with_a_regression(tmp)
+            (repo / "value.txt").write_text("ok\n", encoding="utf-8")
+            base = commit(repo, "fixed")
+            (repo / "value.txt").write_text("bug\n", encoding="utf-8")
+            run(["git", "-c", "user.name=Jos\u00e9", "-c", "commit.gpgsign=false", "commit", "-qam",
+                 "caf\u00e9"], cwd=repo)
+            # what Windows does: text read and printed with the code page, not UTF-8
+            shim = ("import locale, runpy, subprocess, sys\n"
+                    "real = subprocess.Popen.__init__\n"
+                    "def init(self, *a, **k):\n"
+                    "    if (k.get('text') or k.get('universal_newlines')) and not k.get('encoding'):\n"
+                    "        k['encoding'] = 'cp1252'\n"
+                    "    real(self, *a, **k)\n"
+                    "subprocess.Popen.__init__ = init\n"
+                    "sys.argv = sys.argv[1:]\n"
+                    "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+            result = subprocess.run([sys.executable, "-c", shim, str(BISECT), "--cwd", str(repo), "--good", base,
+                                     "--cmd", command, "--run"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    check=False, env=dict(os.environ, PYTHONIOENCODING="cp1252"))
+        out = result.stdout.decode("utf-8")
+        self.assertIn("Jos\u00e9", out, result.stderr)
+        self.assertIn("caf\u00e9", out)
+
     def test_check_says_whether_the_verdict_is_steady_and_changes_nothing(self):
         with temp_dir() as tmp:
             repo, good, command = self._repo_with_a_regression(tmp)

@@ -1,5 +1,5 @@
 ---
-description: Show this repository's crew — which plugin fills each crew role, which roles are off, and the commands each step runs.
+description: Show this repository's crew — which plugins fill each crew role, their specialties, which roles are off, and the commands each step runs.
 argument_hint: ""
 model: claude-sonnet-5-5
 effort: low
@@ -14,4 +14,4 @@ Follow the `crew-workflow` skill's Roster section:
    with the note under it.
 2. Exit 2: say why, in its words. A `.claude/crew.json` that can't be read means the default
    crew applies until it is fixed or deleted; never rewrite it yourself.
-3. Change nothing. To change the crew: `/crew:add-member <plugin>` or `/crew:remove-member <role>`.
+3. Change nothing. To change the crew: `/crew:add-member <plugin>` or `/crew:remove-member <role | plugin>`.

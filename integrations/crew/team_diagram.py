@@ -42,6 +42,7 @@ from sources import command_files  # noqa: E402
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 CREW_SKILL = REPO / "plugins" / "_shared" / "skills" / "crew-workflow" / "SKILL.md"
+MEMBERS = CREW_SKILL.parent / "scripts" / "members.json"
 FONT = "Inter, Segoe UI, Helvetica, Arial, sans-serif"
 MONO = "JetBrains Mono, Consolas, Menlo, monospace"
 
@@ -191,9 +192,11 @@ def load(team_path: Path) -> Dict:
         d.name for d in (REPO / "plugins").iterdir()
         if d.is_dir() and not d.name.startswith("_") and (d / "plugin.json").is_file() and d.name not in crew_names
     )
-    # a Captain plugin the skill routes to stands in for a crew command when it is installed
-    captain_routed = {n: routes[n] for n in captain_only if routes.get(n)}
-    for n in captain_routed:
+    # a specialist on the default crew shares a role with its general member, when it is installed
+    data = json.loads(MEMBERS.read_text(encoding="utf-8"))
+    specialists = {n: f"{info['title']}, {data['plugins'][n]['specialty']}"
+                   for info in data["roles"].values() for n in info["specialists"]}
+    for n in (n for n in captain_only if routes.get(n)):
         commands = read_plugin(n)["commands"]
         for c in re.findall(rf"`(/{n}:[a-z-]+)", route_text):
             if c not in commands:
@@ -211,7 +214,7 @@ def load(team_path: Path) -> Dict:
     rules = session_rules(CREW_SKILL)
     if not rules:
         warn("the crew-workflow skill has no '## Rules for every session' with numbered **bold** rules")
-    return {"team": team, "crew": crew, "captain_only": captain_only, "captain_routed": captain_routed,
+    return {"team": team, "crew": crew, "captain_only": captain_only, "specialists": specialists,
             "gaps": gaps, "roles": roles, "rules": rules}
 
 
@@ -384,10 +387,10 @@ def page_team(m: Dict) -> Tuple[str, List, float, float]:
     # bottom row: captain-only plugins + gaps
     by = cy + crew_h + 40
     cap_lines = [Line("Captain-only plugins", 13, True),
-                 Line("Installed for your own sessions. The crew-workflow skill routes ticket work only to those "
-                      "marked, in place of a crew command, when they are installed.", 10, color="#555555")]
-    routed = m.get("captain_routed", {})
-    cap_lines += section("Plugins", [f"{n} (when installed: {', '.join(routed[n])})" if n in routed else n
+                 Line("Installed for your own sessions. Only those marked take ticket work: they share a crew "
+                      "role, for the code of their specialty, when they are installed.", 10, color="#555555")]
+    routed = m["specialists"]
+    cap_lines += section("Plugins", [f"{n} (when installed: {routed[n]})" if n in routed else n
                                      for n in m["captain_only"]], mono=True)
     cap = fit_box("captain_only", W, by, 420, cap_lines, "captain", pad=12, dashed=True)
     gap_lines = [Line("Known gaps", 13, True)] + section("", m["gaps"])

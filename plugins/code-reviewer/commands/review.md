@@ -1,6 +1,6 @@
 ---
 description: Review a pull request's code in a fresh context and post a PR review; approve moves the ticket to In approval for the Captain's review (to QA when labelled skip_approval), request changes moves it back to In progress, and a fourth round with issues left stops, moves it to Ready and hands it to the Captain.
-argument_hint: "[PR number; nothing for the current branch's PR]"
+argument_hint: "[PR number; nothing for the current branch's PR] [--no-move]"
 model: claude-opus-5-5
 effort: high
 allowed_tools: Bash(gh:*) Bash(git:*) Bash(python:*) Bash Read Grep Glob Write
@@ -26,8 +26,9 @@ Follow the `pr-review` skill:
    Add `--skip-approval` when pr_scope shows every closing ticket's approve as `QA`.
    Round 4 or later with any blocker, major or minor left means stop (exit 3); otherwise any blocker
    or major means request changes, and anything else approve.
-5. Post it: `gh pr review <N> --comment --body-file review.md`. Then move each closing ticket's card
-   on every board pr_scope listed:
+5. Post it: `gh pr review <N> --comment --body-file review.md`. With `--no-move`, move no card and
+   send no email: another reviewer reads the same commit, and the session that asked makes the one move on
+   both verdicts; go to step 6. Otherwise move each closing ticket's card on every board pr_scope listed:
    - stop: `... board.py move --project <B> --issue <I> --status "Ready" --create-column --after "Backlog"`
      (even with `skip_approval`). The review body already @mentions the Captain with the summary. Also
      email the Captain that summary when an email connector (Gmail) is available: to `git config user.email`,

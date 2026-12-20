@@ -1000,35 +1000,44 @@ class TicketFirstTest(unittest.TestCase):
                       crew_context.message("b", "o/r"))
 
 
-class TypeScriptRoutingTest(unittest.TestCase):
-    """On a Node.js package the crew uses the TypeScript Developer when it is installed (#240)."""
+class SpecialtyRoutingTest(unittest.TestCase):
+    """Who takes a step follows the roster, not a sentence about one plugin (#281)."""
 
     def setUp(self):
         text = CREW_SKILL.read_text(encoding="utf-8")
-        self.routing = " ".join(text.split("## Routing", 1)[1].split("## Who moves", 1)[0].split())
+        self.routing = " ".join(text.split("## Routing", 1)[1].split("## Roster", 1)[0].split())
+        self.roster = " ".join(text.split("## Roster", 1)[1].split("## Who moves", 1)[0].split())
         self.flat = " ".join(text.split())
 
-    def test_implement_diagnose_fix_and_refactor_go_to_the_typescript_developer(self):
-        for name in ("implement", "diagnose", "fix", "refactor"):
-            self.assertIn("`/typescript-developer:%s`" % name, self.routing)
-        self.assertIn("when the typescript-developer plugin is installed", self.routing)
-        self.assertIn("a Node.js package", self.routing)
-        self.assertIn("Without it, use the developer commands", self.routing)
+    def test_the_fixed_typescript_sentence_is_gone(self):
+        self.assertNotIn("/typescript-developer:", self.flat)
+        self.assertNotIn("Node.js package", self.flat)
 
-    def test_the_rest_stays_with_the_developer(self):
-        self.assertIn("tdd, verify, bisect, ship and resolve-conflicts stay with the developer", self.routing)
-        for name in ("tdd", "verify", "bisect", "ship", "resolve-conflicts"):
-            self.assertNotIn("/typescript-developer:%s" % name, self.flat)
+    def test_the_routing_asks_the_roster_who_takes_a_path(self):
+        self.assertIn("scripts/roster.py for <paths> --role developer --step implement", self.routing)
+        self.assertIn("is not installed", self.routing)  # then the general member's command
 
-    def test_the_rules_and_the_steps_point_at_the_routing(self):
-        self.assertIn("or their `/typescript-developer:` counterparts on a Node.js package (Routing)", self.flat)
-        self.assertIn("`/developer:implement #N`, or `/typescript-developer:implement #N` on a Node.js package",
-                      self.flat)
+    def test_two_reviewers_review_one_commit_and_the_stricter_verdict_counts(self):
+        self.assertIn("scripts/roster.py for --changed origin/<default branch> --head origin/<PR branch> "
+                      "--role code-reviewer --step review", self.roster)
+        self.assertIn("/code-reviewer:review <PR> --no-move", self.roster)
+        self.assertIn("the stricter verdict counts", self.roster)
+        self.assertIn("same commit", self.roster)
 
-    def test_the_commands_exist(self):
-        commands = PLUGINS / "typescript-developer" / "commands"
-        for name in ("implement", "diagnose", "fix", "refactor"):
-            self.assertTrue((commands / ("%s.md" % name)).is_file(), name)
+    def test_the_command_the_skill_gives_runs(self):
+        roster = CREW_SKILL.parent / "scripts" / "roster.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".git").mkdir()
+            (Path(tmp) / "package.json").write_text("{}", encoding="utf-8")
+            result = run([sys.executable, str(roster), "for", "src/a.ts", "--role", "developer", "--step",
+                          "implement"], cwd=tmp)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith("/typescript-developer:implement"), result.stdout)
+
+    def test_the_code_reviewer_can_leave_the_cards_to_the_session(self):
+        command = " ".join((PLUGINS / "code-reviewer" / "commands" / "review.md").read_text(encoding="utf-8").split())
+        self.assertIn("--no-move", command.split("---", 2)[1])
+        self.assertIn("With `--no-move`, move no card", command)
 
 
 class CreateBoardTest(unittest.TestCase):
