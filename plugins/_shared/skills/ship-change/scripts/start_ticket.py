@@ -83,6 +83,12 @@ def card(number: int, project: Optional[int]) -> Dict[str, Any]:
     return found
 
 
+def copy_of(ref: str, name: str, remote: str) -> bool:
+    """A ref named after the branch, such as 7-feat-x-backup or origin/7-feat-x-old: a copy, not a base."""
+    prefix = remote + "/"
+    return (ref[len(prefix):] if ref.startswith(prefix) else ref).startswith(name)
+
+
 def stacked_on(name: str, default: str, remote: str) -> List[str]:
     """The other branches, local or on the remote, that `name` is built on and that are not in the default branch."""
     base = "%s/%s" % (remote, default)
@@ -91,7 +97,8 @@ def stacked_on(name: str, default: str, remote: str) -> List[str]:
     refs = git("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads",
                "refs/remotes/%s" % remote).stdout.splitlines()
     return [ref for ref, commit in (line.split() for line in refs)
-            if ref not in own and commit != tip and not ship_check.is_ancestor(ref, base)
+            if ref not in own and not (commit == tip and copy_of(ref, name, remote))
+            and not ship_check.is_ancestor(ref, base)
             and ship_check.is_ancestor(ref, name)]
 
 

@@ -174,6 +174,20 @@ class StartTest(unittest.TestCase):
         self.assertEqual(git(self.repo, "branch", "--show-current"), "5-feat-other")
         self.assertEqual(self.moves, [])
 
+    def test_its_branch_made_from_another_tickets_branch_with_no_commit_of_its_own_is_refused(self):
+        git(self.repo, "checkout", "-qb", "5-feat-other")
+        (self.repo / "c.txt").write_text("c\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "other ticket")
+        git(self.repo, "push", "-q", "origin", "5-feat-other")
+        git(self.repo, "branch", BRANCH)
+        git(self.repo, "checkout", "-q", "main")
+        code, _, err = self.start()
+        self.assertEqual(code, 1, err)
+        self.assertIn("5-feat-other", err)
+        self.assertEqual(git(self.repo, "branch", "--show-current"), "main")
+        self.assertEqual(self.moves, [])
+
     def test_a_copy_of_its_own_branch_is_no_base(self):
         git(self.repo, "checkout", "-qb", BRANCH)
         (self.repo / "d.txt").write_text("d\n", encoding="utf-8")
