@@ -84,22 +84,35 @@ def card(number: int, project: Optional[int]) -> Dict[str, Any]:
 
 
 def copy_of(ref: str, name: str, remote: str) -> bool:
-    """A ref named after the branch, such as 7-feat-x-backup or origin/7-feat-x-old: a copy, not a base."""
+    """A ref named after the branch, such as 7-feat-x-backup or origin/7-feat-x-old, at any commit of it: a copy,
+    not a base."""
     prefix = remote + "/"
     return (ref[len(prefix):] if ref.startswith(prefix) else ref).startswith(name)
+
+
+def made_from(ref: str, name: str, remote: str) -> bool:
+    """Whether the local branch `ref` was created from `name`, as its reflog and HEAD's tell: then it is built on
+    the ticket's branch, not the other way round. A remote branch, or one with no reflog, is not."""
+    if ref.startswith(remote + "/"):
+        return False
+    log = git("reflog", "show", "--format=%gs", "refs/heads/" + ref).stdout.strip().splitlines()
+    created = log[-1] if log else ""
+    if created in ("branch: Created from %s" % name, "branch: Created from refs/heads/%s" % name):
+        return True
+    if created != "branch: Created from HEAD":
+        return False
+    moves = git("reflog", "show", "--format=%gs", "HEAD").stdout.splitlines()
+    return "checkout: moving from %s to %s" % (name, ref) in moves
 
 
 def stacked_on(name: str, default: str, remote: str) -> List[str]:
     """The other branches, local or on the remote, that `name` is built on and that are not in the default branch."""
     base = "%s/%s" % (remote, default)
     own = {name, default, base, "%s/%s" % (remote, name), "%s/HEAD" % remote, remote}
-    tip = git("rev-parse", name).stdout.strip()
-    refs = git("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads",
-               "refs/remotes/%s" % remote).stdout.splitlines()
-    return [ref for ref, commit in (line.split() for line in refs)
-            if ref not in own and not (commit == tip and copy_of(ref, name, remote))
-            and not ship_check.is_ancestor(ref, base)
-            and ship_check.is_ancestor(ref, name)]
+    refs = git("for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes/%s" % remote).stdout.split()
+    return [ref for ref in refs
+            if ref not in own and not copy_of(ref, name, remote) and not ship_check.is_ancestor(ref, base)
+            and ship_check.is_ancestor(ref, name) and not made_from(ref, name, remote)]
 
 
 def start(number: int, project: Optional[int], default: str, remote: str) -> List[str]:

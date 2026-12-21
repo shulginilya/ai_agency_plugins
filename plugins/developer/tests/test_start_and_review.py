@@ -188,6 +188,37 @@ class StartTest(unittest.TestCase):
         self.assertEqual(git(self.repo, "branch", "--show-current"), "main")
         self.assertEqual(self.moves, [])
 
+    def _own_work(self):
+        git(self.repo, "checkout", "-qb", BRANCH)
+        (self.repo / "d.txt").write_text("d\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "work so far")
+
+    def test_another_tickets_branch_made_from_its_own_is_no_base(self):
+        for how in ("branch", "checkout"):
+            with self.subTest(how=how):
+                self._own_work()
+                if how == "branch":
+                    git(self.repo, "branch", "9-feat-next", BRANCH)
+                else:
+                    git(self.repo, "checkout", "-qb", "9-feat-next")
+                git(self.repo, "checkout", "-q", "main")
+                code, _, err = self.start()
+                self.assertEqual(code, 0, err)
+                git(self.repo, "checkout", "-q", "main")
+                git(self.repo, "branch", "-qD", BRANCH, "9-feat-next")
+
+    def test_an_older_copy_of_its_own_branch_is_no_base(self):
+        self._own_work()
+        git(self.repo, "push", "-q", "origin", BRANCH + ":" + BRANCH + "-old")
+        (self.repo / "e.txt").write_text("e\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "more")
+        git(self.repo, "checkout", "-q", "main")
+        git(self.repo, "fetch", "-q")
+        code, _, err = self.start()
+        self.assertEqual(code, 0, err)
+
     def test_a_copy_of_its_own_branch_is_no_base(self):
         git(self.repo, "checkout", "-qb", BRANCH)
         (self.repo / "d.txt").write_text("d\n", encoding="utf-8")
@@ -288,6 +319,16 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual([(f["severity"], f["claim"]) for f in data["left"]],
                          [("minor", "A name is unclear."), ("nit", "`src/d.py:2` A typo; a second one"),
                           ("nit", "`src/f.py:1` Another.")])
+
+    def test_blank_lines_inside_a_claim_or_a_field_are_kept(self):
+        body = ("**major** `a.py:1` — Bad.\n\nsecond claim line\n- Why: w1\n\nafter blank\n- Failure: f\n- Fix: x\n\n"
+                "**minor** `b.py:2` — m\n- Why: w\n- Failure: f\n- Fix: last fix\n\n"
+                "Nits (optional, never blocking): `c.py:3` n\n")
+        self.reviews = [review("request-changes", body=body)]
+        data = json.loads(self.found()[1])
+        found = data["fix"][0]
+        self.assertEqual((found["claim"], found["why"], found["fix"]), ("Bad.\n\nsecond claim line", "w1\n\nafter blank", "x"))
+        self.assertEqual(data["left"][0]["fix"], "last fix")
 
     def test_a_field_label_inside_a_value_is_text(self):
         body = "**major** `a.py:1` — Wrong.\n- Why: x.\n- Failure: input []\n- Why: not a label here\n- Fix: guard."

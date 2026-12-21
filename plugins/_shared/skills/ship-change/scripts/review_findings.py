@@ -76,29 +76,33 @@ def verdict(review: Dict[str, Any]) -> Optional[str]:
 
 
 def findings(body: str) -> List[Dict[str, Any]]:
-    """The findings of a reviewer's body. A line that is no header, field or nit line continues the field before
-    it, and a field label counts only in its order (Why, Failure, Fix): an earlier label inside a value is text."""
+    """The findings of a reviewer's body. A claim or field runs on, blank lines included, until the next header,
+    field label, nit line or marker. A field label counts only in its order (Why, Failure, Fix): an earlier label
+    inside a value is text."""
     out: List[Dict[str, Any]] = []
-    field = None
+    field, blanks = None, 0
     for raw in body.splitlines():
         line = raw.strip()
         head, named, nits = FINDING.match(line), FIELD.match(line), NITS.match(line)
         if head:
             out.append({"severity": head.group(1), "file": head.group(3),
                         "line": int(head.group(4)) if head.group(4) else None, "claim": head.group(5).strip()})
-            field = None
+            field = "claim"
         elif nits:
             out += [{"severity": "nit", "claim": part.strip()}
                     for part in re.split(r";\s+(?=`)", nits.group(1)) if part.strip()]
             field = None
-        elif named and out and out[-1]["severity"] != "nit" and (
-                field is None or FIELDS.index(named.group(1).lower()) > FIELDS.index(field)):
+        elif line.startswith("<!--"):
+            field = None
+        elif named and field and (field == "claim" or FIELDS.index(named.group(1).lower()) > FIELDS.index(field)):
             field = named.group(1).lower()
             out[-1][field] = named.group(2).strip()
-        elif not line or line.startswith("<!--"):
-            field = None
-        elif field and out:
-            out[-1][field] += "\n" + line
+        elif not line:
+            blanks += 1
+            continue
+        elif field:
+            out[-1][field] += "\n" * (blanks + 1) + line
+        blanks = 0
     return out
 
 
