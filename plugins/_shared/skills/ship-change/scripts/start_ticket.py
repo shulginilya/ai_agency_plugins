@@ -101,8 +101,10 @@ def made_from(ref: str, name: str, remote: str) -> bool:
         return True
     if created != "branch: Created from HEAD":
         return False
-    moves = git("reflog", "show", "--format=%gs", "HEAD").stdout.splitlines()
-    return "checkout: moving from %s to %s" % (name, ref) in moves
+    # HEAD's reflog is newest first: the oldest move to `ref` is the one that created it
+    arrivals = [line for line in git("reflog", "show", "--format=%gs", "HEAD").stdout.splitlines()
+                if line.startswith("checkout: moving from ") and line.endswith(" to " + ref)]
+    return bool(arrivals) and arrivals[-1] == "checkout: moving from %s to %s" % (name, ref)
 
 
 def stacked_on(name: str, default: str, remote: str) -> List[str]:

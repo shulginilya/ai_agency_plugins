@@ -208,6 +208,18 @@ class StartTest(unittest.TestCase):
                 git(self.repo, "checkout", "-q", "main")
                 git(self.repo, "branch", "-qD", BRANCH, "9-feat-next")
 
+    def test_a_later_switch_from_its_branch_to_the_one_it_is_built_on_changes_nothing(self):
+        git(self.repo, "checkout", "-qb", "9-feat-other")
+        (self.repo / "c.txt").write_text("c\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "other ticket")
+        git(self.repo, "checkout", "-qb", BRANCH)  # stacked on 9-feat-other
+        git(self.repo, "checkout", "-q", "9-feat-other")  # an ordinary switch, later
+        git(self.repo, "checkout", "-q", "main")
+        code, _, err = self.start()
+        self.assertEqual(code, 1, err)
+        self.assertIn("9-feat-other", err)
+
     def test_an_older_copy_of_its_own_branch_is_no_base(self):
         self._own_work()
         git(self.repo, "push", "-q", "origin", BRANCH + ":" + BRANCH + "-old")
