@@ -1,10 +1,10 @@
 ---
 name: ship-change
-description: Ships a finished, verified change for review — files a GitHub issue on the board the user picks (or reuses the existing ticket the work is for), creates and checks out a branch named after it, commits, pushes, opens a pull request that closes the issue, and moves the card to the review column, confirming it stays there. Use when asked to ship, open a PR, raise a ticket and a PR, push this for review, put the work up for review, or move a ticket to In review.
+description: Ships a finished, verified change for review — files a GitHub issue on the board the user picks (or reuses the existing ticket the work is for), creates and checks out a branch named after it, commits, pushes, opens a pull request that closes the issue, and moves the card to the review column, confirming it stays there. Also starts a ticket (its branch from the up-to-date default branch, its card to In progress) and works through a review that asks for changes. Use when asked to ship, open a PR, raise a ticket and a PR, push this for review, put the work up for review, move a ticket to In review, start a ticket, or address a review's findings.
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.4.1"
+  version: "0.5.0"
 ---
 
 # Ship a change
@@ -25,6 +25,8 @@ python ../ticket-management/scripts/board.py add    --project N --issue I # exis
 python ../ticket-management/scripts/board.py branch --issue I             # <number>-<type>-<slug>
 python ../ticket-management/scripts/board.py move   --project N --issue I # to "In review", and confirm it held
 python scripts/ship_check.py --expected-branch NAME                          # refuse a stacked or misnamed branch before the PR
+python scripts/start_ticket.py --issue N [--project B]                      # start a ticket: its branch and its card
+python scripts/review_findings.py --pr N                                    # what the latest review asks to fix
 ```
 
 Below, `board.py` and `tickets.py` mean those two scripts.
@@ -149,6 +151,24 @@ asynchronously, seconds later, and undoes any earlier move to review. So
 `move` sets the column only after the PR exists, re-reads it several times, and
 sets it again if an automation moved it. It exits 1 if the column will not
 hold. Report that failure; do not claim the card is in review.
+
+## Start a ticket
+
+`/start #N` runs `scripts/start_ticket.py --issue N`. It changes nothing when the tree has
+uncommitted changes to tracked files, the ticket is not open, or its card is not in Ready or In
+progress (or is on several boards and `--project` names none). Otherwise it brings the default
+branch up to date, creates the ticket's branch from it (or checks out that branch when it exists and
+is built on no other ticket's unmerged branch), and moves a Ready card to In progress. Never stash or
+discard someone's changes to get past it.
+
+## Address a review
+
+`/address-review <PR>` runs `scripts/review_findings.py --pr N`. It refuses a merged, closed or
+forked PR, and one whose latest verdict is not a request for changes: an approve, a stop (the Captain
+decides) or none. Otherwise it gives the review's blockers and majors to fix and its minors and nits,
+left alone unless the Captain asks. Each fix is test-first, on the PR's branch, then the checks run,
+the commit is pushed (never force-pushed), each closing ticket's card goes back to In review, and the
+session ends on the up-to-date default branch. The review then runs again; this never reviews itself.
 
 ## Reporting
 

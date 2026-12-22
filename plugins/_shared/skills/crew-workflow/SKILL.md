@@ -4,7 +4,7 @@ description: Runs ticket work through the crew where the GitHub Projects board h
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.9.0"
+  version: "0.10.0"
 ---
 
 # Crew workflow
@@ -84,8 +84,10 @@ and what the Captain decides next.
      without testable acceptance criteria is not ready to build. Refine
      edits the ticket but moves no card: once it meets the Definition of
      Ready, move it one column at a time, without asking, from In
-     Definition to Backlog, then Ready, then In progress.
-   - Ready: move it to In progress.
+     Definition to Backlog, then Ready, then In progress with
+     `/developer:start #N`.
+   - Ready: `/developer:start #N`: its branch from the up-to-date default
+     branch, and the card to In progress.
    - Already further along: continue from that column, not from the start.
 2. `/qa:plan #N`: a test case for every acceptance criterion. A criterion that
    can't be tested as written goes back through `/scrum-master:refine #N`
@@ -101,8 +103,9 @@ and what the Captain decides next.
    board it is already on, branch, commit, a PR with `Closes #N`, and #N's
    card to In review.
 8. `/code-reviewer:review <PR>`:
-   - request changes: the card goes to In progress. Fix with the developer
-     commands and push to the same PR. Move the card back to In review,
+   - request changes: the card goes to In progress.
+     `/developer:address-review <PR>` fixes each blocker and major
+     test-first, pushes to the same PR and moves the card back to In review;
      then run the review again on the new head. Never re-run the
      review while the card is in In progress: its approve would skip In
      review.
@@ -140,8 +143,8 @@ takes the files or folders being changed, from the repository's root:
 --step <implement|diagnose|fix|refactor>`, with the step you are about to run.
 Run the command it prints, with the same rules. When it prints two, each does the
 slices in its own paths, on the same branch. When a command it prints is not
-installed in this session, use the `/developer:` command of the same name. tdd,
-verify, bisect, ship and resolve-conflicts cover the whole change and stay with
+installed in this session, use the `/developer:` command of the same name. start,
+tdd, verify, bisect, ship, address-review and resolve-conflicts cover the whole change and stay with
 the general member.
 
 - Feature, ticket or change: `/developer:implement`, only after the ticket
@@ -246,8 +249,8 @@ merge.
 | --- | --- |
 | In Definition → Backlog | scrum-master, once refine has turned the idea into a story |
 | Backlog → Ready | scrum-master, once refine meets the Definition of Ready |
-| Ready → In progress | developer, when starting the ticket |
-| In progress → In review, after a fix | developer, before the review runs again |
+| Ready → In progress | `/developer:start`, when starting the ticket |
+| In progress → In review, after a fix | `/developer:address-review`, before the review runs again |
 | In progress → In review | `/developer:ship`, after the PR exists |
 | In review → In approval, or QA with `skip_approval` | `/code-reviewer:review` approve |
 | In review → In progress | `/code-reviewer:review` request changes |

@@ -1,0 +1,21 @@
+---
+description: Start a ticket — check it is open and in Ready or In progress, create its branch from the up-to-date default branch, and move its card to In progress.
+argument_hint: "<#N> [board number, when the ticket is on several]"
+model: claude-sonnet-5-5
+effort: low
+allowed_tools: Bash(git:*) Bash(gh:*) Bash(python:*) Read
+---
+
+Start ticket {{ARGS}}
+
+Follow the `ship-change` skill's Start section:
+
+1. Run `python {{PLUGIN_ROOT}}/skills/ship-change/scripts/start_ticket.py --issue <N>`, adding `--project <B>` when a
+   board was named.
+2. Exit 0: report what it printed: the branch, and where the card is now.
+3. Exit 1: it changed nothing. Say why, in its words, and stop. Uncommitted changes are someone's work:
+   never stash, reset or discard them to get past it; ask the Captain. A ticket that is not ready goes
+   through refinement first.
+4. Exit 2: say why and stop.
+
+Never create the branch by hand, never from another ticket's branch, and never move a card past In progress.

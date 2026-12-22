@@ -24,7 +24,7 @@ import lifecycle_diagram  # noqa: E402
 import members  # noqa: E402
 import skills_diagram  # noqa: E402
 
-SHARED = ("bisect", "resolve-conflicts", "ship", "tdd", "verify")
+SHARED = ("address-review", "bisect", "resolve-conflicts", "ship", "start", "tdd", "verify")
 DEVELOPERS = ("developer", "typescript-developer")
 SKILL = "---\nname: %s\ndescription: Does it. Use when asked.\n---\n\nBody.\n"
 COMMAND = "---\ndescription: Runs it.\nmodel: claude-opus-5-5\n---\n\n%s {{ARGS}}\n"
@@ -231,10 +231,10 @@ class DevelopersTest(unittest.TestCase):
             for command in SHARED:
                 self.assertFalse((root / "commands" / (command + ".md")).exists(), (name, command))
 
-    def test_the_developer_keeps_its_nine_commands(self):
+    def test_the_developer_keeps_its_eleven_commands(self):
         self.assertEqual(sorted(p.stem for p in (self.built["developer"] / "commands").glob("*.md")),
-                         ["bisect", "diagnose", "fix", "implement", "refactor", "resolve-conflicts", "ship", "tdd",
-                          "verify"])
+                         ["address-review", "bisect", "diagnose", "fix", "implement", "refactor", "resolve-conflicts",
+                          "ship", "start", "tdd", "verify"])
 
     def test_every_script_a_command_names_is_built_and_starts(self):
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
