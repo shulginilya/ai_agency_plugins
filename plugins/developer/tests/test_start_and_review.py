@@ -431,11 +431,12 @@ class WorktreeTest(StartTest):
         self.assertEqual(self.moves, [])
         os.chdir(str(self.repo))  # the same in the main folder: it goes back to where it started
         git(wt, "checkout", "-q", "--detach")
+        git(self.repo, "checkout", "-qb", "5-feat-other")
         (self.repo / "new.txt").write_text("untracked\n", encoding="utf-8")
         code, _, err = self.start()
         self.assertEqual(code, 1)
         self.assertIn("could not check out %s" % BRANCH, err)
-        self.assertEqual(git(self.repo, "branch", "--show-current"), "main")
+        self.assertEqual(git(self.repo, "branch", "--show-current"), "5-feat-other")
         self.assertEqual(self.moves, [])
 
     def test_in_the_main_folder_a_branch_checked_out_in_a_worktree_is_refused(self):
@@ -468,9 +469,38 @@ class WorktreeTest(StartTest):
 
     def _failing_add(self, *args):
         if args[:2] == ("worktree", "add"):
-            git(self.repo, "branch", BRANCH, "origin/main")  # git makes the branch, then fails on the folder
             return subprocess.CompletedProcess(args, 128, "", "fatal: could not create the folder")
         return start_ticket.ship_check.git(*args)
+
+    def test_a_branch_another_session_made_meanwhile_is_left_alone(self):
+        # Two panes start #7 at once: both find no branch; the other one makes it first.
+        def racing(*args):
+            if args[:1] == ("branch",) and BRANCH in args and not git(self.repo, "branch", "--list", BRANCH):
+                git(self.repo, "branch", BRANCH, "origin/main")
+            return start_ticket.ship_check.git(*args)
+        with mock.patch.object(start_ticket, "git", side_effect=racing):
+            code, _, err = self.start("--worktree")
+        self.assertEqual(code, 1, err)
+        self.assertIn("start it again", err)
+        self.assertEqual(git(self.repo, "branch", "--list", BRANCH).strip(), BRANCH)
+        self.assertFalse((self.repo.parent / "repo-7").exists())
+        self.assertEqual(self.moves, [])
+
+    def test_worktree_refuses_a_bare_repository_layout(self):
+        bare = self.repo.parent / "proj" / ".bare"
+        git(self.repo.parent, "clone", "-q", "--bare", str(self.origin), str(bare))
+        main = self.repo.parent / "proj" / "main"
+        git(bare, "worktree", "add", "-q", str(main), "main")
+        for key, value in (("user.email", "t@example.com"), ("user.name", "T")):
+            git(main, "config", key, value)
+        git(main, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        git(main, "fetch", "-q", "origin")
+        os.chdir(str(main))
+        code, _, err = self.start("--worktree")
+        self.assertEqual(code, 1, err)
+        self.assertIn("bare", err)
+        self.assertFalse((bare.parent / ".bare-7").exists())
+        self.assertEqual(self.moves, [])
 
     def test_worktree_from_a_linked_worktree_makes_the_ticket_its_own_beside_the_main_folder(self):
         wt = self.linked("repo-5")

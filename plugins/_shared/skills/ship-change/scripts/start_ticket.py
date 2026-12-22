@@ -153,8 +153,12 @@ def linked() -> bool:
     return Path(dirs[0]).resolve() != Path(dirs[1]).resolve()
 
 
+BARE = "(bare)"
+
+
 def worktrees() -> Dict[Path, str]:
-    """{folder: its branch, or "" when detached} of every worktree of the repository."""
+    """{folder: its branch, "" when detached, BARE for a bare repository} of every worktree of the repository,
+    in git's order: the main one first."""
     found: Dict[Path, str] = {}
     path: Optional[Path] = None
     for line in git("worktree", "list", "--porcelain").stdout.splitlines():
@@ -163,6 +167,8 @@ def worktrees() -> Dict[Path, str]:
             found[path] = ""
         elif line.startswith("branch refs/heads/") and path is not None:
             found[path] = line[len("branch refs/heads/"):]
+        elif line == "bare" and path is not None:
+            found[path] = BARE
     return found
 
 
@@ -245,6 +251,10 @@ def new_worktree(number: int, name: str, default: str, remote: str) -> List[str]
     if not known:
         raise ship_check.CheckError("git lists no worktree")
     top = next(iter(known))  # git lists the main folder first
+    if known[top] == BARE:
+        raise Refused("this repository is bare (%s), so there is no main folder to put ../<folder>-<N> beside: "
+                      "make the ticket's worktree with git worktree add or herdr, and run start there without "
+                      "--worktree" % top)
     path = top.parent / ("%s-%d" % (top.name, number))
     opened = 'Open it in herdr with: herdr worktree open --path "%s"' % path
     if not path.exists() and path.resolve() in known:
@@ -263,9 +273,15 @@ def new_worktree(number: int, name: str, default: str, remote: str) -> List[str]
             raise Refused("its branch %s is checked out in %s: work on it there" % (name, other))
         done = git("worktree", "add", "-q", str(path), name)
     else:
-        done = git("worktree", "add", "-q", "-b", name, str(path), "%s/%s" % (remote, default))
-        if done.returncode != 0 and exists(name):
-            git("branch", "-q", "-D", name)  # git made the branch before it failed on the folder
+        # The branch first, on its own: it fails when another session has just made it, and then that
+        # session's branch is left alone. Only the branch made here is taken away if the folder fails.
+        made = git("branch", "-q", "--no-track", name, "%s/%s" % (remote, default))
+        if made.returncode != 0:
+            raise Refused("could not create %s (%s): another session may have just started this ticket; start "
+                          "it again" % (name, made.stderr.strip()))
+        done = git("worktree", "add", "-q", str(path), name)
+        if done.returncode != 0:
+            git("branch", "-q", "-D", name)
     if done.returncode != 0:
         raise ship_check.CheckError("could not make the worktree %s: %s" % (path, done.stderr.strip()))
     return ["Made the worktree %s on %s, from %s/%s." % (path, name, remote, default), opened]
