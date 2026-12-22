@@ -798,7 +798,11 @@ class CrewContextHookTest(unittest.TestCase):
         self.assertEqual(len(self.merged_asks), 1)
         self.now += crew_context.DONE_INTERVAL
         self.assertEqual(len(self._worktree_lines(self._hook())), 1)
-        self.assertNotIn("5-feat-thing-2", self.merged_asks[-1] if len(self.merged_asks) > 2 else "")
+        self.assertEqual(len(self.merged_asks), 2)
+        self.now += crew_context.DONE_INTERVAL  # a named worktree is not asked about again
+        self._hook()
+        self.assertNotIn("5-feat-thing-2", self.merged_asks[-1])
+        self.assertIn("6-fix-other", self.merged_asks[-1])
 
     def test_every_ticket_worktree_is_asked_about_however_many_there_are(self):
         self._crew_board()

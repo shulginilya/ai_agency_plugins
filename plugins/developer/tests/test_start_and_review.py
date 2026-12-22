@@ -31,8 +31,8 @@ def git(repo, *args):
     return done.stdout.strip()
 
 
-class StartTest(unittest.TestCase):
-    """A repository with an origin, a ticket #7 on board 1, and gh and board.py answered here."""
+class StartCase(unittest.TestCase):
+    """A repository with an origin, a ticket #7 on board 1, and gh and board.py answered here. No tests of its own."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -76,6 +76,9 @@ class StartTest(unittest.TestCase):
         self.assertEqual(git(self.repo, "branch", "--show-current"), "main")
         self.assertEqual(git(self.repo, "branch", "--list", BRANCH), "")
         self.assertEqual(self.moves, [])
+
+class StartTest(StartCase):
+    """start in the main folder."""
 
     def test_a_ready_ticket_gets_its_branch_from_the_up_to_date_default_and_moves_to_in_progress(self):
         other = self.repo.parent / "other"
@@ -291,7 +294,7 @@ class StartTest(unittest.TestCase):
         self.assertEqual((code, git(self.repo, "branch", "--show-current")), (1, "5-feat-other"), err)
 
 
-class WorktreeTest(StartTest):
+class WorktreeTest(StartCase):
     """#290: a ticket worked in its own git worktree, beside the main folder that has main checked out."""
 
     def board(self, *args):
