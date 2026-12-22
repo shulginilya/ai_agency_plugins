@@ -164,9 +164,9 @@ discard someone's changes to get past it.
 **Several tickets at once.** Git lets a branch be checked out in one folder only, so each session
 works its ticket in its own git worktree, and the main folder keeps the default branch:
 
-- `start_ticket.py --issue N --worktree`, from the main folder, makes `../<folder>-<N>` on the
-  ticket's branch (or reuses it) and prints the `herdr worktree open --path` line that opens it. The
-  main folder is left as it is.
+- `start_ticket.py --issue N --worktree` makes `../<main folder>-<N>` on the ticket's branch (or
+  reuses it) and prints the `herdr worktree open --path` line that opens it. The folder it runs in is
+  left as it is, a linked worktree included.
 - In a linked worktree (one herdr or `git worktree add` made), `start_ticket.py --issue N` creates
   the branch there from the remote's default branch, without checking out the default branch.
 - A step that ends back on the default branch does so only in the main folder:

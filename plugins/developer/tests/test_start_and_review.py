@@ -413,6 +413,110 @@ class WorktreeTest(StartTest):
         self.assertEqual(git(wt, "rev-parse", "HEAD"), mine)
         self.assertIn("already exists", out)
 
+    def test_a_checkout_git_refuses_changes_nothing_and_says_so(self):
+        # 7's branch tracks new.txt; the linked worktree has an untracked new.txt in the way.
+        git(self.repo, "branch", BRANCH)
+        wt = self.linked()
+        git(wt, "checkout", "-q", BRANCH)
+        (wt / "new.txt").write_text("tracked\n", encoding="utf-8")
+        git(wt, "add", ".")
+        git(wt, "commit", "-qm", "new.txt")
+        git(wt, "checkout", "-q", "--detach", "main")
+        (wt / "new.txt").write_text("untracked\n", encoding="utf-8")
+        os.chdir(str(wt))
+        code, out, err = self.start()
+        self.assertEqual(code, 1, out)
+        self.assertIn("could not check out %s" % BRANCH, err)
+        self.assertEqual(git(wt, "branch", "--show-current"), "")
+        self.assertEqual(self.moves, [])
+        os.chdir(str(self.repo))  # the same in the main folder: it goes back to where it started
+        git(wt, "checkout", "-q", "--detach")
+        (self.repo / "new.txt").write_text("untracked\n", encoding="utf-8")
+        code, _, err = self.start()
+        self.assertEqual(code, 1)
+        self.assertIn("could not check out %s" % BRANCH, err)
+        self.assertEqual(git(self.repo, "branch", "--show-current"), "main")
+        self.assertEqual(self.moves, [])
+
+    def test_in_the_main_folder_a_branch_checked_out_in_a_worktree_is_refused(self):
+        git(self.repo, "branch", BRANCH)
+        wt = self.repo.parent / "wt"
+        git(self.repo, "worktree", "add", "-q", str(wt), BRANCH)
+        code, _, err = self.start()
+        self.assertEqual(code, 1, err)
+        self.assertIn(str(wt.resolve()), err)
+        self.assertEqual(git(self.repo, "branch", "--show-current"), "main")
+        self.assertEqual(self.moves, [])
+
+    def test_worktree_refuses_a_registered_worktree_whose_folder_is_gone_and_makes_no_branch(self):
+        path = self.repo.parent / "repo-7"
+        git(self.repo, "worktree", "add", "-q", "--detach", str(path))
+        import shutil
+        shutil.rmtree(str(path))
+        code, _, err = self.start("--worktree")
+        self.assertEqual(code, 1, err)
+        self.assertIn("git worktree prune", err)
+        self.assertEqual(git(self.repo, "branch", "--list", BRANCH), "")
+        self.assertEqual(self.moves, [])
+
+    def test_a_failed_worktree_add_takes_its_new_branch_away_again(self):
+        with mock.patch.object(start_ticket, "git", side_effect=self._failing_add):
+            code, _, err = self.start("--worktree")
+        self.assertEqual(code, 2, err)
+        self.assertEqual(git(self.repo, "branch", "--list", BRANCH), "")
+        self.assertEqual(self.moves, [])
+
+    def _failing_add(self, *args):
+        if args[:2] == ("worktree", "add"):
+            git(self.repo, "branch", BRANCH, "origin/main")  # git makes the branch, then fails on the folder
+            return subprocess.CompletedProcess(args, 128, "", "fatal: could not create the folder")
+        return start_ticket.ship_check.git(*args)
+
+    def test_worktree_from_a_linked_worktree_makes_the_ticket_its_own_beside_the_main_folder(self):
+        wt = self.linked("repo-5")
+        os.chdir(str(wt))
+        git(wt, "checkout", "-qb", "5-feat-other")
+        code, out, err = self.start("--worktree")
+        self.assertEqual(code, 0, err)
+        path = self.repo.parent / "repo-7"
+        self.assertEqual(git(path, "branch", "--show-current"), BRANCH)
+        self.assertEqual(git(wt, "branch", "--show-current"), "5-feat-other")
+        self.assertIn(str(path.resolve()), out)
+
+    def test_worktree_takes_up_the_tickets_existing_branch_at_its_own_commit(self):
+        git(self.repo, "checkout", "-qb", BRANCH)
+        (self.repo / "work.txt").write_text("w\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "work on #7")
+        mine = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "-q", "main")
+        self.column = "In progress"
+        code, out, err = self.start("--worktree")
+        self.assertEqual(code, 0, err)
+        path = self.repo.parent / "repo-7"
+        self.assertEqual((git(path, "branch", "--show-current"), git(path, "rev-parse", "HEAD")), (BRANCH, mine))
+
+    def test_worktree_refuses_a_stacked_branch_or_one_checked_out_elsewhere(self):
+        git(self.repo, "checkout", "-qb", "5-feat-other")
+        (self.repo / "c.txt").write_text("c\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "other")
+        git(self.repo, "checkout", "-qb", BRANCH)
+        git(self.repo, "checkout", "-q", "main")
+        path = self.repo.parent / "repo-7"
+        code, _, err = self.start("--worktree")
+        self.assertEqual(code, 1, err)
+        self.assertIn("5-feat-other", err)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.moves, [])
+        git(self.repo, "branch", "-qD", BRANCH)
+        git(self.repo, "checkout", "-qb", BRANCH, "main")
+        code, _, err = self.start("--worktree")
+        self.assertEqual(code, 1, err)
+        self.assertIn("checked out in %s" % self.repo.resolve(), err)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.moves, [])
+
     def test_its_refusals_hold_in_a_linked_worktree(self):
         wt = self.linked()
         os.chdir(str(wt))
