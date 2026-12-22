@@ -4,7 +4,7 @@ description: Ships a finished, verified change for review — files a GitHub iss
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.5.1"
+  version: "0.6.0"
 ---
 
 # Ship a change
@@ -25,7 +25,7 @@ python ../ticket-management/scripts/board.py add    --project N --issue I # exis
 python ../ticket-management/scripts/board.py branch --issue I             # <number>-<type>-<slug>
 python ../ticket-management/scripts/board.py move   --project N --issue I # to "In review", and confirm it held
 python scripts/ship_check.py --expected-branch NAME                          # refuse a stacked or misnamed branch before the PR
-python scripts/start_ticket.py --issue N [--project B]                      # start a ticket: its branch and its card
+python scripts/start_ticket.py --issue N [--worktree] [--project B]           # start a ticket: its branch and its card
 python scripts/review_findings.py --pr N                                    # what the latest review asks to fix
 ```
 
@@ -161,6 +161,20 @@ branch up to date, creates the ticket's branch from it (or checks out that branc
 is built on no other ticket's unmerged branch), and moves a Ready card to In progress. Never stash or
 discard someone's changes to get past it.
 
+**Several tickets at once.** Git lets a branch be checked out in one folder only, so each session
+works its ticket in its own git worktree, and the main folder keeps the default branch:
+
+- `start_ticket.py --issue N --worktree`, from the main folder, makes `../<folder>-<N>` on the
+  ticket's branch (or reuses it) and prints the `herdr worktree open --path` line that opens it. The
+  main folder is left as it is.
+- In a linked worktree (one herdr or `git worktree add` made), `start_ticket.py --issue N` creates
+  the branch there from the remote's default branch, without checking out the default branch.
+- A step that ends back on the default branch does so only in the main folder:
+  `if [ "$(git rev-parse --path-format=absolute --git-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ]; then git checkout "$base" && git pull --ff-only; fi`. In a linked worktree it stays on
+  the ticket's branch, clean.
+- Once the PR is merged, the crew hook names the ticket's worktree and the `git worktree remove`
+  line for it; close the session working in it first.
+
 ## Address a review
 
 `/address-review <PR>` runs `scripts/review_findings.py --pr N`. It refuses a merged, closed or
@@ -168,7 +182,8 @@ forked PR, and one whose latest verdict is not a request for changes: an approve
 decides) or none. Otherwise it gives the review's blockers and majors to fix and its minors and nits,
 left alone unless the Captain asks. Each fix is test-first, on the PR's branch, then the checks run,
 the commit is pushed (never force-pushed), each closing ticket's card goes back to In review, and the
-session ends on the up-to-date default branch. The review then runs again; this never reviews itself.
+session ends on the up-to-date default branch in the main folder, or on the PR's branch in a linked
+worktree. The review then runs again; this never reviews itself.
 
 ## Reporting
 

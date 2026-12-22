@@ -53,7 +53,9 @@ and spends at most DONE_BUDGET seconds on moves (at most DONE_MAX_MOVES): the
 rest go on the next check. Each move is printed. A card it could not move
 (the move failed, or the board has no Done column) is printed once, for the
 session to move without asking, and not tried again until its card changes;
-after a failed move the run tries no more.
+after a failed move the run tries no more. For each ticket it moved or handed over, a linked worktree on
+the ticket's branch (<N>-...) is named with the `git worktree remove` line for it: with several sessions,
+each ticket has its own. It never removes one itself, since a session may still be working in it.
 
 A found board is cached per repository for CACHE_TTL seconds; "no crew board"
 only for NEGATIVE_TTL, so a board created with /crew:create-board is
@@ -628,6 +630,27 @@ def done_message(moved: List[str], failed: List[str], board: str, warned: Option
     return "\n".join(lines)
 
 
+def merged_worktrees(labels: List[str]) -> List[Tuple[str, str]]:
+    """[(card label, folder)] of the linked worktrees on a merged ticket's branch, <N>-...: with several
+    sessions, each ticket is worked in its own worktree. The first one git lists is the main folder: never named."""
+    numbers = {label[1:] for label in labels if label.startswith("#")}
+    out = _run(["git", "worktree", "list", "--porcelain"]) if numbers else None
+    found: List[Tuple[str, str]] = []
+    for block in (out or "").strip().split("\n\n")[1:]:
+        lines = block.splitlines()
+        path = next((line[len("worktree "):] for line in lines if line.startswith("worktree ")), "")
+        branch = next((line[len("branch refs/heads/"):] for line in lines if line.startswith("branch refs/heads/")), "")
+        number = branch.split("-", 1)[0]
+        if path and number in numbers and "-" in branch:
+            found.append(("#" + number, path))
+    return found
+
+
+def worktree_message(found: List[Tuple[str, str]]) -> str:
+    return "\n".join('crew: %s is merged: once no session works in its worktree %s, remove it with '
+                     'git worktree remove "%s"' % (label, path, path) for label, path in found)
+
+
 def board_checks(repo: str, board_id: str, board: str, now: float, prompt: bool) -> None:
     """Print the QA cards to verify (unless QA is off on this crew) and the merged cards moved to Done."""
     command = qa_command()
@@ -637,6 +660,9 @@ def board_checks(repo: str, board_id: str, board: str, now: float, prompt: bool)
     moved, failed, warned = move_merged_to_done(repo, board_id, done_path(), now, prompt=prompt)
     if moved or failed or warned:
         print(done_message(moved, failed, board, warned))
+    found = merged_worktrees(moved + failed)
+    if found:
+        print(worktree_message(found))
 
 
 def cache_path() -> Path:

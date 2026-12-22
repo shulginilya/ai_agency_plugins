@@ -1,21 +1,31 @@
 #!/usr/bin/env python3
 """Start a ticket: its branch, from the up-to-date default branch, and its card in In progress.
 
-    start_ticket.py --issue N [--project B] [--default BRANCH] [--remote origin]
+    start_ticket.py --issue N [--worktree] [--project B] [--default BRANCH] [--remote origin]
+
+Where the branch goes:
+
+* in the main folder: it checks out the default branch, pulls it, and creates the branch
+  `board.py branch` names from it (or checks out that branch when it already exists);
+* in a linked worktree (one made by herdr or `git worktree add`): it fetches and creates the branch
+  there from the remote's default branch, or checks it out, never checking out the default branch,
+  which the main folder has;
+* with --worktree, from the main folder: it makes the worktree ../<folder>-<N> on the branch, or
+  reuses it, and leaves the main folder as it is. Several sessions then work several tickets at once.
 
 It changes nothing, and says why on stderr, when:
 
-* the working tree has uncommitted changes to tracked files (untracked ones stay as they are);
+* the folder it works in has uncommitted changes to tracked files (untracked ones stay as they are);
 * the ticket is not open;
 * its card is on no board, on several and --project does not name one, or in a column other
   than Ready or In progress;
 * the default branch cannot be fast-forwarded to the remote's;
-* the ticket's branch already exists and is built on another ticket's unmerged branch.
+* the ticket's branch already exists and is built on another ticket's unmerged branch, or is
+  checked out in another folder;
+* with --worktree, the folder ../<folder>-<N> exists and is not a worktree on the ticket's branch.
 
-Otherwise it checks out the default branch, pulls it, creates the branch `board.py branch` names
-from it (or checks out that branch when it already exists), moves a Ready card to In progress,
-and prints what it did. The branch is never made from another ticket's branch. Exit status:
-0 started, 1 refused, 2 it could not run.
+Then it moves a Ready card to In progress and prints what it did. The branch is never made from
+another ticket's branch. Exit status: 0 started, 1 refused, 2 it could not run.
 
 Standard library plus git, gh and the ticket-management skill's board.py.
 """
@@ -132,16 +142,51 @@ def stacked_on(name: str, default: str, remote: str) -> List[str]:
             and ship_check.is_ancestor(ref, name) and not made_from(ref, name, remote)]
 
 
-def start(number: int, project: Optional[int], default: str, remote: str) -> List[str]:
-    """Start the ticket; the lines that say what was done."""
-    changed = git("status", "--porcelain", "--untracked-files=no").stdout.strip()
-    if changed:
-        raise Refused("the working tree has uncommitted changes: commit or stash them first")
-    state = issue_state(number)
-    if state != "OPEN":
-        raise Refused("#%d is %s" % (number, state.lower() or "not found"))
-    found = card(number, project)
-    name = board("branch", "--issue", str(number))["branch"]
+def linked() -> bool:
+    """Whether the current folder is a linked worktree rather than the repository's main folder."""
+    dirs = git("rev-parse", "--git-dir", "--git-common-dir").stdout.split("\n")
+    if len(dirs) < 2 or not dirs[0] or not dirs[1]:
+        raise ship_check.CheckError("not in a git repository")
+    return Path(dirs[0]).resolve() != Path(dirs[1]).resolve()
+
+
+def worktrees() -> Dict[Path, str]:
+    """{folder: its branch, or "" when detached} of every worktree of the repository."""
+    found: Dict[Path, str] = {}
+    path: Optional[Path] = None
+    for line in git("worktree", "list", "--porcelain").stdout.splitlines():
+        if line.startswith("worktree "):
+            path = Path(line[len("worktree "):]).resolve()
+            found[path] = ""
+        elif line.startswith("branch refs/heads/") and path is not None:
+            found[path] = line[len("branch refs/heads/"):]
+    return found
+
+
+def checked_out_elsewhere(name: str, here: Path) -> Optional[Path]:
+    """The other folder that has `name` checked out, if any: git lets only one have it."""
+    return next((path for path, branch in worktrees().items() if branch == name and path != here), None)
+
+
+def refuse_stacked(name: str, default: str, remote: str) -> None:
+    under = stacked_on(name, default, remote)
+    if under:
+        raise Refused("its branch %s already exists and is built on the unmerged branch %s: start it again "
+                      "from %s once that one is merged, or delete %s" % (name, under[0], default, name))
+
+
+def fetch(default: str, remote: str) -> None:
+    done = git("fetch", "-q", remote, default)
+    if done.returncode != 0:
+        raise Refused("could not fetch %s/%s: %s" % (remote, default, done.stderr.strip()))
+
+
+def exists(name: str) -> bool:
+    return git("rev-parse", "--verify", "-q", "refs/heads/" + name).returncode == 0
+
+
+def in_main_folder(name: str, default: str, remote: str) -> List[str]:
+    """Today's way: the default branch brought up to date here, then the ticket's branch from it."""
     before = git("branch", "--show-current").stdout.strip() or git("rev-parse", "HEAD").stdout.strip()
     for step in (("fetch", "-q", remote, default), ("checkout", "-q", default),
                  ("merge", "-q", "--ff-only", "%s/%s" % (remote, default))):
@@ -150,20 +195,83 @@ def start(number: int, project: Optional[int], default: str, remote: str) -> Lis
             git("checkout", "-q", before)
             raise Refused("could not bring %s up to date (git %s): %s. It must fast-forward to %s/%s"
                           % (default, step[0], done.stderr.strip(), remote, default))
-    lines = []
-    if git("rev-parse", "--verify", "-q", "refs/heads/" + name).returncode == 0:
-        under = stacked_on(name, default, remote)
-        if under:
+    if exists(name):
+        try:
+            refuse_stacked(name, default, remote)
+            other = checked_out_elsewhere(name, Path.cwd().resolve())
+            if other:
+                raise Refused("its branch %s is checked out in %s: work on it there" % (name, other))
+        except Refused:
             git("checkout", "-q", before)
-            raise Refused("its branch %s already exists and is built on the unmerged branch %s: start it again "
-                          "from %s once that one is merged, or delete %s" % (name, under[0], default, name))
+            raise
         git("checkout", "-q", name)
-        lines.append("Checked out %s, which already exists." % name)
+        return ["Checked out %s, which already exists." % name]
+    done = git("checkout", "-q", "-b", name, "%s/%s" % (remote, default))
+    if done.returncode != 0:
+        raise ship_check.CheckError("could not create %s: %s" % (name, done.stderr.strip()))
+    return ["Created %s from %s/%s and checked it out." % (name, remote, default)]
+
+
+def in_linked_worktree(name: str, default: str, remote: str) -> List[str]:
+    """The ticket's branch in this worktree, from the remote's default branch; the default branch stays where
+    it is checked out, in the main folder."""
+    here = Path(git("rev-parse", "--show-toplevel").stdout.strip()).resolve()
+    fetch(default, remote)
+    if exists(name):
+        refuse_stacked(name, default, remote)
+        other = checked_out_elsewhere(name, here)
+        if other:
+            raise Refused("its branch %s is checked out in %s: work on it there" % (name, other))
+        git("checkout", "-q", name)
+        return ["Checked out %s, which already exists, in this worktree %s." % (name, here)]
+    done = git("checkout", "-q", "-b", name, "%s/%s" % (remote, default))
+    if done.returncode != 0:
+        raise ship_check.CheckError("could not create %s: %s" % (name, done.stderr.strip()))
+    return ["Created %s from %s/%s in this worktree %s." % (name, remote, default, here)]
+
+
+def new_worktree(number: int, name: str, default: str, remote: str) -> List[str]:
+    """The ticket's own worktree beside the main folder, ../<folder>-<N>, made or reused."""
+    top = Path(git("rev-parse", "--show-toplevel").stdout.strip()).resolve()
+    path = top.parent / ("%s-%d" % (top.name, number))
+    opened = 'Open it in herdr with: herdr worktree open --path "%s"' % path
+    if path.exists():
+        branch = worktrees().get(path.resolve())
+        if branch != name:
+            raise Refused("%s already exists and is not a worktree on %s: remove it or move it away" % (path, name))
+        return ["Its worktree %s is already on %s." % (path, name), opened]
+    fetch(default, remote)
+    if exists(name):
+        refuse_stacked(name, default, remote)
+        other = checked_out_elsewhere(name, path)
+        if other:
+            raise Refused("its branch %s is checked out in %s: work on it there" % (name, other))
+        done = git("worktree", "add", "-q", str(path), name)
     else:
-        done = git("checkout", "-q", "-b", name, "%s/%s" % (remote, default))
-        if done.returncode != 0:
-            raise ship_check.CheckError("could not create %s: %s" % (name, done.stderr.strip()))
-        lines.append("Created %s from %s/%s and checked it out." % (name, remote, default))
+        done = git("worktree", "add", "-q", "-b", name, str(path), "%s/%s" % (remote, default))
+    if done.returncode != 0:
+        raise ship_check.CheckError("could not make the worktree %s: %s" % (path, done.stderr.strip()))
+    return ["Made the worktree %s on %s, from %s/%s." % (path, name, remote, default), opened]
+
+
+def start(number: int, project: Optional[int], default: str, remote: str, worktree: bool = False) -> List[str]:
+    """Start the ticket; the lines that say what was done."""
+    own = linked()
+    if not worktree or own:  # --worktree leaves the main folder as it is, changes included
+        changed = git("status", "--porcelain", "--untracked-files=no").stdout.strip()
+        if changed:
+            raise Refused("the working tree has uncommitted changes: commit or stash them first")
+    state = issue_state(number)
+    if state != "OPEN":
+        raise Refused("#%d is %s" % (number, state.lower() or "not found"))
+    found = card(number, project)
+    name = board("branch", "--issue", str(number))["branch"]
+    if own:
+        lines = in_linked_worktree(name, default, remote)
+    elif worktree:
+        lines = new_worktree(number, name, default, remote)
+    else:
+        lines = in_main_folder(name, default, remote)
     if found["status"] == "Ready":
         board("move", "--project", str(found["number"]), "--issue", str(number), "--status", "In progress")
         lines.append("Moved #%d from Ready to In progress on board %d." % (number, found["number"]))
@@ -175,13 +283,15 @@ def start(number: int, project: Optional[int], default: str, remote: str) -> Lis
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--issue", type=int, required=True)
+    parser.add_argument("--worktree", action="store_true",
+                        help="from the main folder: work the ticket in its own worktree, ../<folder>-<N>")
     parser.add_argument("--project", type=int, help="the board, when the ticket is on several")
     parser.add_argument("--default", help="the default branch; default: asked of gh")
     parser.add_argument("--remote", default="origin")
     args = parser.parse_args(argv)
     try:
         default = args.default or ship_check.default_branch()
-        lines = start(args.issue, args.project, default, args.remote)
+        lines = start(args.issue, args.project, default, args.remote, args.worktree)
     except Refused as exc:
         print("start: %s. Nothing was changed." % exc, file=sys.stderr)
         return 1

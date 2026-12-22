@@ -23,7 +23,8 @@ Follow the `acceptance-testing` skill:
    It lists the ticket's column on each board. Verify only a ticket whose card is in **QA**: in In
    review it waits for code review, in In approval for the Captain's review. Say where it is and stop.
    Then, by its action:
-   `test` or `retest` means check out the PR (`gh pr checkout <pr>`), confirm `git rev-parse HEAD`
+   `test` or `retest` means check out the PR (`gh pr checkout <pr>`; when another worktree has its
+   branch, git refuses: say which, from `git worktree list`, and stop, since QA runs there), confirm `git rev-parse HEAD`
    is its head commit, and run every case locally; `up-to-date` means you already verdicted this
    commit, so say so and stop. Before the checkout, note where you start,
    `start=$(git branch --show-current); [ -n "$start" ] || start=$(git rev-parse HEAD)` (the commit on a
@@ -45,8 +46,9 @@ Follow the `acceptance-testing` skill:
    - reject: `... board.py move --project <N> --issue <n> --status "In progress"`.
 
    Then, on accept and on reject, leave the PR branch: check out the default branch, looked up
-   and never assumed to be `main`, and fast-forward it:
-   `base=$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name) && git restore . && git checkout "$base" && git pull --ff-only`
+   and never assumed to be `main`, and fast-forward it, in the main folder only. A linked worktree
+   (several sessions at once) stays on the PR's branch, because the main folder has the default branch:
+   `base=$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name) && git restore . && if [ "$(git rev-parse --path-format=absolute --git-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ]; then git checkout "$base" && git pull --ff-only; fi`
    (`git restore .` drops only what the test run changed: the tree was clean or stashed before). If
    step 1 stashed: started on the default branch, `git stash pop`; started on another branch, leave the
    stash (never pop it onto the default branch) and report its name, its branch and

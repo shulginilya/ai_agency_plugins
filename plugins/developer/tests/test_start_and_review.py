@@ -22,6 +22,7 @@ import review_findings  # noqa: E402
 import start_ticket  # noqa: E402
 
 BRANCH = "7-feat-thing"
+MAIN_FOLDER = '[ "$(git rev-parse --path-format=absolute --git-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ]'
 
 
 def git(repo, *args):
@@ -290,6 +291,144 @@ class StartTest(unittest.TestCase):
         self.assertEqual((code, git(self.repo, "branch", "--show-current")), (1, "5-feat-other"), err)
 
 
+class WorktreeTest(StartTest):
+    """#290: a ticket worked in its own git worktree, beside the main folder that has main checked out."""
+
+    def board(self, *args):
+        if args[0] == "branch":
+            return {"branch": "%s-feat-thing" % args[args.index("--issue") + 1]}
+        return super().board(*args)
+
+    def start(self, *args, issue="7"):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(start_ticket, "board", self.board), \
+                mock.patch.object(start_ticket, "issue_state", lambda number: self.state), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = start_ticket.main(["--issue", issue, "--default", "main", *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def pushed_elsewhere(self):
+        other = self.repo.parent / "other"
+        git(self.repo.parent, "clone", "-q", str(self.origin), str(other))
+        for key, value in (("user.email", "t@example.com"), ("user.name", "T"), ("commit.gpgsign", "false")):
+            git(other, "config", key, value)
+        (other / "b.txt").write_text("b\n", encoding="utf-8")
+        git(other, "add", ".")
+        git(other, "commit", "-qm", "merged elsewhere")
+        git(other, "push", "-q", "origin", "HEAD:main")
+        return git(other, "rev-parse", "HEAD")
+
+    def linked(self, name="wt"):
+        path = self.repo.parent / name
+        git(self.repo, "worktree", "add", "-q", "--detach", str(path))
+        return path
+
+    def main_folder_untouched(self, head):
+        self.assertEqual(git(self.repo, "branch", "--show-current"), "main")
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), head)
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+
+    def test_in_a_linked_worktree_it_branches_there_and_leaves_the_main_folder_alone(self):
+        head = git(self.repo, "rev-parse", "HEAD")
+        tip = self.pushed_elsewhere()
+        wt = self.linked()
+        os.chdir(str(wt))
+        code, out, err = self.start()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(git(wt, "branch", "--show-current"), BRANCH)
+        self.assertEqual(git(wt, "rev-parse", "HEAD"), tip)
+        self.main_folder_untouched(head)
+        self.assertEqual(self.moves, [("move", "--project", "1", "--issue", "7", "--status", "In progress")])
+        self.assertIn(BRANCH, out)
+
+    def test_two_linked_worktrees_get_their_two_tickets(self):
+        head = git(self.repo, "rev-parse", "HEAD")
+        tip = self.pushed_elsewhere()
+        first, second = self.linked("wt7"), self.linked("wt8")
+        os.chdir(str(first))
+        self.assertEqual(self.start(issue="7")[0], 0)
+        os.chdir(str(second))
+        code, _, err = self.start(issue="8")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(git(first, "branch", "--show-current"), "7-feat-thing")
+        self.assertEqual(git(second, "branch", "--show-current"), "8-feat-thing")
+        self.assertEqual((git(first, "rev-parse", "HEAD"), git(second, "rev-parse", "HEAD")), (tip, tip))
+        self.main_folder_untouched(head)
+
+    def test_worktree_makes_the_tickets_folder_beside_the_main_one_and_reuses_it(self):
+        head = git(self.repo, "rev-parse", "HEAD")
+        tip = self.pushed_elsewhere()
+        path = self.repo.parent / "repo-7"
+        code, out, err = self.start("--worktree")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(git(path, "branch", "--show-current"), BRANCH)
+        self.assertEqual(git(path, "rev-parse", "HEAD"), tip)
+        self.assertIn(str(path.resolve()), out)
+        self.assertIn('herdr worktree open --path "%s"' % path.resolve(), out)
+        self.main_folder_untouched(head)
+        (path / "work.txt").write_text("w\n", encoding="utf-8")
+        self.column = "In progress"
+        code, out, err = self.start("--worktree")
+        self.assertEqual(code, 0, err)
+        self.assertIn("already", out)
+        self.assertTrue((path / "work.txt").exists())
+
+    def test_worktree_leaves_changes_in_the_main_folder_where_they_are(self):
+        (self.repo / "a.txt").write_text("mine\n", encoding="utf-8")
+        code, _, err = self.start("--worktree")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((self.repo / "a.txt").read_text(encoding="utf-8"), "mine\n")
+        self.assertEqual(git(self.repo, "branch", "--show-current"), "main")
+
+    def test_worktree_refuses_a_folder_at_its_path_on_another_branch_or_not_a_worktree(self):
+        path = self.repo.parent / "repo-7"
+        git(self.repo, "worktree", "add", "-q", "-b", "5-feat-other", str(path))
+        code, _, err = self.start("--worktree")
+        self.assertEqual(code, 1, err)
+        self.assertIn(str(path.resolve()), err)
+        self.assertEqual(git(self.repo, "branch", "--list", BRANCH), "")
+        self.assertEqual(self.moves, [])
+        git(self.repo, "worktree", "remove", str(path))
+        path.mkdir()
+        (path / "x.txt").write_text("x\n", encoding="utf-8")
+        code, _, err = self.start("--worktree")
+        self.assertEqual(code, 1, err)
+        self.assertIn(str(path.resolve()), err)
+        self.assertEqual(self.moves, [])
+
+    def test_its_refusals_hold_in_a_linked_worktree(self):
+        wt = self.linked()
+        os.chdir(str(wt))
+        (wt / "a.txt").write_text("changed\n", encoding="utf-8")
+        self.assertIn("uncommitted changes", self.start()[2])
+        git(wt, "checkout", "-q", "--", "a.txt")
+        self.state = "CLOSED"
+        self.assertIn("#7 is closed", self.start()[2])
+        self.state, self.column = "OPEN", "QA"
+        self.assertIn("is in QA", self.start()[2])
+        self.column = "Ready"
+        git(wt, "checkout", "-qb", "5-feat-other")
+        (wt / "c.txt").write_text("c\n", encoding="utf-8")
+        git(wt, "add", ".")
+        git(wt, "commit", "-qm", "other")
+        git(wt, "checkout", "-qb", BRANCH)
+        git(wt, "checkout", "-q", "--detach")
+        code, _, err = self.start()
+        self.assertEqual(code, 1)
+        self.assertIn("5-feat-other", err)
+        self.assertEqual(self.moves, [])
+        self.assertEqual(git(self.repo, "branch", "--show-current"), "main")
+
+    def test_a_branch_checked_out_in_another_folder_is_refused(self):
+        git(self.repo, "checkout", "-qb", BRANCH)
+        wt = self.linked()
+        os.chdir(str(wt))
+        code, _, err = self.start()
+        self.assertEqual(code, 1, err)
+        self.assertIn(str(self.repo.resolve()), err)
+        self.assertEqual(self.moves, [])
+
+
 def review(verdict=None, commit="abc", body="", state="COMMENTED", at="2026-12-20T10:00:00Z", url="https://r/1",
            kind="code-review", user="captain"):
     if verdict:
@@ -453,6 +592,30 @@ class CommandTest(unittest.TestCase):
                      "git checkout \"$base\" && git pull --ff-only", "fixed", "not fixed"):
             self.assertIn(part, text)
         self.assertNotIn("--force-with-lease", text)
+
+    def test_a_step_returns_to_the_default_branch_only_in_the_main_folder(self):
+        root = PLUGIN.parent
+        docs = {"address-review": self.text("address-review"),
+                "ship-change": (SHARED / "skills" / "ship-change" / "SKILL.md").read_text(encoding="utf-8"),
+                "qa verify": (root / "qa" / "commands" / "verify.md").read_text(encoding="utf-8"),
+                "acceptance-testing": (root / "qa" / "skills" / "acceptance-testing" / "SKILL.md").read_text(
+                    encoding="utf-8")}
+        for name, text in docs.items():
+            with self.subTest(doc=name):
+                text = " ".join(text.split())
+                self.assertIn(MAIN_FOLDER, text)
+                self.assertIn("linked worktree", text)
+                back = 'git checkout "$base" && git pull --ff-only'
+                at = text.find(back)
+                while at != -1:
+                    self.assertIn(MAIN_FOLDER, text[max(0, at - 160):at],
+                                  "%s returns to the default branch without checking the folder" % name)
+                    at = text.find(back, at + 1)
+
+    def test_start_names_the_worktree_option(self):
+        text = self.text("start")
+        self.assertIn("--worktree", text)
+        self.assertIn("herdr worktree open", text)
 
     def test_the_crew_workflow_starts_tickets_and_answers_reviews_with_them(self):
         text = (SHARED / "skills" / "crew-workflow" / "SKILL.md").read_text(encoding="utf-8")

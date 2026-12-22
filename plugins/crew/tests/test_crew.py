@@ -89,6 +89,7 @@ class CrewContextHookTest(unittest.TestCase):
         self.env = {}
         self.workdir = self.data / "work"  # the repository's root: .claude/crew.json is read from here
         self.workdir.mkdir()
+        self.worktrees = None  # what `git worktree list --porcelain` prints; None: git can't answer
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -99,6 +100,8 @@ class CrewContextHookTest(unittest.TestCase):
             return None if self.remote is None else self.remote + "\n"
         if args[:3] == ["gh", "repo", "view"]:
             return self.repo_view
+        if args[:3] == ["git", "worktree", "list"]:
+            return self.worktrees
         if args[:3] == ["gh", "api", "graphql"]:
             if "query=" + crew_context.DONE_QUERY in args:
                 reply = self.done_reply
@@ -731,6 +734,32 @@ class CrewContextHookTest(unittest.TestCase):
                                               ("ITEM_9", "FIELD", "OPT_done")])
         self.assertIn('crew: moved #5, PR #8, #9 to Done on "Shop board"', lines[-1])
         self.assertNotIn("#6", lines[-1])
+
+    def test_a_merged_tickets_worktree_is_named_with_the_line_that_removes_it(self):
+        # #290: several sessions, each ticket in its own worktree. The hook removes none: a session may be in it.
+        self._crew_board()
+        self.worktrees = ("worktree /src/shop\nHEAD aaa\nbranch refs/heads/main\n\n"
+                          "worktree /src/shop-5\nHEAD bbb\nbranch refs/heads/5-feat-thing\n\n"
+                          "worktree /src/shop-6\nHEAD ccc\nbranch refs/heads/6-fix-other\n\n"
+                          "worktree /src/shop-55\nHEAD ddd\nbranch refs/heads/55-feat-more\n\n"
+                          "worktree /src/loose\nHEAD eee\ndetached\n")
+        self.done_reply = self._done(("#5", "Ready for Merge", True), ("#6", "In review", False))
+        out = self._session_start()
+        self.assertIn('crew: #5 is merged: once no session works in its worktree /src/shop-5, remove it with '
+                      'git worktree remove "/src/shop-5"', out)
+        self.assertNotIn("shop-6", out)
+        self.assertNotIn("shop-55", out)
+        self.assertNotIn("/src/shop\"", out)
+        self.assertFalse([c for c in self.calls if c[:3] == ["git", "worktree", "remove"]])
+
+    def test_a_merged_ticket_without_a_worktree_or_git_adds_no_line(self):
+        self._crew_board()
+        self.done_reply = self._done(("#5", "Ready for Merge", True))
+        out = self._session_start()
+        self.assertNotIn("worktree", out)
+        self.worktrees = "worktree /src/shop\nHEAD aaa\nbranch refs/heads/5-feat-thing\n"  # the main folder
+        self.done_reply = self._done(("#5", "QA", True))
+        self.assertNotIn("worktree", self._session_start(step=3600))
 
     def test_a_ticket_moved_after_its_merge_stays_where_the_captain_put_it(self):
         # #12 was merged, then reopened and moved to In progress: its Status is newer than the merge.
