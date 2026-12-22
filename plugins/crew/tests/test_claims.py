@@ -105,6 +105,80 @@ class ClaimsTest(unittest.TestCase):
         won = [int(n) for run in runs for n in run.communicate(timeout=60)[0].split()]
         self.assertEqual(sorted(won), list(range(1, 301)))  # each ticket won once, by one process
 
+    def _race_take_over(self, seed_holder, seen, take_over):
+        script = (
+            "import sys, time\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import claims\n"
+            "where, me, go, over = sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.argv[5] == '1'\n"
+            "time.sleep(max(0.0, go - time.time()))\n"
+            "won = []\n"
+            "for n in range(1, 201):\n"
+            "    try:\n"
+            "        claims.take(where, n, me, 'x', now=go, take_over=over)\n"
+            "        won.append(n)\n"
+            "    except claims.Held:\n"
+            "        pass\n"
+            "print(' '.join(map(str, won)))\n")
+        for n in range(1, 201):
+            claims.take(self.where, n, seed_holder, "x", now=seen)
+        folders = [self.root / ("q%d" % i) for i in range(8)]
+        for folder in folders:
+            folder.mkdir(exist_ok=True)
+        import time
+        go = time.time() + 1.5
+        runs = [subprocess.Popen([sys.executable, "-c", script, str(SCRIPTS), str(self.where), str(f), repr(go),
+                                  "1" if take_over else "0"], stdout=subprocess.PIPE, text=True) for f in folders]
+        return sorted(int(n) for run in runs for n in run.communicate(timeout=60)[0].split())
+
+    def test_processes_taking_over_abandoned_claims_get_one_each(self):
+        gone = self.root / "gone"
+        gone.mkdir()
+        won = self._race_take_over(gone, NOW, take_over=False)
+        self.assertEqual(won, [])  # its folder still exists: live, refused to all
+        gone.rmdir()
+        import time
+        self.assertEqual(self._race_take_over(gone, time.time(), take_over=False), list(range(1, 201)))
+
+    def test_processes_taking_over_stale_claims_get_one_each(self):
+        import time
+        self.assertEqual(self._race_take_over(self.one, time.time() - claims.STALE - 60, take_over=True),
+                         list(range(1, 201)))
+
+    def test_a_claim_for_a_folder_still_being_made_is_not_abandoned(self):
+        coming = self.root / "repo-7"  # start --worktree claims it before it makes the folder
+        claims.take(self.where, 7, coming, "7-feat-x", now=NOW, run="A", pending=True)
+        with self.assertRaises(claims.Held):
+            self.take(self.two, now=NOW + 60)
+        with self.assertRaises(claims.Held):  # the same folder from another run: that run is making it
+            claims.take(self.where, 7, coming, "7-feat-x", now=NOW + 60, run="B", pending=True)
+        self.assertIsNone(claims.release(self.where, 7, run="B"))  # B's give-back keeps A's claim
+        self.assertEqual(claims.read(self.where, 7)["run"], "A")
+        coming.mkdir()
+        self.assertTrue(claims.settle(self.where, 7, "A"))
+        self.assertNotIn("pending", claims.read(self.where, 7))
+        self.assertFalse(claims.settle(self.where, 7, "B"))
+        coming.rmdir()  # once made, a folder that is gone frees the claim as for any other
+        self.assertIsNotNone(self.take(self.two, now=NOW + 120))
+
+    def test_a_pending_claim_left_by_a_run_that_died_goes_stale(self):
+        claims.take(self.where, 7, self.root / "never-made", "7-feat-x", now=NOW, run="A", pending=True)
+        self.assertIsNotNone(self.take(self.two, now=NOW + claims.STALE + 1))
+
+    def test_a_lock_left_by_a_session_that_died_is_broken(self):
+        lock = self.where / ".7.lock"
+        lock.mkdir(parents=True)
+        import time
+        os.utime(str(lock), (time.time() - claims.LOCK_STALE - 5,) * 2)
+        self.assertIsNone(self.take(self.one))
+        self.assertFalse(lock.exists())
+
+    def test_a_give_back_frees_only_its_own_runs_claim(self):
+        claims.take(self.where, 7, self.one, "7-feat-x", now=NOW, run="A")
+        self.assertIsNone(claims.take(self.where, 7, self.one, "7-feat-x", now=NOW + 5, run="B"))  # refresh
+        self.assertIsNone(claims.release(self.where, 7, run="B"))
+        self.assertEqual(claims.release(self.where, 7, run="A")["holder"], str(self.one.resolve()))
+
     def test_a_stale_claim_is_refused_without_take_over_and_taken_with_it(self):
         self.take(self.one)
         late = NOW + claims.STALE + 1

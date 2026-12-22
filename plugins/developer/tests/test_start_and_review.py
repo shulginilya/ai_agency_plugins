@@ -657,10 +657,28 @@ class ClaimTest(StartCase):
         self.assertEqual(self.start()[0], 1)
         self.assertEqual(self.holder(), str(self.repo.resolve()))
 
+    def test_a_worktree_another_start_is_making_is_refused_and_its_claim_kept(self):
+        coming = self.repo.parent / "repo-7"
+        claims.take(self.where(), 7, coming, BRANCH, run="other", pending=True)
+        self.unchanged(*self.start()[::2], why="claimed by %s" % coming.resolve())
+        self.unchanged(*self.start("--worktree")[::2], why="claimed by %s" % coming.resolve())
+        self.assertEqual(claims.read(self.where(), 7)["run"], "other")
+
     def test_worktree_claims_the_ticket_for_its_new_folder(self):
+        making = []
+        real = start_ticket.new_worktree
+
+        def watched(*args):
+            making.append(claims.read(self.where(), 7).get("pending"))  # while the folder is being made
+            return real(*args)
+
+        start_ticket.new_worktree = watched
+        self.addCleanup(setattr, start_ticket, "new_worktree", real)
         code, _, err = self.start("--worktree")
+        self.assertEqual(making, [True])
         self.assertEqual(code, 0, err)
         self.assertEqual(self.holder(), str((self.repo.parent / "repo-7").resolve()))
+        self.assertNotIn("pending", claims.read(self.where(), 7))  # settled once the folder exists
 
     def test_a_linked_worktree_claims_it_for_itself_and_the_main_folder_is_then_refused(self):
         wt = self.repo.parent / "wt"

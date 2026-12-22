@@ -5,9 +5,9 @@
     claims.py list                 # every claim, as JSON
 
 A claim is `<git common dir>/crew-claims/<N>.json`. Every worktree of a repository shares the git
-common dir, so all of them see the same claims. A claim is made by hard-linking a finished file into
-place, which fails when the file exists: of several sessions taking a ticket at the same moment,
-exactly one gets it.
+common dir, so all of them see the same claims. Every change to a ticket's claim (take, take over,
+refresh, release) happens under that ticket's lock, a folder `.<N>.lock` that only one session can make
+at a time: of several sessions taking a ticket at the same moment, exactly one gets it.
 
 The holder is a folder: the worktree the ticket is worked in. A claim not seen for STALE seconds is
 stale and can be taken over on request; one whose folder is gone is free. Exit status: 0 done,
@@ -25,11 +25,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, Iterator, List, Optional, Union
 
 STALE = 30 * 60  # seconds without a sign of life before a claim may be taken over
 FOLDER = "crew-claims"
+LOCK_STALE = 30  # seconds: a ticket's lock older than this was left by a session that died
 
 PathLike = Union[str, Path]
 
@@ -68,7 +70,11 @@ def _file(where: Path, number: int) -> Path:
 def read(where: PathLike, number: int) -> Optional[Dict[str, Any]]:
     """The ticket's claim, or None. One that can't be read counts as held by an unknown folder, seen when the
     file last changed, so it goes stale in time rather than blocking the ticket for ever."""
-    path = _file(Path(where), number)
+    return read_file(_file(Path(where), number), number)
+
+
+def read_file(path: Path, number: int) -> Optional[Dict[str, Any]]:
+    """The claim in this file, as read() gives it."""
     try:
         text = path.read_text(encoding="utf-8")
         stamp = path.stat().st_mtime
@@ -83,65 +89,115 @@ def read(where: PathLike, number: int) -> Optional[Dict[str, Any]]:
     return {"ticket": number, "holder": "", "branch": "", "taken": stamp, "seen": stamp}
 
 
-def _write(where: Path, claim: Dict[str, Any], replace: bool) -> bool:
-    """Put the claim in place. A new one only if no claim is there (False when one is); a replacement always."""
+def _write(where: Path, claim: Dict[str, Any]) -> None:
+    """Put the claim in place in one step (a finished file renamed over the old one): a reader sees either."""
     where.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(dir=str(where), prefix=".claim-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as out:
             json.dump(claim, out, sort_keys=True)
-        target = _file(where, int(claim["ticket"]))
-        if replace:
-            os.replace(temp, str(target))
-            return True
-        try:
-            os.link(temp, str(target))  # fails when the file exists: the atomic part
-        except FileExistsError:
-            return False
-        return True
+        for attempt in range(100):
+            try:
+                os.replace(temp, str(_file(where, int(claim["ticket"]))))
+                break
+            except PermissionError:  # Windows refuses while a reader has the file open: a moment later works
+                if attempt == 99:
+                    raise
+                time.sleep(0.01)
     finally:
         if os.path.exists(temp):
             os.remove(temp)
 
 
+@contextmanager
+def _locked(where: Path, number: int) -> Iterator[None]:
+    """Hold the ticket's lock, a folder only one session can make, while its claim is read and changed: of
+    several sessions taking, taking over, refreshing or releasing one ticket at once, each goes in turn.
+    A lock left by a session that died is broken after LOCK_STALE seconds."""
+    where.mkdir(parents=True, exist_ok=True)
+    lock = where / (".%d.lock" % number)
+    while True:
+        try:
+            os.mkdir(str(lock))
+            break
+        except (FileExistsError, PermissionError):  # Windows: access denied while another session removes it
+            try:
+                if time.time() - lock.stat().st_mtime > LOCK_STALE:
+                    os.rmdir(str(lock))
+                    continue
+            except OSError:
+                continue  # released in between: try again
+            time.sleep(0.005)
+    try:
+        yield
+    finally:
+        try:
+            os.rmdir(str(lock))
+        except OSError:
+            pass
+
+
 def take(where: PathLike, number: int, holder: PathLike, branch: str, now: Optional[float] = None,
-         take_over: bool = False) -> Optional[Dict[str, Any]]:
+         take_over: bool = False, run: str = "", pending: bool = False) -> Optional[Dict[str, Any]]:
     """Claim the ticket for `holder`. Returns the claim it replaced (a stale or abandoned one), else None.
-    Raises Held when another folder holds it."""
+    Raises Held when another folder holds it.
+
+    `run` names this attempt, so a give-back (release with run=) frees only the claim this run made.
+    `pending` marks a holder folder that is about to be made (start --worktree): while the claim is
+    live, its missing folder does not make it abandoned; settle() clears the mark once the folder exists."""
     where, now = Path(where), time.time() if now is None else now
     me = str(Path(holder).resolve())
-    claim = {"ticket": number, "holder": me, "branch": branch, "taken": now, "seen": now}
-    for _ in range(3):
-        if _write(where, claim, replace=False):
-            return None
+    claim = {"ticket": number, "holder": me, "branch": branch, "taken": now, "seen": now, "run": run}
+    if pending:
+        claim["pending"] = True
+    with _locked(where, number):
         old = read(where, number)
         if old is None:
-            continue  # released in between: try again
+            _write(where, claim)
+            return None
+        stale = now - float(old.get("seen") or 0) >= STALE
+        busy = bool(old.get("pending")) and not stale and (not run or old.get("run") != run)
+        if busy:  # another run is making this holder's folder right now
+            raise Held(old, stale, now)
         if old.get("holder") == me:
             old.update(seen=now, branch=branch or old.get("branch", ""))
-            _write(where, old, replace=True)
+            _write(where, old)
             return None
-        gone = bool(old.get("holder")) and not Path(str(old["holder"])).exists()
-        stale = now - float(old.get("seen") or 0) >= STALE
+        gone = bool(old.get("holder")) and not Path(str(old["holder"])).exists()  # a busy one was refused above
         if not (gone or (stale and take_over)):
             raise Held(old, stale, now)
-        _write(where, claim, replace=True)
-        if (read(where, number) or {}).get("holder") != me:  # another session took it over at the same moment
-            raise Held(read(where, number) or old, False, now)
+        _write(where, claim)
         return old
-    raise Held(read(where, number) or {"ticket": number}, False, now)
 
 
-def release(where: PathLike, number: int, holder: Optional[PathLike] = None) -> Optional[Dict[str, Any]]:
-    """Free the ticket; the claim it removed, or None. With `holder`, only a claim that folder holds."""
-    old = read(where, number)
-    if old is None or (holder is not None and old.get("holder") != str(Path(holder).resolve())):
+def settle(where: PathLike, number: int, run: str) -> bool:
+    """The pending holder folder now exists: clear the mark on this run's claim. False when it isn't this run's."""
+    with _locked(Path(where), number):
+        claim = read(where, number)
+        if not claim or claim.get("run") != run:
+            return False
+        claim.pop("pending", None)
+        _write(Path(where), claim)
+        return True
+
+
+def release(where: PathLike, number: int, holder: Optional[PathLike] = None,
+            run: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Free the ticket; the claim it removed, or None. With `holder`, only a claim that folder holds; with
+    `run`, only the claim that run made."""
+    if not Path(where).is_dir():
         return None
-    try:
-        os.remove(str(_file(Path(where), number)))
-    except OSError:
-        return None
-    return old
+    with _locked(Path(where), number):
+        old = read(where, number)
+        if old is None or (holder is not None and old.get("holder") != str(Path(holder).resolve())):
+            return None
+        if run is not None and old.get("run") != run:
+            return None
+        try:
+            os.remove(str(_file(Path(where), number)))
+        except OSError:
+            return None
+        return old
 
 
 def all_claims(where: PathLike) -> List[Dict[str, Any]]:
@@ -164,14 +220,19 @@ def seen(where: PathLike, holder: PathLike, now: Optional[float] = None) -> List
     """Mark the claims `holder` holds as seen now; their ticket numbers."""
     now, me = time.time() if now is None else now, str(Path(holder).resolve())
     done = []
-    for claim in all_claims(where):
-        if claim.get("holder") == me:
-            claim["seen"] = now
-            try:
-                _write(Path(where), claim, replace=True)
-                done.append(int(claim["ticket"]))
-            except OSError:
-                pass
+    for found in all_claims(where):
+        if found.get("holder") != me:
+            continue
+        number = int(found["ticket"])
+        try:
+            with _locked(Path(where), number):
+                claim = read(where, number)  # again, under the lock: it may have been released or taken over
+                if claim and claim.get("holder") == me:
+                    claim["seen"] = now
+                    _write(Path(where), claim)
+                    done.append(number)
+        except OSError:
+            pass
     return done
 
 

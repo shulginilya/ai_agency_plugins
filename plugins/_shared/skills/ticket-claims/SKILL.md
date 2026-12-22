@@ -20,9 +20,9 @@ python scripts/claims.py list                # every claim, as JSON
 ## How a claim works
 
 - **One file per ticket:** `<git common dir>/crew-claims/<N>.json`. Every worktree of the
-  repository shares the git common dir, so every session sees the same claims. The file is put in
-  place with a hard link, which fails when it exists: of several sessions taking a ticket at the
-  same moment, exactly one gets it.
+  repository shares the git common dir, so every session sees the same claims. Every change to a
+  claim happens under the ticket's lock, a folder only one session can make at a time: of several
+  sessions taking a ticket at the same moment, exactly one gets it.
 - **The holder is a folder:** the worktree the ticket is worked in, one session per folder. A
   folder's own claim never stops it, and a folder can hold several.
 - **It records** the ticket, the holder folder, the branch, when it was taken and when it was last

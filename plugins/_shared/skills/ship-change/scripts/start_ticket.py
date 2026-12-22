@@ -44,6 +44,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -318,9 +319,10 @@ def start(number: int, project: Optional[int], default: str, remote: str, worktr
         where = claims.claims_dir()
     except RuntimeError as exc:
         raise ship_check.CheckError(str(exc))
-    held = (claims.read(where, number) or {}).get("holder") == str(holder)
+    run = uuid.uuid4().hex  # this attempt: a give-back frees only the claim this run made
     try:  # the claim before anything changes: of two sessions starting #N, one gets it
-        replaced = claims.take(where, number, holder, name, now=time.time(), take_over=take_over)
+        replaced = claims.take(where, number, holder, name, now=time.time(), take_over=take_over, run=run,
+                               pending=worktree)
     except claims.Held as exc:
         raise Refused(str(exc))
     try:
@@ -331,9 +333,10 @@ def start(number: int, project: Optional[int], default: str, remote: str, worktr
         else:
             lines = in_main_folder(name, default, remote)
     except (Refused, ship_check.CheckError):
-        if not held:
-            claims.release(where, number, holder=holder)  # give back the claim this run took
+        claims.release(where, number, run=run)  # give back the claim this run took; one held before stays
         raise
+    if worktree:
+        claims.settle(where, number, run)  # its folder exists now
     if replaced:
         lines.insert(0, "Took over the claim on #%d from %s, last seen %s." % (
             number, replaced.get("holder") or "an unknown folder",
