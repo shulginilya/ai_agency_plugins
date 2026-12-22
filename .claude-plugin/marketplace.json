@@ -39,7 +39,7 @@
         "ref": "dist"
       },
       "description": "The crew's workflow, owned by no role: in a GitHub repository with a crew board it points every session at the crew-workflow skill (each step through its crew command, no asking until In approval, stops at In approval, starts QA when the Captain moves a card to QA, stops at Ready for Merge, moves merged tickets to Done); in one without, the session offers to create the board. Also creates crew boards. Use when asked to do, work or ship a ticket, pick up the next issue, or create a project board.",
-      "version": "0.9.0",
+      "version": "0.9.1",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -84,7 +84,7 @@
         "ref": "dist"
       },
       "description": "The development loop end to end, test-first: implement a feature in red-green-refactor slices, refactor without changing behaviour, diagnose a bug to its proved root cause, fix it with the failing test first, bisect a regression to its commit, run the repo's checks, ship it as a ticket, branch and PR, and, when asked, rebase a PR to clear its conflicts. Use when asked to implement, refactor, debug, fix a failing or flaky test, find what broke, open a PR, or resolve its merge conflicts.",
-      "version": "0.8.1",
+      "version": "0.9.0",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -314,7 +314,7 @@
         "ref": "dist"
       },
       "description": "A developer for Node.js, TypeScript, React, Next.js, Vercel and eve: reads the stack and checks first, builds test-first to the best-practice checklists that apply, diagnoses bugs by the stack's bug classes and fixes them test-first, refactors in compiler-checked steps, flags suppressions, and ships it as a ticket and PR. Use when asked to implement, fix, debug, refactor or ship in a Node.js service, a TypeScript library, a React or Next.js app, a Vercel deployment or an eve agent.",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
