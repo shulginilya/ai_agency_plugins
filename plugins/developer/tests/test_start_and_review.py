@@ -396,6 +396,23 @@ class WorktreeTest(StartTest):
         self.assertIn(str(path.resolve()), err)
         self.assertEqual(self.moves, [])
 
+    def test_in_a_linked_worktree_it_takes_up_the_tickets_own_branch_at_its_own_commit(self):
+        wt = self.linked()
+        os.chdir(str(wt))
+        self.assertEqual(self.start()[0], 0)
+        (wt / "work.txt").write_text("w\n", encoding="utf-8")
+        git(wt, "add", ".")
+        git(wt, "commit", "-qm", "work on #7")
+        mine = git(wt, "rev-parse", "HEAD")
+        self.pushed_elsewhere()
+        git(wt, "checkout", "-q", "--detach")
+        self.column = "In progress"
+        code, out, err = self.start()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(git(wt, "branch", "--show-current"), BRANCH)
+        self.assertEqual(git(wt, "rev-parse", "HEAD"), mine)
+        self.assertIn("already exists", out)
+
     def test_its_refusals_hold_in_a_linked_worktree(self):
         wt = self.linked()
         os.chdir(str(wt))

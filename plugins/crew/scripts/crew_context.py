@@ -53,9 +53,12 @@ and spends at most DONE_BUDGET seconds on moves (at most DONE_MAX_MOVES): the
 rest go on the next check. Each move is printed. A card it could not move
 (the move failed, or the board has no Done column) is printed once, for the
 session to move without asking, and not tried again until its card changes;
-after a failed move the run tries no more. For each ticket it moved or handed over, a linked worktree on
-the ticket's branch (<N>-...) is named with the `git worktree remove` line for it: with several sessions,
-each ticket has its own. It never removes one itself, since a session may still be working in it.
+after a failed move the run tries no more.
+
+With several sessions, each ticket is worked in its own linked worktree, on its branch <N>-... . On the
+same schedule, it asks GitHub whether each such branch has a merged PR (whoever moved the card to Done) and
+names each merged one once, with the `git worktree remove` line for it. It never removes one itself, since a
+session may still be working in it.
 
 A found board is cached per repository for CACHE_TTL seconds; "no crew board"
 only for NEGATIVE_TTL, so a board created with /crew:create-board is
@@ -84,6 +87,8 @@ QA_INTERVAL = 60
 QA_COLUMN = "qa"
 QA_PAGE = 100
 DONE_FILE = "crew_done.json"
+WORKTREES_FILE = "crew_worktrees.json"  # the merged ticket worktrees already named, per repository
+WORKTREE_MAX_ASKS = 5  # branches asked about in one run; the rest wait for the next
 DONE_INTERVAL = 60
 WARNED = "warned:"  # prefix of a done-state key recording a stacked-merge warning already printed
 DONE_COLUMN = "done"
@@ -630,25 +635,66 @@ def done_message(moved: List[str], failed: List[str], board: str, warned: Option
     return "\n".join(lines)
 
 
-def merged_worktrees(labels: List[str]) -> List[Tuple[str, str]]:
-    """[(card label, folder)] of the linked worktrees on a merged ticket's branch, <N>-...: with several
-    sessions, each ticket is worked in its own worktree. The first one git lists is the main folder: never named."""
-    numbers = {label[1:] for label in labels if label.startswith("#")}
-    out = _run(["git", "worktree", "list", "--porcelain"]) if numbers else None
-    found: List[Tuple[str, str]] = []
-    for block in (out or "").strip().split("\n\n")[1:]:
+def ticket_worktrees() -> List[Tuple[str, str, str]]:
+    """[(ticket number, folder, branch)] of the linked worktrees on a ticket's branch, <N>-...: with several
+    sessions, each ticket is worked in its own. The first one git lists is the main folder: never one of them."""
+    found: List[Tuple[str, str, str]] = []
+    for block in (_run(["git", "worktree", "list", "--porcelain"]) or "").strip().split("\n\n")[1:]:
         lines = block.splitlines()
         path = next((line[len("worktree "):] for line in lines if line.startswith("worktree ")), "")
         branch = next((line[len("branch refs/heads/"):] for line in lines if line.startswith("branch refs/heads/")), "")
         number = branch.split("-", 1)[0]
-        if path and number in numbers and "-" in branch:
-            found.append(("#" + number, path))
+        if path and number.isdigit() and "-" in branch:
+            found.append((number, path, branch))
+    return found
+
+
+def worktrees_path() -> Path:
+    return cache_path().with_name(WORKTREES_FILE)
+
+
+def merged_worktrees(repo: str, path: Path, now: float, prompt: bool) -> List[Tuple[str, str]]:
+    """[("#N", folder)] of the ticket worktrees whose branch has a merged PR, each named once per branch.
+
+    The merged PR decides, not the card, which GitHub's own workflow may already have moved to Done. A prompt
+    checks at most every DONE_INTERVAL seconds; at most WORKTREE_MAX_ASKS branches are asked about a run."""
+    state = _load(path)
+    if state is None:
+        return []
+    entry = state.get(repo) if isinstance(state.get(repo), dict) else {}
+    try:
+        checked = float(entry.get("at", 0))
+    except (TypeError, ValueError):
+        checked = 0.0
+    if prompt and 0 <= now - checked < DONE_INTERVAL:
+        return []
+    named = {str(k): str(v) for k, v in (entry.get("named") or {}).items()} if isinstance(entry.get("named"), dict) else {}
+    worktrees = ticket_worktrees()
+    if not worktrees and repo not in state:
+        return []  # no ticket worktree here: nothing to ask, nothing to record
+    named = {folder: branch for folder, branch in named.items() if (folder, branch) in {(p, b) for _, p, b in worktrees}}
+    found: List[Tuple[str, str]] = []
+    asks = 0
+    for number, folder, branch in worktrees:
+        if named.get(folder) == branch or asks >= WORKTREE_MAX_ASKS:
+            continue
+        asks += 1
+        out = _run(["gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "merged",
+                    "--json", "number", "-q", "length"])
+        if out is not None and out.strip() not in ("", "0"):
+            named[folder] = branch
+            found.append(("#" + number, folder))
+    state[repo] = {"at": now, "named": dict(sorted(named.items()))}
+    try:
+        _save(path, state)
+    except OSError:
+        pass
     return found
 
 
 def worktree_message(found: List[Tuple[str, str]]) -> str:
     return "\n".join('crew: %s is merged: once no session works in its worktree %s, remove it with '
-                     'git worktree remove "%s"' % (label, path, path) for label, path in found)
+                     'git worktree remove "%s"' % (label, folder, folder) for label, folder in found)
 
 
 def board_checks(repo: str, board_id: str, board: str, now: float, prompt: bool) -> None:
@@ -660,7 +706,7 @@ def board_checks(repo: str, board_id: str, board: str, now: float, prompt: bool)
     moved, failed, warned = move_merged_to_done(repo, board_id, done_path(), now, prompt=prompt)
     if moved or failed or warned:
         print(done_message(moved, failed, board, warned))
-    found = merged_worktrees(moved + failed)
+    found = merged_worktrees(repo, worktrees_path(), now, prompt=prompt)
     if found:
         print(worktree_message(found))
 
