@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -95,20 +96,30 @@ def made_from(ref: str, name: str, remote: str) -> bool:
     the ticket's branch, not the other way round. A remote branch, or one with no reflog, is not."""
     if ref.startswith(remote + "/"):
         return False
-    log = git("reflog", "show", "--format=%H%x09%gs", "refs/heads/" + ref).stdout.strip().splitlines()
-    if not log:
+    log = [line.split("\t", 2) for line in git("reflog", "show", "--date=unix", "--format=%gd%x09%H%x09%gs",
+                                                "refs/heads/" + ref).stdout.strip().splitlines()]
+    if not log or len(log[-1]) < 3:
         return False
-    born, created = log[-1].split("\t", 1)
+    when, born, created = _seconds(log[-1][0]), log[-1][1], log[-1][2]
     if created in ("branch: Created from %s" % name, "branch: Created from refs/heads/%s" % name):
         return True
     if created != "branch: Created from HEAD":
         return False
-    # HEAD's reflog is newest first. The move that created `ref` is the oldest move to it at the commit it was
-    # created at: a later switch is newer, and a move to a deleted branch of the same name was at another commit.
-    arrivals = [subject for commit, subject in (line.split("\t", 1) for line in git(
-        "reflog", "show", "--format=%H%x09%gs", "HEAD").stdout.splitlines() if "\t" in line)
-        if commit == born and subject.startswith("checkout: moving from ") and subject.endswith(" to " + ref)]
+    # HEAD's reflog is newest first. The move that created `ref` is the oldest move to it at the commit and no
+    # earlier than the time it was created: a later switch is newer, and a move to a deleted branch of the same
+    # name was earlier or at another commit.
+    arrivals = [subject for at, commit, subject in (line.split("\t", 2) for line in git(
+        "reflog", "show", "--date=unix", "--format=%gd%x09%H%x09%gs", "HEAD").stdout.splitlines()
+        if line.count("\t") >= 2)
+        if commit == born and _seconds(at) >= when
+        and subject.startswith("checkout: moving from ") and subject.endswith(" to " + ref)]
     return bool(arrivals) and arrivals[-1] == "checkout: moving from %s to %s" % (name, ref)
+
+
+def _seconds(selector: str) -> int:
+    """The time of a reflog entry from its selector, such as HEAD@{1766400000}; 0 when it has none."""
+    found = re.search(r"@\{(\d+)\}$", selector)
+    return int(found.group(1)) if found else 0
 
 
 def stacked_on(name: str, default: str, remote: str) -> List[str]:

@@ -748,6 +748,9 @@ class TransferTests(unittest.TestCase):
             self.assertEqual(store.stored(connection)["member"], {name: source[name] for name in ("developer", "qa")})
         self.emptied()
         self.assertIn("crew default needs member qa", self.refused("import", self.file, "--skip", "member/qa"))
+        out = self.preview("--skip", "crew/default", "--skip", "member/qa")[0]  # what that refusal asks for
+        self.assertIn("skip    crew default", out)
+        self.assertNotIn("member qa", out)
 
     def test_a_file_from_before_members_makes_no_member_for_a_skipped_crew(self):
         self.seeded()

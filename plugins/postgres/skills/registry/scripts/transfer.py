@@ -302,15 +302,15 @@ def import_(path: Path, skip: Sequence[str] = (), approved: Optional[str] = None
     if approved is None:
         with store.reading(env) as connection:
             before = store.stored(connection)
+        skipped = _skips(skip, with_members(given, before))  # a member made for a skipped crew may be named
         records = with_members(given, before, skip)
-        skipped = _skips(skip, records)
         steps = plan(before, records, skipped)
     else:
         with store.session(env) as connection, connection.transaction():
             store.lock(connection)
             before = store.stored(connection)
+            skipped = _skips(skip, with_members(given, before))
             records = with_members(given, before, skip)
-            skipped = _skips(skip, records)
             steps = plan(before, records, skipped)
             if approved != _code(before, records, steps):
                 raise Refused("that code is not for this import: the file, the registry or what is skipped is not what "
