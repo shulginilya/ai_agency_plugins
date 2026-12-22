@@ -32,6 +32,7 @@ from typing import Any, Dict, Iterator, List, Optional, Union
 STALE = 30 * 60  # seconds without a sign of life before a claim may be taken over
 FOLDER = "crew-claims"
 LOCK_STALE = 30  # seconds: a ticket's lock older than this was left by a session that died
+DENIED_WAIT = 2  # seconds of access denied, with no lock there, before giving up: the folder isn't writable
 
 PathLike = Union[str, Path]
 
@@ -116,17 +117,20 @@ def _locked(where: Path, number: int) -> Iterator[None]:
     A lock left by a session that died is broken after LOCK_STALE seconds."""
     where.mkdir(parents=True, exist_ok=True)
     lock = where / (".%d.lock" % number)
+    denied = None  # when access was first denied with no lock there: a folder this session can't write to
     while True:
         try:
             os.mkdir(str(lock))
             break
-        except (FileExistsError, PermissionError):  # Windows: access denied while another session removes it
+        except (FileExistsError, PermissionError) as exc:  # Windows: access denied while another removes it
             try:
                 if time.time() - lock.stat().st_mtime > LOCK_STALE:
                     os.rmdir(str(lock))
-                    continue
             except OSError:
-                continue  # released in between: try again
+                if isinstance(exc, PermissionError):
+                    denied = time.monotonic() if denied is None else denied
+                    if time.monotonic() - denied > DENIED_WAIT:
+                        raise exc
             time.sleep(0.005)
     try:
         yield
@@ -231,6 +235,8 @@ def seen(where: PathLike, holder: PathLike, now: Optional[float] = None) -> List
                     claim["seen"] = now
                     _write(Path(where), claim)
                     done.append(number)
+        except PermissionError:
+            raise  # the folder can't be written: no other claim of it can be either
         except OSError:
             pass
     return done

@@ -325,6 +325,8 @@ def start(number: int, project: Optional[int], default: str, remote: str, worktr
                                pending=worktree)
     except claims.Held as exc:
         raise Refused(str(exc))
+    except OSError as exc:
+        raise ship_check.CheckError("could not claim #%d in %s: %s" % (number, where, exc))
     try:
         if worktree:
             lines = new_worktree(number, name, default, remote)

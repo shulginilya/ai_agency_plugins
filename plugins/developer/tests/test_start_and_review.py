@@ -664,6 +664,17 @@ class ClaimTest(StartCase):
         self.unchanged(*self.start("--worktree")[::2], why="claimed by %s" % coming.resolve())
         self.assertEqual(claims.read(self.where(), 7)["run"], "other")
 
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                     "a read-only folder needs POSIX permissions and a user who is not root")
+    def test_a_claims_folder_it_cannot_write_stops_start_with_exit_2(self):
+        self.where().mkdir()
+        os.chmod(str(self.where()), 0o555)
+        self.addCleanup(os.chmod, str(self.where()), 0o755)
+        code, _, err = self.start()
+        self.assertEqual(code, 2, err)
+        self.assertIn("could not claim #7", err)
+        self.assertEqual(self.moves, [])
+
     def test_worktree_claims_the_ticket_for_its_new_folder(self):
         making = []
         real = start_ticket.new_worktree

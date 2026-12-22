@@ -764,8 +764,11 @@ def board_checks(repo: str, board_id: str, board: str, now: float, prompt: bool)
     if found:
         print(worktree_message(found))
     for ticket in merged:
-        if module.release(where, ticket):
-            print("crew: released the claim on #%d: its PR was merged." % ticket)
+        try:
+            if module.release(where, ticket):
+                print("crew: released the claim on #%d: its PR was merged." % ticket)
+        except OSError:
+            pass  # the claims folder can't be written: the claim stays, and /crew:release can free it
 
 
 def cache_path() -> Path:
