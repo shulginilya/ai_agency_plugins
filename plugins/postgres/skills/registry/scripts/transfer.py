@@ -166,16 +166,18 @@ def read(path: Path) -> Tuple[str, str, Records]:
         kind: {record["name"]: _as_stored(kind, record) for record in data.get(kind + "s", [])} for kind in registry.KINDS}
 
 
-def with_members(records: Records, before: Records) -> Records:
+def with_members(records: Records, before: Records, skipped: Sequence[str] = ()) -> Records:
     """The records with one for each member a crew names that neither they nor the registry hold, as in a version 1
-    file: what is known of it is its role's description, skills and agents."""
+    file: what is known of it is its role's description, skills and agents. A skipped crew gets none."""
     members = dict(records["member"])
-    for crew in records["crew"].values():
+    for name, crew in records["crew"].items():
+        if "crew/" + name in skipped:
+            continue
         # the role named like the member first, as the migration chooses it
         for entry in sorted(crew["roles"], key=lambda entry: entry["role"] != entry["member"]):
-            name, role = entry["member"], records["role"][entry["role"]]
-            if name not in members and name not in before["member"]:
-                members[name] = dict({"name": name, "role": role["name"], "specialty": "general"}, **{
+            member, role = entry["member"], records["role"][entry["role"]]
+            if member not in members and member not in before["member"]:
+                members[member] = dict({"name": member, "role": role["name"], "specialty": "general"}, **{
                     field: role[field] for field in ("description", "skills", "agents") if field in role})
     return dict(records, member=members)
 
@@ -300,15 +302,15 @@ def import_(path: Path, skip: Sequence[str] = (), approved: Optional[str] = None
     if approved is None:
         with store.reading(env) as connection:
             before = store.stored(connection)
-        records = with_members(given, before)
-        skipped = _skips(skip, records)
+        skipped = _skips(skip, with_members(given, before))  # a member made for a skipped crew may be named
+        records = with_members(given, before, skip)
         steps = plan(before, records, skipped)
     else:
         with store.session(env) as connection, connection.transaction():
             store.lock(connection)
             before = store.stored(connection)
-            records = with_members(given, before)
-            skipped = _skips(skip, records)
+            skipped = _skips(skip, with_members(given, before))
+            records = with_members(given, before, skip)
             steps = plan(before, records, skipped)
             if approved != _code(before, records, steps):
                 raise Refused("that code is not for this import: the file, the registry or what is skipped is not what "

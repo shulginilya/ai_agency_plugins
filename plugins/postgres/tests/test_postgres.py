@@ -267,12 +267,12 @@ class RegistryTests(unittest.TestCase):
                 "INSERT INTO registry.agent (name, description) VALUES ('implementer', 'I')",
                 "INSERT INTO registry.role (name, title, description) VALUES ('developer', 'Developer', 'Builds.'), "
                 "('qa', 'QA', NULL), ('devops', 'DevOps', 'Off everywhere.'), ('design', 'D', NULL)",
-                "INSERT INTO registry.crew (name) VALUES ('default'), ('other')",
+                "INSERT INTO registry.crew (name) VALUES ('default'), ('other'), ('third')",
                 "INSERT INTO registry.role_skill VALUES ('developer', 'building'), ('qa', 'testing'), ('devops', 'alone')",
                 "INSERT INTO registry.role_agent VALUES ('developer', 'implementer')",
                 "INSERT INTO registry.crew_role VALUES ('default', 'developer', 'ada'), ('default', 'qa', 'qa'), "
                 "('other', 'developer', 'qa'), ('other', 'design', 'both'), ('default', 'design', 'ada'), "
-                "('other', 'qa', 'both')"):
+                "('other', 'qa', 'both'), ('third', 'developer', 'developer')"):
             db.execute(statement)
         kept = ["skill", "agent", "role", "crew", "role_skill", "role_agent", "crew_role"]
         before = {table: db.execute("SELECT * FROM registry.%s ORDER BY 1, 2" % table).fetchall() for table in kept}
@@ -284,8 +284,10 @@ class RegistryTests(unittest.TestCase):
         # the role named like the member first, else the first by name
         self.assertEqual(db.execute("SELECT name, role, specialty, description FROM registry.member ORDER BY 1").fetchall(),
                          [("ada", "design", "general", None), ("both", "design", "general", None),
-                          ("qa", "qa", "general", None)])
-        self.assertEqual(db.execute("SELECT * FROM registry.member_skill").fetchall(), [("qa", "testing")])
+                          ("developer", "developer", "general", "Builds."), ("qa", "qa", "general", None)])
+        self.assertEqual(sorted(db.execute("SELECT * FROM registry.member_skill").fetchall()),
+                         [("developer", "building"), ("qa", "testing")])
+        self.assertEqual(db.execute("SELECT * FROM registry.member_agent").fetchall(), [("developer", "implementer")])
         for kind, records in store.stored(db).items():
             for record in records.values():
                 registry.validate(kind, record)
@@ -746,6 +748,36 @@ class TransferTests(unittest.TestCase):
             self.assertEqual(store.stored(connection)["member"], {name: source[name] for name in ("developer", "qa")})
         self.emptied()
         self.assertIn("crew default needs member qa", self.refused("import", self.file, "--skip", "member/qa"))
+        out = self.preview("--skip", "crew/default", "--skip", "member/qa")[0]  # what that refusal asks for
+        self.assertIn("skip    crew default", out)
+        self.assertNotIn("member qa", out)
+
+    def test_a_file_from_before_members_makes_no_member_for_a_skipped_crew(self):
+        self.seeded()
+        self.exported("crew", "default")
+        self.older()
+        self.emptied()
+        out, code = self.preview("--skip", "crew/default", "--skip", "role/qa")
+        self.assertNotIn(" member ", out)
+        self.assertIn("skip    crew default", out)
+        done = self.transfer("import", self.file, "--skip", "crew/default", "--skip", "role/qa", "--approved", code)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.everything()["member"], [])
+
+    def test_a_file_from_before_members_leaves_a_member_the_registry_holds_as_it_is(self):
+        self.seeded(ROOT)
+        self.file = self.out / "crew-typescript.json"
+        self.exported("crew", "typescript")
+        self.older()
+        self.db.execute("DELETE FROM registry.crew WHERE name = 'typescript'")
+        before = self.everything()
+        out, code = self.preview()
+        self.assertNotIn("member typescript-developer", out)
+        self.assertEqual(self.transfer("import", self.file, "--approved", code).returncode, 0)
+        now = self.everything()
+        for table in ("member", "member_skill", "member_agent"):
+            self.assertEqual(now[table], before[table], table)
+        self.assertIn(("typescript", "developer", "typescript-developer"), now["crew_member"])
 
     def test_each_export_holds_what_it_references_and_no_more(self):
         self.seeded()
