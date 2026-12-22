@@ -4,7 +4,7 @@ description: Ships a finished, verified change for review — files a GitHub iss
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.6.0"
+  version: "0.7.0"
 ---
 
 # Ship a change
@@ -25,7 +25,7 @@ python ../ticket-management/scripts/board.py add    --project N --issue I # exis
 python ../ticket-management/scripts/board.py branch --issue I             # <number>-<type>-<slug>
 python ../ticket-management/scripts/board.py move   --project N --issue I # to "In review", and confirm it held
 python scripts/ship_check.py --expected-branch NAME                          # refuse a stacked or misnamed branch before the PR
-python scripts/start_ticket.py --issue N [--worktree] [--project B]           # start a ticket: its branch and its card
+python scripts/start_ticket.py --issue N [--worktree] [--take-over] [--project B]  # start a ticket: its branch and its card
 python scripts/review_findings.py --pr N                                    # what the latest review asks to fix
 ```
 
@@ -160,6 +160,10 @@ progress (or is on several boards and `--project` names none). Otherwise it brin
 branch up to date, creates the ticket's branch from it (or checks out that branch when it exists and
 is built on no other ticket's unmerged branch), and moves a Ready card to In progress. Never stash or
 discard someone's changes to get past it.
+
+**Claims.** start takes the ticket's claim for the folder it is worked in (the `ticket-claims`
+skill), so no other session can start it, and refuses a ticket another folder holds. `--take-over`
+takes a claim no session has touched for 30 minutes, only when the Captain asks.
 
 **Several tickets at once.** Git lets a branch be checked out in one folder only, so each session
 works its ticket in its own git worktree, and the main folder keeps the default branch:

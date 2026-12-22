@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""The shared ticket-claims skill (#291): a lock file per ticket, so two sessions never work the same ticket."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent.parent.parent / "_shared" / "skills" / "ticket-claims" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import claims  # noqa: E402
+
+NOW = 1_800_000_000.0
+
+
+def git(repo, *args):
+    done = subprocess.run(["git", *args], cwd=str(repo), capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+class ClaimsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.where = self.root / "claims"
+        self.one, self.two = self.root / "one", self.root / "two"
+        self.one.mkdir()
+        self.two.mkdir()
+
+    def take(self, folder, number=7, now=NOW, take_over=False):
+        return claims.take(self.where, number, folder, "%d-feat-x" % number, now=now, take_over=take_over)
+
+    def test_a_ticket_is_claimed_by_one_folder_and_refused_to_another(self):
+        self.assertIsNone(self.take(self.one))
+        claim = claims.read(self.where, 7)
+        self.assertEqual((claim["ticket"], claim["holder"], claim["branch"]), (7, str(self.one.resolve()), "7-feat-x"))
+        self.assertEqual((claim["taken"], claim["seen"]), (NOW, NOW))
+        with self.assertRaises(claims.Held) as held:
+            self.take(self.two, now=NOW + 60)
+        self.assertEqual(held.exception.claim["holder"], str(self.one.resolve()))
+        self.assertIn(str(self.one.resolve()), str(held.exception))
+        self.assertEqual(claims.read(self.where, 7)["holder"], str(self.one.resolve()))
+
+    def test_its_own_claim_never_stops_a_folder_and_is_seen_again(self):
+        self.take(self.one)
+        self.assertIsNone(self.take(self.one, now=NOW + 100))
+        self.assertEqual(claims.read(self.where, 7)["seen"], NOW + 100)
+        self.assertEqual(claims.read(self.where, 7)["taken"], NOW)
+
+    def test_folders_starting_at_the_same_moment_get_one_claim_between_them(self):
+        folders = [self.root / ("f%d" % i) for i in range(8)]
+        for folder in folders:
+            folder.mkdir()
+        won, lost, gate = [], [], threading.Barrier(len(folders))
+
+        def race(folder):
+            gate.wait()
+            try:
+                self.take(folder)
+                won.append(folder)
+            except claims.Held:
+                lost.append(folder)
+
+        threads = [threading.Thread(target=race, args=(f,)) for f in folders]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual((len(won), len(lost)), (1, 7))
+        self.assertEqual(claims.read(self.where, 7)["holder"], str(won[0].resolve()))
+
+    def test_processes_racing_for_many_tickets_get_one_claim_each(self):
+        # Real processes, so the takes truly overlap: every ticket is won exactly once.
+        script = (
+            "import sys, time\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import claims\n"
+            "where, me, go = sys.argv[2], sys.argv[3], float(sys.argv[4])\n"
+            "time.sleep(max(0.0, go - time.time()))\n"
+            "won = []\n"
+            "for n in range(1, 301):\n"
+            "    try:\n"
+            "        claims.take(where, n, me, 'x', now=go)\n"
+            "        won.append(n)\n"
+            "    except claims.Held:\n"
+            "        pass\n"
+            "print(' '.join(map(str, won)))\n")
+        folders = [self.root / ("p%d" % i) for i in range(8)]
+        for folder in folders:
+            folder.mkdir()
+        import time
+        go = time.time() + 1.5
+        runs = [subprocess.Popen([sys.executable, "-c", script, str(SCRIPTS), str(self.where), str(f), repr(go)],
+                                 stdout=subprocess.PIPE, text=True) for f in folders]
+        won = [int(n) for run in runs for n in run.communicate(timeout=60)[0].split()]
+        self.assertEqual(sorted(won), list(range(1, 301)))  # each ticket won once, by one process
+
+    def test_a_stale_claim_is_refused_without_take_over_and_taken_with_it(self):
+        self.take(self.one)
+        late = NOW + claims.STALE + 1
+        with self.assertRaises(claims.Held) as held:
+            self.take(self.two, now=late)
+        self.assertTrue(held.exception.stale)
+        self.assertIn("--take-over", str(held.exception))
+        self.assertEqual(claims.read(self.where, 7)["holder"], str(self.one.resolve()))
+        old = self.take(self.two, now=late, take_over=True)
+        self.assertEqual(old["holder"], str(self.one.resolve()))
+        self.assertEqual(claims.read(self.where, 7)["holder"], str(self.two.resolve()))
+
+    def test_a_live_claim_is_not_taken_over(self):
+        self.take(self.one)
+        with self.assertRaises(claims.Held):
+            self.take(self.two, now=NOW + claims.STALE - 1, take_over=True)
+        self.assertEqual(claims.read(self.where, 7)["holder"], str(self.one.resolve()))
+
+    def test_a_claim_whose_folder_is_gone_is_free(self):
+        gone = self.root / "gone"
+        gone.mkdir()
+        self.take(gone)
+        gone.rmdir()
+        old = self.take(self.two, now=NOW + 1)
+        self.assertEqual(old["holder"], str(gone.resolve()))
+        self.assertEqual(claims.read(self.where, 7)["holder"], str(self.two.resolve()))
+
+    def test_an_unreadable_claim_counts_as_held_until_it_goes_stale(self):
+        self.where.mkdir()
+        (self.where / "7.json").write_text("{not json", encoding="utf-8")
+        os.utime(str(self.where / "7.json"), (NOW, NOW))
+        with self.assertRaises(claims.Held):
+            self.take(self.two, now=NOW + 60)
+        with self.assertRaises(claims.Held):
+            self.take(self.two, now=NOW + claims.STALE + 1)
+        self.assertIsNotNone(self.take(self.two, now=NOW + claims.STALE + 1, take_over=True))
+        self.assertEqual(claims.read(self.where, 7)["holder"], str(self.two.resolve()))
+
+    def test_release_frees_the_ticket_and_says_whose_it_was(self):
+        self.take(self.one)
+        self.assertIsNone(claims.release(self.where, 7, holder=self.two))  # not its claim: kept
+        self.assertIsNotNone(claims.read(self.where, 7))
+        self.assertEqual(claims.release(self.where, 7)["holder"], str(self.one.resolve()))
+        self.assertIsNone(claims.read(self.where, 7))
+        self.assertIsNone(claims.release(self.where, 7))
+        self.assertIsNone(self.take(self.two))
+
+    def test_seen_refreshes_only_the_claims_its_folder_holds(self):
+        self.take(self.one, 7)
+        self.take(self.one, 8)
+        self.take(self.two, 9)
+        self.assertEqual(claims.seen(self.where, self.one, now=NOW + 300), [7, 8])
+        self.assertEqual([claims.read(self.where, n)["seen"] for n in (7, 8, 9)], [NOW + 300, NOW + 300, NOW])
+        self.assertEqual(claims.seen(self.root / "nowhere", self.one, now=NOW), [])
+
+    def test_all_lists_every_claim_in_ticket_order(self):
+        self.take(self.two, 12)
+        self.take(self.one, 3)
+        self.assertEqual([c["ticket"] for c in claims.all_claims(self.where)], [3, 12])
+        self.assertEqual(claims.all_claims(self.root / "nowhere"), [])
+
+    def test_the_claims_folder_is_shared_by_every_worktree_of_a_repository(self):
+        repo = self.root / "repo"
+        git(self.root, "init", "-q", "-b", "main", str(repo))
+        for key, value in (("user.email", "t@example.com"), ("user.name", "T"), ("commit.gpgsign", "false")):
+            git(repo, "config", key, value)
+        (repo / "a.txt").write_text("a\n", encoding="utf-8")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "first")
+        wt = self.root / "repo-7"
+        git(repo, "worktree", "add", "-q", "--detach", str(wt))
+        here = claims.claims_dir(repo)
+        self.assertEqual(here, (repo / ".git" / "crew-claims").resolve())
+        self.assertEqual(claims.claims_dir(wt), here)
+        (repo / "sub").mkdir()
+        self.assertEqual(claims.claims_dir(repo / "sub"), here)
+
+    def test_release_command_prints_whose_claim_it_was(self):
+        repo = self.root / "repo"
+        git(self.root, "init", "-q", "-b", "main", str(repo))
+        claims.take(claims.claims_dir(repo), 7, self.one, "7-feat-x", now=NOW)
+        out, err = io.StringIO(), io.StringIO()
+        cwd = os.getcwd()
+        os.chdir(str(repo))
+        try:
+            with redirect_stdout(out), redirect_stderr(err):
+                code = claims.main(["release", "--issue", "7"])
+            self.assertEqual(code, 0, err.getvalue())
+            self.assertIn("Released #7", out.getvalue())
+            self.assertIn(str(self.one.resolve()), out.getvalue())
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(claims.main(["release", "--issue", "7"]), 0)
+            self.assertIn("#7 is not claimed", out.getvalue())
+            out = io.StringIO()
+            claims.take(claims.claims_dir(repo), 8, self.two, "8-feat-y", now=NOW)
+            with redirect_stdout(out):
+                self.assertEqual(claims.main(["list"]), 0)
+            self.assertEqual([c["ticket"] for c in json.loads(out.getvalue())["claims"]], [8])
+        finally:
+            os.chdir(cwd)
+
+
+
+class ReleaseCommandTest(unittest.TestCase):
+    def test_crew_release_runs_the_claims_script_and_never_deletes_by_hand(self):
+        crew = Path(__file__).resolve().parent.parent
+        text = " ".join((crew / "commands" / "release.md").read_text(encoding="utf-8").split())
+        self.assertIn("python {{PLUGIN_ROOT}}/skills/ticket-claims/scripts/claims.py release --issue", text)
+        self.assertIn("never delete a claim file by hand", text.lower())
+        manifest = json.loads((crew / "plugin.json").read_text(encoding="utf-8"))
+        self.assertIn("ticket-claims", manifest["shared_skills"])
+
+    def test_the_crew_workflow_names_claims(self):
+        skill = Path(__file__).resolve().parent.parent.parent / "_shared" / "skills" / "crew-workflow" / "SKILL.md"
+        text = " ".join(skill.read_text(encoding="utf-8").split())
+        self.assertIn("/crew:release #N", text)
+        self.assertIn("claimed by another folder", text)
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

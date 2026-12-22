@@ -15,11 +15,13 @@ to other plugins without uninstalling anything (see
 | Skill (shared) | `crew-workflow` | Runs ticket work through the crew: each step through its crew command, no asking from In Definition to In approval, never a skipped column, stops at In approval, starts QA when the Captain moves a card to QA, stops at Ready for Merge. Only crew lists it. Source: `plugins/_shared/skills/` |
 | Skill (shared) | `board-setup` | Create a GitHub Projects board with the crew's columns and the `skip_approval` label, linked to the repo. Only crew lists it. Source: `plugins/_shared/skills/` |
 | Skill (shared) | `ticket-management` | The board scripts `board-setup` relies on (`board.py boards`). Source: `plugins/_shared/skills/` |
+| Skill (shared) | `ticket-claims` | A lock file per ticket, so two sessions never work the same one: the hook keeps the session's claims fresh and frees each once its PR is merged. Source: `plugins/_shared/skills/` |
 | Command | `/create-board` | Create the board a new project's tickets go on |
 | Command | `/use` | Switch this repository to a named crew: `typescript` or `default` |
 | Command | `/roster` | Show this repository's crew: its name, what is changed on top of it, each role's members and their specialties, or off, and the commands their steps run |
 | Command | `/add-member` | Put a plugin on a role of this repository's crew, beside its other members or (`--only`) in their place |
 | Command | `/remove-member` | Take a role, or one of its members, off this repository's crew |
+| Command | `/release` | Free a ticket's claim left behind by a session that is gone |
 | Hook | `SessionStart`, `UserPromptSubmit` | See below |
 
 ## The session-start hook

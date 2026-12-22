@@ -13,9 +13,11 @@ Follow the `ship-change` skill's Start section:
 1. Run `python {{PLUGIN_ROOT}}/skills/ship-change/scripts/start_ticket.py --issue <N>`, adding `--project <B>` when a
    board was named, and `--worktree` when the Captain asks for the ticket in its own worktree (several sessions
    at once). In a linked worktree, such as one herdr made, it works there without `--worktree`.
-2. Exit 0: report what it printed: the branch, where the card is now and, with `--worktree`, the worktree's
+2. Exit 0: report what it printed: the branch, the claim, where the card is now and, with `--worktree`, the worktree's
    folder and its `herdr worktree open` line. Work on the ticket continues in that folder.
-3. Exit 1: it changed nothing. Say why, in its words, and stop. Uncommitted changes are someone's work:
+3. Exit 1: it changed nothing. Say why, in its words, and stop. A ticket claimed by another folder is
+   another session's work: say which folder and when it was last seen. Add `--take-over` only when the
+   Captain asks for it, and only for a claim start called stale. Uncommitted changes are someone's work:
    never stash, reset or discard them to get past it; ask the Captain. A ticket that is not ready goes
    through refinement first.
 4. Exit 2: say why and stop.
