@@ -90,7 +90,8 @@ class CrewContextHookTest(unittest.TestCase):
         self.workdir = self.data / "work"  # the repository's root: .claude/crew.json is read from here
         self.workdir.mkdir()
         self.worktrees = None  # what `git worktree list --porcelain` prints; None: git can't answer
-        self.merged_heads = set()  # branches with a merged PR; None: `gh pr list` can't answer
+        self.merged_heads = set()  # branches with a merged PR; None: GitHub can't answer
+        self.merged_asks = []  # each query asking which ticket branches have a merged PR
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -103,11 +104,15 @@ class CrewContextHookTest(unittest.TestCase):
             return self.repo_view
         if args[:3] == ["git", "worktree", "list"]:
             return self.worktrees
-        if args[:3] == ["gh", "pr", "list"]:
+        query = next((a[6:] for a in args if a.startswith("query=")), "")
+        if args[:3] == ["gh", "api", "graphql"] and "headRefName" in query:
+            self.merged_asks.append(query)
             if self.merged_heads is None:
                 return None
-            assert args[args.index("--state") + 1] == "merged" and args[args.index("--repo") + 1] == "acme/shop"
-            return "1\n" if args[args.index("--head") + 1] in self.merged_heads else "0\n"
+            assert 'repository(owner:"acme",name:"shop")' in query and "states:MERGED" in query
+            asked = re.findall(r'(w\d+):pullRequests\(headRefName:("(?:[^"\\]|\\.)*")', query)
+            return json.dumps({"data": {"repository": {alias: {"totalCount": int(json.loads(head) in self.merged_heads)}
+                                                       for alias, head in asked}}})
         if args[:3] == ["gh", "api", "graphql"]:
             if "query=" + crew_context.DONE_QUERY in args:
                 reply = self.done_reply
@@ -781,15 +786,37 @@ class CrewContextHookTest(unittest.TestCase):
         self.done_reply = self._done()
         self.worktrees = self.WORKTREES
         self._session_start()
-        asked = len([c for c in self.calls if c[:3] == ["gh", "pr", "list"]])
-        self.assertEqual(asked, 3)  # shop-5, shop-6 and shop-55: ticket branches of linked worktrees only
+        self.assertEqual(len(self.merged_asks), 1)  # one query for every ticket worktree
+        for head in ("5-feat-thing-2", "6-fix-other", "55-feat-more"):  # ticket branches of linked worktrees only
+            self.assertIn('headRefName:"%s"' % head, self.merged_asks[0])
+        self.assertNotIn('"notes"', self.merged_asks[0])
+        self.assertNotIn('headRefName:"5-feat-thing",', self.merged_asks[0])
         self.merged_heads = {"5-feat-thing-2"}
         self.event = "UserPromptSubmit"
         self.now += 1
         self.assertEqual(self._worktree_lines(self._hook()), [])
-        self.assertEqual(len([c for c in self.calls if c[:3] == ["gh", "pr", "list"]]), asked)
+        self.assertEqual(len(self.merged_asks), 1)
         self.now += crew_context.DONE_INTERVAL
         self.assertEqual(len(self._worktree_lines(self._hook())), 1)
+        self.assertNotIn("5-feat-thing-2", self.merged_asks[-1] if len(self.merged_asks) > 2 else "")
+
+    def test_every_ticket_worktree_is_asked_about_however_many_there_are(self):
+        self._crew_board()
+        self.done_reply = self._done()
+        self.worktrees = "worktree /src/shop\nHEAD a\nbranch refs/heads/main\n" + "".join(
+            "\nworktree /src/shop-%d\nHEAD a\nbranch refs/heads/%d-x\n" % (n, n) for n in range(1, 13))
+        self.merged_heads = {"12-x"}
+        self.assertEqual(self._worktree_lines(self._session_start()), [
+            'crew: #12 is merged: once no session works in its worktree /src/shop-12, remove it with '
+            'git worktree remove "/src/shop-12"'])
+        self.assertEqual(len(self.merged_asks), 1)
+
+    def test_a_branch_name_is_quoted_in_the_query(self):
+        self._crew_board()
+        self.done_reply = self._done()
+        self.worktrees = 'worktree /src/shop\nHEAD a\nbranch refs/heads/main\n\nworktree /src/shop-9\nHEAD a\nbranch refs/heads/9-a"b\\c\n'
+        self.merged_heads = {'9-a"b\\c'}
+        self.assertEqual(len(self._worktree_lines(self._session_start())), 1)
 
     def test_no_worktree_or_no_git_adds_no_line(self):
         self._crew_board()

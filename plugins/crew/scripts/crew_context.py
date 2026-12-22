@@ -76,7 +76,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 TIMEOUT = 5
 CACHE_TTL = 12 * 3600
@@ -88,7 +88,7 @@ QA_COLUMN = "qa"
 QA_PAGE = 100
 DONE_FILE = "crew_done.json"
 WORKTREES_FILE = "crew_worktrees.json"  # the merged ticket worktrees already named, per repository
-WORKTREE_MAX_ASKS = 5  # branches asked about in one run; the rest wait for the next
+WORKTREE_BATCH = 50  # ticket branches asked about in one GraphQL query
 DONE_INTERVAL = 60
 WARNED = "warned:"  # prefix of a done-state key recording a stacked-merge warning already printed
 DONE_COLUMN = "done"
@@ -657,7 +657,7 @@ def merged_worktrees(repo: str, path: Path, now: float, prompt: bool) -> List[Tu
     """[("#N", folder)] of the ticket worktrees whose branch has a merged PR, each named once per branch.
 
     The merged PR decides, not the card, which GitHub's own workflow may already have moved to Done. A prompt
-    checks at most every DONE_INTERVAL seconds; at most WORKTREE_MAX_ASKS branches are asked about a run."""
+    checks at most every DONE_INTERVAL seconds, asking about every branch not yet named in one query."""
     state = _load(path)
     if state is None:
         return []
@@ -674,22 +674,36 @@ def merged_worktrees(repo: str, path: Path, now: float, prompt: bool) -> List[Tu
         return []  # no ticket worktree here: nothing to ask, nothing to record
     named = {folder: branch for folder, branch in named.items() if (folder, branch) in {(p, b) for _, p, b in worktrees}}
     found: List[Tuple[str, str]] = []
-    asks = 0
-    for number, folder, branch in worktrees:
-        if named.get(folder) == branch or asks >= WORKTREE_MAX_ASKS:
-            continue
-        asks += 1
-        out = _run(["gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "merged",
-                    "--json", "number", "-q", "length"])
-        if out is not None and out.strip() not in ("", "0"):
-            named[folder] = branch
-            found.append(("#" + number, folder))
+    waiting = [(number, folder, branch) for number, folder, branch in worktrees if named.get(folder) != branch]
+    for start in range(0, len(waiting), WORKTREE_BATCH):
+        batch = waiting[start:start + WORKTREE_BATCH]
+        merged = merged_heads(repo, [branch for _, _, branch in batch])
+        for number, folder, branch in batch:
+            if branch in merged:
+                named[folder] = branch
+                found.append(("#" + number, folder))
     state[repo] = {"at": now, "named": dict(sorted(named.items()))}
     try:
         _save(path, state)
     except OSError:
         pass
     return found
+
+
+def merged_heads(repo: str, branches: List[str]) -> Set[str]:
+    """The branches among these with a merged PR in the repository, asked in one GraphQL query; none when
+    GitHub can't answer, so they are asked about again on the next check."""
+    owner, _, name = repo.partition("/")
+    asks = " ".join("w%d:pullRequests(headRefName:%s,states:MERGED,first:1){totalCount}" % (i, json.dumps(branch))
+                    for i, branch in enumerate(branches))
+    query = "query{repository(owner:%s,name:%s){%s}}" % (json.dumps(owner), json.dumps(name), asks)
+    try:
+        found = (json.loads(_run(["gh", "api", "graphql", "-f", "query=" + query]) or "").get("data") or {}).get(
+            "repository") or {}
+    except (ValueError, AttributeError):
+        return set()
+    return {branch for i, branch in enumerate(branches)
+            if isinstance(found.get("w%d" % i), dict) and (found["w%d" % i].get("totalCount") or 0) > 0}
 
 
 def worktree_message(found: List[Tuple[str, str]]) -> str:
