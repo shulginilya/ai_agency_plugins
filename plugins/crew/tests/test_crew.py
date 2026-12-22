@@ -862,7 +862,9 @@ class CrewContextHookTest(unittest.TestCase):
         self._crew_board()
         self.done_reply = self._done()
         where = self._claims()
-        claims.take(where, 7, self.workdir, "7-x", now=self.now)
+        worktree = self.data / "repo-7"  # held by another folder, such as the ticket's worktree
+        worktree.mkdir()
+        claims.take(where, 7, worktree, "7-x", now=self.now)
         claims.take(where, 8, self.workdir, "8-y", now=self.now)
         self.merged_heads = {"7-x"}
         out = self._session_start()
@@ -890,6 +892,24 @@ class CrewContextHookTest(unittest.TestCase):
             os.chmod(str(where), 0o755)
         self.assertLess(took, 2 * claims.DENIED_WAIT + 2)
         self.assertEqual(claims.read(where, 7)["seen"], self.now - 1000)
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                     "a read-only folder needs POSIX permissions and a user who is not root")
+    def test_a_merged_claim_it_cannot_release_never_stops_the_hook(self):
+        self._crew_board()
+        self.done_reply = self._done()
+        where = self._claims()
+        worktree = self.data / "repo-8"
+        worktree.mkdir()
+        claims.take(where, 8, worktree, "8-x", now=self.now)  # not this session's: seen writes nothing
+        self.merged_heads = {"8-x"}
+        os.chmod(str(where), 0o555)
+        try:
+            out = self._session_start()
+        finally:
+            os.chmod(str(where), 0o755)
+        self.assertNotIn("released the claim on #8", out)
+        self.assertIsNotNone(claims.read(where, 8))
 
     def test_a_claim_stays_when_github_cannot_answer_or_git_cannot_say_where_claims_are(self):
         self._crew_board()

@@ -675,6 +675,20 @@ class ClaimTest(StartCase):
         self.assertIn("could not claim #7", err)
         self.assertEqual(self.moves, [])
 
+    def test_a_refusal_after_a_take_over_puts_the_old_claim_back(self):
+        other = self.other()
+        claims.take(self.where(), 7, other, BRANCH, now=start_ticket.time.time() - claims.STALE - 10, run="old")
+        before = claims.read(self.where(), 7)
+        git(self.repo, "checkout", "-qb", "5-feat-other")
+        (self.repo / "c.txt").write_text("c\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "other")
+        git(self.repo, "checkout", "-qb", BRANCH)
+        git(self.repo, "checkout", "-q", "main")
+        code, _, err = self.start("--take-over")
+        self.assertEqual(code, 1, err)
+        self.assertEqual(claims.read(self.where(), 7), before)
+
     def test_worktree_claims_the_ticket_for_its_new_folder(self):
         making = []
         real = start_ticket.new_worktree

@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Union
@@ -110,38 +111,88 @@ def _write(where: Path, claim: Dict[str, Any]) -> None:
             os.remove(temp)
 
 
+def _remove_lock(lock: Path) -> None:
+    """Remove a lock folder and the token in it."""
+    try:
+        names = os.listdir(str(lock))
+    except FileNotFoundError:
+        return
+    for name in names:
+        try:
+            os.remove(str(lock / name))
+        except FileNotFoundError:
+            pass
+    os.rmdir(str(lock))
+
+
+def _break_stale(lock: Path) -> None:
+    """Remove a dead session's lock. Only one session breaks a ticket's lock at a time (it holds the breaker,
+    a second folder), and it checks again under the breaker that the lock is still the stale one: so a lock
+    another session has just made is never broken."""
+    breaker = Path(str(lock) + ".break")
+    try:
+        os.mkdir(str(breaker))
+    except FileExistsError:
+        try:
+            if time.time() - breaker.stat().st_mtime > LOCK_STALE:
+                os.rmdir(str(breaker))  # a breaker left by a session that died breaking
+        except FileNotFoundError:
+            pass
+        return
+    try:
+        if time.time() - lock.stat().st_mtime > LOCK_STALE:
+            _remove_lock(lock)
+    except FileNotFoundError:
+        pass
+    finally:
+        try:
+            os.rmdir(str(breaker))
+        except OSError:
+            pass
+
+
 @contextmanager
 def _locked(where: Path, number: int) -> Iterator[None]:
     """Hold the ticket's lock, a folder only one session can make, while its claim is read and changed: of
     several sessions taking, taking over, refreshing or releasing one ticket at once, each goes in turn.
-    A lock left by a session that died is broken after LOCK_STALE seconds."""
+    A lock left by a session that died is broken after LOCK_STALE seconds. The lock holds this session's
+    token, and is removed at the end only while the token is still there."""
     where.mkdir(parents=True, exist_ok=True)
     lock = where / (".%d.lock" % number)
-    denied = None  # when access was first denied with no lock there: a folder this session can't write to
+    token = lock / uuid.uuid4().hex
+    denied, problem = None, None  # since when a write has been refused, and the last refusal
     while True:
         try:
             os.mkdir(str(lock))
-            break
         except (FileExistsError, PermissionError) as exc:  # Windows: access denied while another removes it
-            problem = exc if isinstance(exc, PermissionError) else None
+            refused = exc if isinstance(exc, PermissionError) else None
             try:
                 if time.time() - lock.stat().st_mtime > LOCK_STALE:
-                    os.rmdir(str(lock))  # a dead session's lock
-                elif problem is None:
+                    _break_stale(lock)  # a dead session's lock
+                elif refused is None:
                     denied = None  # a live lock another session holds: an ordinary wait
-            except PermissionError as err:
-                problem = err  # the dead session's lock can't be removed either
-            except OSError:
+            except FileNotFoundError:
                 pass  # released in between
-            if problem is not None:  # access denied: given up after DENIED_WAIT, wherever it comes from
+            except OSError as err:
+                refused = err  # the dead session's lock can't be removed: no write here works
+            if refused is not None:
+                problem = refused
                 denied = time.monotonic() if denied is None else denied
-                if time.monotonic() - denied > DENIED_WAIT:
-                    raise problem
+            if denied is not None and time.monotonic() - denied > DENIED_WAIT:
+                raise problem  # given up after DENIED_WAIT, wherever the refusal came from
             time.sleep(0.005)
+            continue
+        try:
+            token.touch()
+        except OSError:
+            _remove_lock(lock)
+            raise
+        break
     try:
         yield
     finally:
         try:
+            os.remove(str(token))  # gone only if the lock was broken: then it is not this session's to remove
             os.rmdir(str(lock))
         except OSError:
             pass
@@ -169,6 +220,9 @@ def take(where: PathLike, number: int, holder: PathLike, branch: str, now: Optio
         busy = bool(old.get("pending")) and not stale and (not run or old.get("run") != run)
         if busy:  # another run is making this holder's folder right now
             raise Held(old, stale, now)
+        if old.get("holder") == me and old.get("pending") and old.get("run") != run:
+            _write(where, claim)  # a run that died making this folder: this run's claim in its place
+            return None
         if old.get("holder") == me:
             old.update(seen=now, branch=branch or old.get("branch", ""))
             _write(where, old)
@@ -210,6 +264,22 @@ def release(where: PathLike, number: int, holder: Optional[PathLike] = None,
         return old
 
 
+def give_back(where: PathLike, number: int, run: str, replaced: Optional[Dict[str, Any]] = None) -> bool:
+    """Undo this run's take: the claim it replaced goes back, or, when it replaced none, the ticket is freed.
+    Nothing changes when the claim is no longer this run's. True when it changed something."""
+    if not Path(where).is_dir():
+        return False
+    with _locked(Path(where), number):
+        claim = read(where, number)
+        if not claim or claim.get("run") != run:
+            return False
+        if replaced:
+            _write(Path(where), replaced)
+        else:
+            os.remove(str(_file(Path(where), number)))
+        return True
+
+
 def all_claims(where: PathLike) -> List[Dict[str, Any]]:
     """Every claim, in ticket order."""
     found = []
@@ -234,17 +304,12 @@ def seen(where: PathLike, holder: PathLike, now: Optional[float] = None) -> List
         if found.get("holder") != me:
             continue
         number = int(found["ticket"])
-        try:
-            with _locked(Path(where), number):
-                claim = read(where, number)  # again, under the lock: it may have been released or taken over
-                if claim and claim.get("holder") == me:
-                    claim["seen"] = now
-                    _write(Path(where), claim)
-                    done.append(number)
-        except PermissionError:
-            raise  # the folder can't be written: no other claim of it can be either
-        except OSError:
-            pass
+        with _locked(Path(where), number):  # an error writing here is raised: no other claim can be written
+            claim = read(where, number)  # again, under the lock: it may have been released or taken over
+            if claim and claim.get("holder") == me:
+                claim["seen"] = now
+                _write(Path(where), claim)
+                done.append(number)
     return done
 
 

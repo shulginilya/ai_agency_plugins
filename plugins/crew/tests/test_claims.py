@@ -207,6 +207,131 @@ class ClaimsTest(unittest.TestCase):
             os.chmod(str(self.where), 0o755)
         self.assertLess(took, claims.DENIED_WAIT + 2)
 
+    def test_a_dead_sessions_lock_on_a_read_only_filesystem_gives_up_soon(self):
+        import errno
+        import time
+        from unittest import mock
+        self.take(self.one)
+        lock = self.where / ".7.lock"
+        lock.mkdir()
+        os.utime(str(lock), (time.time() - claims.LOCK_STALE - 70,) * 2)
+        real = os.rmdir
+
+        def read_only(path, *args, **kwargs):
+            if str(path) == str(lock):
+                raise OSError(errno.EROFS, "Read-only file system", str(path))
+            return real(path, *args, **kwargs)
+
+        began = time.monotonic()
+        with mock.patch.object(claims.os, "rmdir", read_only):
+            with self.assertRaises(OSError):
+                claims.seen(self.where, self.one, now=NOW + 1)
+        self.assertLess(time.monotonic() - began, claims.DENIED_WAIT + 2)
+
+    def test_sessions_breaking_a_dead_sessions_lock_never_hold_it_together(self):
+        # 60 tickets, each with a lock left by a session that died; 8 processes go through every one.
+        # Inside the lock each makes a marker file that must not exist: two inside at once would find it.
+        script = (
+            "import os, sys, time\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import claims\n"
+            "where, go = Path(sys.argv[2]), float(sys.argv[3])\n"
+            "time.sleep(max(0.0, go - time.time()))\n"
+            "both = 0\n"
+            "for n in range(1, 61):\n"
+            "    with claims._locked(where, n):\n"
+            "        try:\n"
+            "            fd = os.open(str(where / ('in-%d' % n)), os.O_CREAT | os.O_EXCL | os.O_WRONLY)\n"
+            "        except FileExistsError:\n"
+            "            both += 1\n"
+            "            continue\n"
+            "        os.close(fd)\n"
+            "        time.sleep(0.001)\n"
+            "        os.remove(str(where / ('in-%d' % n)))\n"
+            "print(both)\n")
+        import time
+        self.where.mkdir()
+        dead = time.time() - claims.LOCK_STALE - 70
+        for n in range(1, 61):
+            lock = self.where / (".%d.lock" % n)
+            lock.mkdir()
+            (lock / "dead-session").touch()
+            os.utime(str(lock), (dead, dead))
+        go = time.time() + 1.5
+        runs = [subprocess.Popen([sys.executable, "-c", script, str(SCRIPTS), str(self.where), repr(go)],
+                                 stdout=subprocess.PIPE, text=True) for _ in range(8)]
+        both = [int(run.communicate(timeout=60)[0].strip() or "-1") for run in runs]
+        self.assertEqual(both, [0] * 8)
+        self.assertEqual(sorted(n for n in os.listdir(str(self.where)) if n.startswith(".")), [])
+
+    def test_a_lock_made_just_after_it_was_seen_stale_is_never_broken(self):
+        # Session A breaks the dead lock and makes its own right after this session saw the dead one stale:
+        # this session must not break A's lock, and gets in only once A lets go.
+        import time
+        from unittest import mock
+        self.where.mkdir()
+        lock = self.where / ".7.lock"
+        lock.mkdir()
+        dead = time.time() - claims.LOCK_STALE - 70
+        os.utime(str(lock), (dead, dead))
+        real = Path.stat
+        calls = []
+
+        def stat(path, *args, **kwargs):
+            result = real(path, *args, **kwargs)
+            if path == lock and not calls:
+                calls.append(path)
+                claims._remove_lock(lock)  # A, in between: the dead lock out, its own in
+                lock.mkdir()
+                (lock / "session-a").touch()
+            return result
+
+        inside = []
+        with mock.patch.object(Path, "stat", stat):
+            worker = threading.Thread(target=lambda: claims.release(self.where, 7) or inside.append(1))
+            worker.start()
+            time.sleep(0.3)
+            self.assertTrue((lock / "session-a").exists())  # A's lock still stands
+            self.assertEqual(inside, [])
+            claims._remove_lock(lock)  # A lets go
+            worker.join(10)
+        self.assertEqual(inside, [1])
+
+    def test_a_lock_whose_session_lost_it_is_not_removed_by_that_session(self):
+        with claims._locked(self.where, 7):
+            lock = self.where / ".7.lock"
+            claims._remove_lock(lock)  # broken under it, then taken by another session
+            lock.mkdir()
+            (lock / "other-session").touch()
+        self.assertTrue((lock / "other-session").exists())
+
+    def test_a_pending_claim_of_a_run_that_died_is_adopted_by_the_next_run_of_its_folder(self):
+        coming = self.root / "repo-7"
+        claims.take(self.where, 7, coming, "7-feat-x", now=NOW, run="dead", pending=True)
+        late = NOW + claims.STALE + 1
+        self.assertIsNone(claims.take(self.where, 7, coming, "7-feat-x", now=late, run="next", pending=True))
+        self.assertEqual(claims.read(self.where, 7)["run"], "next")
+        self.assertTrue(claims.give_back(self.where, 7, "next"))  # so a refusal frees it at once
+        self.assertIsNone(claims.read(self.where, 7))
+
+    def test_a_give_back_puts_back_the_claim_it_took_over(self):
+        claims.take(self.where, 7, self.one, "7-feat-x", now=NOW, run="old")
+        late = NOW + claims.STALE + 1
+        replaced = claims.take(self.where, 7, self.two, "7-feat-x", now=late, take_over=True, run="new")
+        self.assertTrue(claims.give_back(self.where, 7, "new", replaced))
+        self.assertEqual(claims.read(self.where, 7), replaced)
+        self.assertFalse(claims.give_back(self.where, 7, "new", replaced))  # no longer this run's: kept
+
+    def test_seen_never_brings_back_a_claim_released_while_it_ran(self):
+        from unittest import mock
+        self.take(self.one)
+        listed = claims.all_claims(self.where)
+        claims.release(self.where, 7)  # released after seen listed the claims, before it writes
+        with mock.patch.object(claims, "all_claims", return_value=listed):
+            self.assertEqual(claims.seen(self.where, self.one, now=NOW + 5), [])
+        self.assertIsNone(claims.read(self.where, 7))
+
     def test_a_give_back_frees_only_its_own_runs_claim(self):
         claims.take(self.where, 7, self.one, "7-feat-x", now=NOW, run="A")
         self.assertIsNone(claims.take(self.where, 7, self.one, "7-feat-x", now=NOW + 5, run="B"))  # refresh

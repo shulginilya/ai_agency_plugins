@@ -335,7 +335,7 @@ def start(number: int, project: Optional[int], default: str, remote: str, worktr
         else:
             lines = in_main_folder(name, default, remote)
     except (Refused, ship_check.CheckError):
-        claims.release(where, number, run=run)  # give back the claim this run took; one held before stays
+        claims.give_back(where, number, run, replaced)  # this run's take undone; one held before stays
         raise
     if worktree:
         claims.settle(where, number, run)  # its folder exists now
