@@ -77,7 +77,9 @@ Both give the same JSON. `<type>` is `skill`, `agent`, `role`, `member` or `crew
 - `list` gives `items`, by name; `[]` when there are none. `get` gives one `item`.
 - `get crew` adds the full records of the `roles` and `members` on it and of their `skills` and `agents`.
   No other type has these four.
-- A crew's own `roles` has one entry per member, so a role with two members is there twice.
+- A crew's own `roles` has one entry per member, so a role can appear once for each of its members: a
+  role with two members is there twice. Version 1 never said a role appears only once, so reading it
+  this way needs no new `api_version`.
 - Every record matches its schema in `skills/registry/schemas/`. A field with no value is left out.
 - **Failures:** the script exits 1 with the reason on stderr and nothing on stdout; the tool returns
   an error. An unknown type or name is always a failure, never an empty answer.

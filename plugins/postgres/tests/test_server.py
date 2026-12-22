@@ -152,6 +152,7 @@ class ContractTests(unittest.TestCase):
         text = (PLUGIN / "README.md").read_text(encoding="utf-8")
         for part in ("## Read it", '"api_version": 1', '"items"', '"item"', "registry.py list", "registry.py get"):
             self.assertIn(part, text)
+        self.assertIn("a role can appear once for each of its members", " ".join(text.split()))
         examples = [json.loads(block) for block in re.findall(r"```json\n(\{.*?)```", text, re.S)]
         examples = [example for example in examples if "api_version" in example]  # test_transfer.py has the file's
         self.assertEqual([sorted(example) for example in examples], [

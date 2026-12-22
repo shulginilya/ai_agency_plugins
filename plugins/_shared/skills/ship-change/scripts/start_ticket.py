@@ -95,15 +95,19 @@ def made_from(ref: str, name: str, remote: str) -> bool:
     the ticket's branch, not the other way round. A remote branch, or one with no reflog, is not."""
     if ref.startswith(remote + "/"):
         return False
-    log = git("reflog", "show", "--format=%gs", "refs/heads/" + ref).stdout.strip().splitlines()
-    created = log[-1] if log else ""
+    log = git("reflog", "show", "--format=%H%x09%gs", "refs/heads/" + ref).stdout.strip().splitlines()
+    if not log:
+        return False
+    born, created = log[-1].split("\t", 1)
     if created in ("branch: Created from %s" % name, "branch: Created from refs/heads/%s" % name):
         return True
     if created != "branch: Created from HEAD":
         return False
-    # HEAD's reflog is newest first: the oldest move to `ref` is the one that created it
-    arrivals = [line for line in git("reflog", "show", "--format=%gs", "HEAD").stdout.splitlines()
-                if line.startswith("checkout: moving from ") and line.endswith(" to " + ref)]
+    # HEAD's reflog is newest first. The move that created `ref` is the oldest move to it at the commit it was
+    # created at: a later switch is newer, and a move to a deleted branch of the same name was at another commit.
+    arrivals = [subject for commit, subject in (line.split("\t", 1) for line in git(
+        "reflog", "show", "--format=%H%x09%gs", "HEAD").stdout.splitlines() if "\t" in line)
+        if commit == born and subject.startswith("checkout: moving from ") and subject.endswith(" to " + ref)]
     return bool(arrivals) and arrivals[-1] == "checkout: moving from %s to %s" % (name, ref)
 
 

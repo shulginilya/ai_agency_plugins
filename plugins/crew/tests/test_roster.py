@@ -307,6 +307,13 @@ class CrewsTest(RepoCase):
         self.assertEqual(self.cli("add", "designer").returncode, 0)
         self.assertEqual(self.saved(), {"crew": "typescript", "roles": {}})
 
+    def test_removing_a_member_under_a_named_crew_keeps_the_crew(self):
+        self.cli("use", "typescript")
+        result = self.cli("remove", "typescript-developer")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.saved(), {"crew": "typescript", "roles": {"developer": "off"}})
+        self.assertEqual(self.crew(), {**self.TYPESCRIPT, "developer": []})
+
     def test_show_names_a_role_changed_on_the_default_crew(self):
         self.cli("remove", "qa")
         self.assertEqual(self.cli("show").stdout.splitlines()[0], "Crew: default, changed here: qa")
@@ -544,6 +551,14 @@ class WhoTest(unittest.TestCase):
             '{"roles": {"code-reviewer": ["code-reviewer", "typescript-code-reviewer"]}}', encoding="utf-8")
         self.assertEqual(self.commands("web/src/a.ts", "api/src/b.py", role="code-reviewer", step="review"),
                          ["/code-reviewer:review", "/typescript-code-reviewer:review <PR> --post"])
+
+    def test_under_the_typescript_crew_its_reviewer_takes_every_review(self):
+        self.assertEqual(subprocess.run([sys.executable, str(ROSTER), "use", "typescript", "--repo", str(self.repo)],
+                                        capture_output=True, text=True).returncode, 0)
+        for paths in (("web/src/a.ts",), ("api/src/b.py",), ("web/src/a.ts", "docs/d.md")):
+            with self.subTest(paths=paths):
+                self.assertEqual([c.split()[0] for c in self.commands(*paths, role="code-reviewer", step="review")],
+                                 ["/typescript-code-reviewer:review"])
 
     def test_the_changed_files_of_a_branch(self):
         repo = self.repo

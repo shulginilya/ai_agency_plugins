@@ -4,7 +4,7 @@ description: The agency's registry of skills, agents, roles, members and crews i
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.5.0"
+  version: "0.5.1"
 ---
 
 # Registry

@@ -220,6 +220,21 @@ class StartTest(unittest.TestCase):
         self.assertEqual(code, 1, err)
         self.assertIn("9-feat-other", err)
 
+    def test_a_deleted_branch_of_the_same_name_does_not_vouch_for_the_new_one(self):
+        self._own_work()
+        git(self.repo, "checkout", "-qb", "9-feat-other")  # once made from the ticket's branch
+        git(self.repo, "checkout", "-q", "main")
+        git(self.repo, "branch", "-qD", BRANCH, "9-feat-other")
+        git(self.repo, "checkout", "-qb", "9-feat-other")  # now from main, and the ticket's branch on top of it
+        (self.repo / "c.txt").write_text("c\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "other ticket")
+        git(self.repo, "checkout", "-qb", BRANCH)
+        git(self.repo, "checkout", "-q", "main")
+        code, _, err = self.start()
+        self.assertEqual(code, 1, err)
+        self.assertIn("9-feat-other", err)
+
     def test_an_older_copy_of_its_own_branch_is_no_base(self):
         self._own_work()
         git(self.repo, "push", "-q", "origin", BRANCH + ":" + BRANCH + "-old")
