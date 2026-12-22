@@ -189,6 +189,24 @@ class ClaimsTest(unittest.TestCase):
             self.assertLess(time.monotonic() - began, claims.DENIED_WAIT + 2)
         self.assertEqual(claims.read(self.where, 7)["seen"], NOW)
 
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                     "a read-only folder needs POSIX permissions and a user who is not root")
+    def test_a_dead_sessions_lock_in_a_folder_it_cannot_write_gives_up_soon(self):
+        self.take(self.one)
+        lock = self.where / ".7.lock"
+        lock.mkdir()
+        import time
+        os.utime(str(lock), (time.time() - claims.LOCK_STALE - 70,) * 2)
+        os.chmod(str(self.where), 0o555)
+        try:
+            began = time.monotonic()
+            with self.assertRaises(PermissionError):
+                claims.seen(self.where, self.one, now=NOW + 1)
+            took = time.monotonic() - began
+        finally:
+            os.chmod(str(self.where), 0o755)
+        self.assertLess(took, claims.DENIED_WAIT + 2)
+
     def test_a_give_back_frees_only_its_own_runs_claim(self):
         claims.take(self.where, 7, self.one, "7-feat-x", now=NOW, run="A")
         self.assertIsNone(claims.take(self.where, 7, self.one, "7-feat-x", now=NOW + 5, run="B"))  # refresh

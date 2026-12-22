@@ -123,14 +123,20 @@ def _locked(where: Path, number: int) -> Iterator[None]:
             os.mkdir(str(lock))
             break
         except (FileExistsError, PermissionError) as exc:  # Windows: access denied while another removes it
+            problem = exc if isinstance(exc, PermissionError) else None
             try:
                 if time.time() - lock.stat().st_mtime > LOCK_STALE:
-                    os.rmdir(str(lock))
+                    os.rmdir(str(lock))  # a dead session's lock
+                elif problem is None:
+                    denied = None  # a live lock another session holds: an ordinary wait
+            except PermissionError as err:
+                problem = err  # the dead session's lock can't be removed either
             except OSError:
-                if isinstance(exc, PermissionError):
-                    denied = time.monotonic() if denied is None else denied
-                    if time.monotonic() - denied > DENIED_WAIT:
-                        raise exc
+                pass  # released in between
+            if problem is not None:  # access denied: given up after DENIED_WAIT, wherever it comes from
+                denied = time.monotonic() if denied is None else denied
+                if time.monotonic() - denied > DENIED_WAIT:
+                    raise problem
             time.sleep(0.005)
     try:
         yield
