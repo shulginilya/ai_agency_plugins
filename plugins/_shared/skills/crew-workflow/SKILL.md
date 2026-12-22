@@ -4,7 +4,7 @@ description: Runs ticket work through the crew where the GitHub Projects board h
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.10.0"
+  version: "0.11.0"
 ---
 
 # Crew workflow
@@ -131,7 +131,9 @@ asking:
     - accept: QA moves the card to Ready for Merge.
 
     Either way QA ends on the repository's default branch, up to date, not on
-    the PR branch.
+    the PR branch. In a linked worktree (several sessions, each ticket in its
+    own worktree: `/developer:start #N --worktree`) it stays on the PR branch,
+    since the main folder has the default branch.
 11. **Stop at Ready for Merge** and report.
 
 ## Routing

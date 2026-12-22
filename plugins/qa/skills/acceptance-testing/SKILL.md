@@ -4,7 +4,7 @@ description: Verifies a built change — a branch or a PR, checked out at its he
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.7.0"
+  version: "0.8.0"
 ---
 
 # Acceptance testing
@@ -51,7 +51,8 @@ say the PR must be retargeted to the default branch, and stop.
 - **What to do:** run `review_link.py --issue N --pr PR --local` (or
   `--commit SHA` instead of `--pr`). It ignores links and decides on the
   commit alone. Its `action` says what to do:
-  - `test`: no QA verdict yet. Check out the PR (`gh pr checkout PR`),
+  - `test`: no QA verdict yet. Check out the PR (`gh pr checkout PR`; if another worktree has its
+    branch, git refuses: say which, from `git worktree list`, and stop: QA runs there),
     confirm `git rev-parse HEAD` is its head commit, and test it.
   - `retest`: the last verdict tested another commit. Run every case again
     on the new one. A re-test is a full test; a fix can break what passed
@@ -133,11 +134,14 @@ Then, on accept and on reject alike, leave the PR branch: check out the
 repository's default branch and bring it up to date, so the next step never
 starts on the branch QA tested. Look the branch up, never assume `main`:
 
+In a linked worktree (several sessions at once, each ticket in its own), stay on the PR's branch
+instead: the main folder has the default branch, and git lets only one folder have it.
+
 ```bash
 base=$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name)
 git restore .                     # only what the test run changed: the tree was clean, or stashed, before
-git checkout "$base" && git pull --ff-only
-git branch --show-current         # must print $base
+if [ "$(git rev-parse --path-format=absolute --git-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ]; then git checkout "$base" && git pull --ff-only; fi
+git branch --show-current         # in the main folder, must print $base
 ```
 
 If step 1 stashed, the changes belong to the branch you started on:
@@ -160,7 +164,7 @@ Give the report `qa_report.py` prints, plus:
 
 - the commit tested, and how (local run, test data used),
 - the comment's link, and the column each board's card is now in,
-- the branch the working copy is back on (the default branch), and any
+- the branch the working copy is back on (the default branch, or the PR's in a linked worktree), and any
   stash QA left, with the branch it came from and how to restore it,
 - one bug ticket per failure, filed by QA with the `bug-reporting` skill and
   labelled **QA testing**, with each ticket's link,

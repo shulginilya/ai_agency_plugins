@@ -32,7 +32,7 @@ commands never push, open pull requests, file tickets or move board cards.
 | Command (shared) | `/typescript-developer:verify` | Run the checks the repository declares |
 | Command (shared) | `/typescript-developer:bisect` | Find the commit that introduced a regression |
 | Command (shared) | `/typescript-developer:ship` | Ticket, branch, commit, pull request, card to In review |
-| Command (shared) | `/typescript-developer:start` | Start a ticket: its branch from the up-to-date default branch, its card to In progress |
+| Command (shared) | `/typescript-developer:start` | Start a ticket: its branch from the up-to-date default branch, its card to In progress; `--worktree` works it in its own git worktree, so several sessions run at once |
 | Command (shared) | `/typescript-developer:address-review` | Fix a review's blockers and majors test-first, push, card back to In review |
 | Command (shared) | `/typescript-developer:resolve-conflicts` | Rebase a conflicting pull request onto its base, only when asked |
 | Skills (shared) | `test-driven-development`, `repo-checks`, `regression-triage`, `ship-change`, `merge-conflict-resolution`, `ticket-management` | What the shared commands run. Source: `plugins/_shared/`, the same as `developer`'s |

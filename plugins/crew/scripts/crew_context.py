@@ -55,6 +55,11 @@ rest go on the next check. Each move is printed. A card it could not move
 session to move without asking, and not tried again until its card changes;
 after a failed move the run tries no more.
 
+With several sessions, each ticket is worked in its own linked worktree, on its branch <N>-... . On the
+same schedule, it asks GitHub whether each such branch has a merged PR (whoever moved the card to Done) and
+names each merged one once, with the `git worktree remove` line for it. It never removes one itself, since a
+session may still be working in it.
+
 A found board is cached per repository for CACHE_TTL seconds; "no crew board"
 only for NEGATIVE_TTL, so a board created with /crew:create-board is
 picked up by the next sessions. Everything is best effort: no repository, no
@@ -71,7 +76,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 TIMEOUT = 5
 CACHE_TTL = 12 * 3600
@@ -82,6 +87,8 @@ QA_INTERVAL = 60
 QA_COLUMN = "qa"
 QA_PAGE = 100
 DONE_FILE = "crew_done.json"
+WORKTREES_FILE = "crew_worktrees.json"  # the merged ticket worktrees already named, per repository
+WORKTREE_BATCH = 50  # ticket branches asked about in one GraphQL query
 DONE_INTERVAL = 60
 WARNED = "warned:"  # prefix of a done-state key recording a stacked-merge warning already printed
 DONE_COLUMN = "done"
@@ -628,6 +635,82 @@ def done_message(moved: List[str], failed: List[str], board: str, warned: Option
     return "\n".join(lines)
 
 
+def ticket_worktrees() -> List[Tuple[str, str, str]]:
+    """[(ticket number, folder, branch)] of the linked worktrees on a ticket's branch, <N>-...: with several
+    sessions, each ticket is worked in its own. The first one git lists is the main folder: never one of them."""
+    found: List[Tuple[str, str, str]] = []
+    for block in (_run(["git", "worktree", "list", "--porcelain"]) or "").strip().split("\n\n")[1:]:
+        lines = block.splitlines()
+        path = next((line[len("worktree "):] for line in lines if line.startswith("worktree ")), "")
+        branch = next((line[len("branch refs/heads/"):] for line in lines if line.startswith("branch refs/heads/")), "")
+        number = branch.split("-", 1)[0]
+        if path and number.isdigit() and "-" in branch:
+            found.append((number, path, branch))
+    return found
+
+
+def worktrees_path() -> Path:
+    return cache_path().with_name(WORKTREES_FILE)
+
+
+def merged_worktrees(repo: str, path: Path, now: float, prompt: bool) -> List[Tuple[str, str]]:
+    """[("#N", folder)] of the ticket worktrees whose branch has a merged PR, each named once per branch.
+
+    The merged PR decides, not the card, which GitHub's own workflow may already have moved to Done. A prompt
+    checks at most every DONE_INTERVAL seconds, asking about every branch not yet named in one query."""
+    state = _load(path)
+    if state is None:
+        return []
+    entry = state.get(repo) if isinstance(state.get(repo), dict) else {}
+    try:
+        checked = float(entry.get("at", 0))
+    except (TypeError, ValueError):
+        checked = 0.0
+    if prompt and 0 <= now - checked < DONE_INTERVAL:
+        return []
+    named = {str(k): str(v) for k, v in (entry.get("named") or {}).items()} if isinstance(entry.get("named"), dict) else {}
+    worktrees = ticket_worktrees()
+    if not worktrees and repo not in state:
+        return []  # no ticket worktree here: nothing to ask, nothing to record
+    named = {folder: branch for folder, branch in named.items() if (folder, branch) in {(p, b) for _, p, b in worktrees}}
+    found: List[Tuple[str, str]] = []
+    waiting = [(number, folder, branch) for number, folder, branch in worktrees if named.get(folder) != branch]
+    for start in range(0, len(waiting), WORKTREE_BATCH):
+        batch = waiting[start:start + WORKTREE_BATCH]
+        merged = merged_heads(repo, [branch for _, _, branch in batch])
+        for number, folder, branch in batch:
+            if branch in merged:
+                named[folder] = branch
+                found.append(("#" + number, folder))
+    state[repo] = {"at": now, "named": dict(sorted(named.items()))}
+    try:
+        _save(path, state)
+    except OSError:
+        pass
+    return found
+
+
+def merged_heads(repo: str, branches: List[str]) -> Set[str]:
+    """The branches among these with a merged PR in the repository, asked in one GraphQL query; none when
+    GitHub can't answer, so they are asked about again on the next check."""
+    owner, _, name = repo.partition("/")
+    asks = " ".join("w%d:pullRequests(headRefName:%s,states:MERGED,first:1){totalCount}" % (i, json.dumps(branch))
+                    for i, branch in enumerate(branches))
+    query = "query{repository(owner:%s,name:%s){%s}}" % (json.dumps(owner), json.dumps(name), asks)
+    try:
+        found = (json.loads(_run(["gh", "api", "graphql", "-f", "query=" + query]) or "").get("data") or {}).get(
+            "repository") or {}
+    except (ValueError, AttributeError):
+        return set()
+    return {branch for i, branch in enumerate(branches)
+            if isinstance(found.get("w%d" % i), dict) and (found["w%d" % i].get("totalCount") or 0) > 0}
+
+
+def worktree_message(found: List[Tuple[str, str]]) -> str:
+    return "\n".join('crew: %s is merged: once no session works in its worktree %s, remove it with '
+                     'git worktree remove "%s"' % (label, folder, folder) for label, folder in found)
+
+
 def board_checks(repo: str, board_id: str, board: str, now: float, prompt: bool) -> None:
     """Print the QA cards to verify (unless QA is off on this crew) and the merged cards moved to Done."""
     command = qa_command()
@@ -637,6 +720,9 @@ def board_checks(repo: str, board_id: str, board: str, now: float, prompt: bool)
     moved, failed, warned = move_merged_to_done(repo, board_id, done_path(), now, prompt=prompt)
     if moved or failed or warned:
         print(done_message(moved, failed, board, warned))
+    found = merged_worktrees(repo, worktrees_path(), now, prompt=prompt)
+    if found:
+        print(worktree_message(found))
 
 
 def cache_path() -> Path:

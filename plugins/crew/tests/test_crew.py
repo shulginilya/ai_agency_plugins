@@ -89,6 +89,9 @@ class CrewContextHookTest(unittest.TestCase):
         self.env = {}
         self.workdir = self.data / "work"  # the repository's root: .claude/crew.json is read from here
         self.workdir.mkdir()
+        self.worktrees = None  # what `git worktree list --porcelain` prints; None: git can't answer
+        self.merged_heads = set()  # branches with a merged PR; None: GitHub can't answer
+        self.merged_asks = []  # each query asking which ticket branches have a merged PR
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -99,6 +102,17 @@ class CrewContextHookTest(unittest.TestCase):
             return None if self.remote is None else self.remote + "\n"
         if args[:3] == ["gh", "repo", "view"]:
             return self.repo_view
+        if args[:3] == ["git", "worktree", "list"]:
+            return self.worktrees
+        query = next((a[6:] for a in args if a.startswith("query=")), "")
+        if args[:3] == ["gh", "api", "graphql"] and "headRefName" in query:
+            self.merged_asks.append(query)
+            if self.merged_heads is None:
+                return None
+            assert 'repository(owner:"acme",name:"shop")' in query and "states:MERGED" in query
+            asked = re.findall(r'(w\d+):pullRequests\(headRefName:("(?:[^"\\]|\\.)*")', query)
+            return json.dumps({"data": {"repository": {alias: {"totalCount": int(json.loads(head) in self.merged_heads)}
+                                                       for alias, head in asked}}})
         if args[:3] == ["gh", "api", "graphql"]:
             if "query=" + crew_context.DONE_QUERY in args:
                 reply = self.done_reply
@@ -731,6 +745,90 @@ class CrewContextHookTest(unittest.TestCase):
                                               ("ITEM_9", "FIELD", "OPT_done")])
         self.assertIn('crew: moved #5, PR #8, #9 to Done on "Shop board"', lines[-1])
         self.assertNotIn("#6", lines[-1])
+
+    WORKTREES = ("worktree /src/shop\nHEAD aaa\nbranch refs/heads/5-feat-thing\n\n"  # the main folder
+                 "worktree /src/shop-5\nHEAD bbb\nbranch refs/heads/5-feat-thing-2\n\n"
+                 "worktree /src/shop-6\nHEAD ccc\nbranch refs/heads/6-fix-other\n\n"
+                 "worktree /src/shop-55\nHEAD ddd\nbranch refs/heads/55-feat-more\n\n"
+                 "worktree /src/notes\nHEAD fff\nbranch refs/heads/notes\n\n"
+                 "worktree /src/loose\nHEAD eee\ndetached\n")
+
+    def _worktree_lines(self, out):
+        return [line for line in out.splitlines() if "worktree" in line]
+
+    def test_a_merged_tickets_worktree_is_named_once_with_the_line_that_removes_it(self):
+        # #290: several sessions, each ticket in its own worktree. The hook removes none: a session may be in it.
+        # The card is already in Done (GitHub's "Item closed" workflow moved it): the merged PR alone decides.
+        self._crew_board()
+        self.done_reply = self._done()
+        self.worktrees = self.WORKTREES
+        self.merged_heads = {"5-feat-thing", "5-feat-thing-2", "55-feat-more-x", "notes"}
+        out = self._session_start()
+        self.assertEqual(self._worktree_lines(out), [
+            'crew: #5 is merged: once no session works in its worktree /src/shop-5, remove it with '
+            'git worktree remove "/src/shop-5"'])
+        self.assertFalse([c for c in self.calls if c[:3] == ["git", "worktree", "remove"]])
+        self.assertEqual(self._worktree_lines(self._session_start(step=3600)), [])  # once
+        self.merged_heads.add("6-fix-other")
+        self.assertEqual(len(self._worktree_lines(self._session_start(step=3600))), 1)  # #6 now, not #5 again
+
+    def test_a_worktree_is_checked_again_when_github_cannot_answer(self):
+        self._crew_board()
+        self.done_reply = self._done()
+        self.worktrees = self.WORKTREES
+        self.merged_heads = None
+        self.assertEqual(self._worktree_lines(self._session_start()), [])
+        self.merged_heads = {"5-feat-thing-2"}
+        self.assertEqual(len(self._worktree_lines(self._session_start(step=3600))), 1)
+
+    def test_worktrees_are_checked_at_most_every_done_interval_on_a_prompt(self):
+        self._crew_board()
+        self.done_reply = self._done()
+        self.worktrees = self.WORKTREES
+        self._session_start()
+        self.assertEqual(len(self.merged_asks), 1)  # one query for every ticket worktree
+        for head in ("5-feat-thing-2", "6-fix-other", "55-feat-more"):  # ticket branches of linked worktrees only
+            self.assertIn('headRefName:"%s"' % head, self.merged_asks[0])
+        self.assertNotIn('"notes"', self.merged_asks[0])
+        self.assertNotIn('headRefName:"5-feat-thing",', self.merged_asks[0])
+        self.merged_heads = {"5-feat-thing-2"}
+        self.event = "UserPromptSubmit"
+        self.now += 1
+        self.assertEqual(self._worktree_lines(self._hook()), [])
+        self.assertEqual(len(self.merged_asks), 1)
+        self.now += crew_context.DONE_INTERVAL
+        self.assertEqual(len(self._worktree_lines(self._hook())), 1)
+        self.assertEqual(len(self.merged_asks), 2)
+        self.now += crew_context.DONE_INTERVAL  # a named worktree is not asked about again
+        self._hook()
+        self.assertNotIn("5-feat-thing-2", self.merged_asks[-1])
+        self.assertIn("6-fix-other", self.merged_asks[-1])
+
+    def test_every_ticket_worktree_is_asked_about_however_many_there_are(self):
+        self._crew_board()
+        self.done_reply = self._done()
+        self.worktrees = "worktree /src/shop\nHEAD a\nbranch refs/heads/main\n" + "".join(
+            "\nworktree /src/shop-%d\nHEAD a\nbranch refs/heads/%d-x\n" % (n, n) for n in range(1, 13))
+        self.merged_heads = {"12-x"}
+        self.assertEqual(self._worktree_lines(self._session_start()), [
+            'crew: #12 is merged: once no session works in its worktree /src/shop-12, remove it with '
+            'git worktree remove "/src/shop-12"'])
+        self.assertEqual(len(self.merged_asks), 1)
+
+    def test_a_branch_name_is_quoted_in_the_query(self):
+        self._crew_board()
+        self.done_reply = self._done()
+        self.worktrees = 'worktree /src/shop\nHEAD a\nbranch refs/heads/main\n\nworktree /src/shop-9\nHEAD a\nbranch refs/heads/9-a"b\\c\n'
+        self.merged_heads = {'9-a"b\\c'}
+        self.assertEqual(len(self._worktree_lines(self._session_start())), 1)
+
+    def test_no_worktree_or_no_git_adds_no_line(self):
+        self._crew_board()
+        self.done_reply = self._done(("#5", "Ready for Merge", True))
+        self.merged_heads = {"5-feat-thing"}
+        self.assertEqual(self._worktree_lines(self._session_start()), [])
+        self.worktrees = "worktree /src/shop\nHEAD aaa\nbranch refs/heads/5-feat-thing\n"  # the main folder only
+        self.assertEqual(self._worktree_lines(self._session_start(step=3600)), [])
 
     def test_a_ticket_moved_after_its_merge_stays_where_the_captain_put_it(self):
         # #12 was merged, then reopened and moved to In progress: its Status is newer than the merge.

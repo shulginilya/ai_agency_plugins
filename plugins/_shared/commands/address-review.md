@@ -16,7 +16,8 @@ Follow the `ship-change` skill's Address a review section:
    and stop.
 2. The working tree must have no uncommitted changes to tracked files; otherwise stop and say so. Note the
    default branch: `base=$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name)`. Check out the
-   PR's branch it printed (`git checkout <branch> && git pull --ff-only`), and confirm `git rev-parse HEAD`
+   PR's branch it printed (`git checkout <branch> && git pull --ff-only`; when another worktree has it, git
+   refuses: work in that worktree instead), and confirm `git rev-parse HEAD`
    is its `head`.
 3. Fix each finding in `fix` (the blockers and majors of every review that asks for changes, the code
    reviewer's and the TypeScript Code Reviewer's alike), one at a time, with the `test-driven-development`
@@ -28,6 +29,8 @@ Follow the `ship-change` skill's Address a review section:
 5. Commit, naming the review's findings, and push with `git push`. Never force-push.
 6. Move each ticket the PR closes back to In review:
    `python {{PLUGIN_ROOT}}/skills/ticket-management/scripts/board.py move --project <B> --issue <I> --status "In review"`.
-7. Go back to the default branch: `git checkout "$base" && git pull --ff-only`.
+7. Leave the branch only in the main folder. A linked worktree (several sessions at once) stays on the
+   PR's branch, clean, because the main folder has the default branch:
+   `if [ "$(git rev-parse --path-format=absolute --git-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ]; then git checkout "$base" && git pull --ff-only; fi`.
 8. Report the commit pushed, where each card is, and each finding as fixed (with its test) or not fixed (with
    why). The review runs again on the new head; this command never reviews its own fix.
