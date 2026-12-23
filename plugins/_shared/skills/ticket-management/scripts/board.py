@@ -199,7 +199,7 @@ def add_column(owner: str, number: int, name: str, after: Optional[str] = None) 
 def issue_node(repo: Dict[str, str], number: int) -> Dict[str, Any]:
     data = graphql(
         """query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){
-          issue(number:$number){id title projectItems(first:20){nodes{id project{id number title}
+          issue(number:$number){id title state projectItems(first:20){nodes{id project{id number title}
             fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}}}}}}""",
         owner=repo["owner"], name=repo["name"], number=number,
     )
@@ -280,8 +280,16 @@ def cmd_move(args: argparse.Namespace) -> Dict[str, Any]:
         held = True
         for _ in range(SETTLE_READS):
             time.sleep(args.settle)
-            now = (item_on(issue_node(repo, args.issue), proj["id"]) or {}).get("fieldValueByName") or {}
+            read = issue_node(repo, args.issue)
+            now = (item_on(read, proj["id"]) or {}).get("fieldValueByName") or {}
             history.append(now.get("name") or "(none)")
+            closed = str(read.get("state") or "").upper() == "CLOSED"
+            to_done = str(now.get("name") or "").strip().lower() == "done"
+            if (closed or to_done) and option["name"].strip().lower() != "done":
+                # The issue closed meanwhile (a merge), and the "Item closed" workflow puts its card in Done
+                # (#301): never pull it out again.
+                return {"board": proj["title"], "status": now.get("name") or "(none)", "attempts": attempt,
+                        "reads": history, "closed_meanwhile": True}
             if now.get("name") != option["name"]:
                 held = False  # an automation moved it back; set it again
                 break

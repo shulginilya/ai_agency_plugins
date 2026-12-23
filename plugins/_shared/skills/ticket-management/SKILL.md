@@ -4,7 +4,7 @@ description: Creates, edits, closes and deletes GitHub issues, creates a whole b
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.3.0"
+  version: "0.3.1"
 ---
 
 # Ticket management
@@ -116,6 +116,8 @@ GitHub cannot undo it. Only the repository's admins can do it.
 automations move cards asynchronously. For example, "Pull request linked to
 issue" moves a card to In progress seconds after a PR opens. It exits 1 if the
 column will not hold. Report that failure instead of claiming the move.
+When the issue closes during those reads (a merge), the "Item closed" workflow puts its card in
+Done: `move` leaves it there and reports `closed_meanwhile`, never moving it back.
 
 `--create-column` adds the `--status` column when no column has exactly that
 name, after `--after` (In review by default), else before Done, else last.

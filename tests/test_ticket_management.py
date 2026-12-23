@@ -191,6 +191,87 @@ class PlanTest(unittest.TestCase):
         self.assertEqual([(a["action"], a["number"]) for a in actions], [("exists", 12), ("create", None)])
 
 
+class MoveHoldTest(unittest.TestCase):
+    """#301: move re-reads the card and sets its column again when a board workflow moves it away, but never
+    pulls a card out of Done once its issue is closed (the 'Item closed' workflow)."""
+
+    OPTIONS = [{"id": "o1", "name": "In progress"}, {"id": "o2", "name": "In review"},
+               {"id": "o3", "name": "In approval"}, {"id": "o4", "name": "Done"}]
+
+    def run_move(self, reads, status="In approval", attempts=3):
+        """`reads`: the (column, issue state) each read of the card after the first lookup returns, in order."""
+        proj = {"id": "P", "title": "AI projects board", "field": {"id": "F", "options": self.OPTIONS}}
+        queue = list(reads)
+        last = {"value": ("In review", "OPEN")}
+
+        def node(repo, number):
+            if queue:
+                last["value"] = queue.pop(0)
+            column, state = last["value"]
+            return {"id": "I", "title": "t", "state": state, "projectItems": {"nodes": [
+                {"id": "IT", "project": {"id": "P", "number": 1, "title": "AI projects board"},
+                 "fieldValueByName": {"name": column}}]}}
+
+        sets = []
+        with mock.patch.object(board, "current_repo", return_value={"owner": "me", "name": "app"}), \
+                mock.patch.object(board, "project", return_value=proj), \
+                mock.patch.object(board, "issue_node", side_effect=node), \
+                mock.patch.object(board, "graphql", side_effect=lambda q, **kw: sets.append(kw["o"]) or {}), \
+                mock.patch.object(board.time, "sleep"):
+            result = board.cmd_move(board.args_for("move", project=1, issue=294, status=status, attempts=attempts))
+        return result, sets
+
+    def test_a_card_moved_to_done_because_its_issue_closed_stays_in_done(self):
+        # The #294 timeline: set In approval, the Captain merges, "Item closed" moves the card to Done.
+        result, sets = self.run_move([("In review", "OPEN"), ("In approval", "OPEN"), ("Done", "CLOSED")])
+        self.assertEqual(sets, ["o3"])  # no second update: it never pulls the card out of Done
+        self.assertEqual(result["status"], "Done")
+        self.assertTrue(result["closed_meanwhile"])
+
+    def test_a_closed_issue_is_never_moved_back_even_before_its_card_reaches_done(self):
+        result, sets = self.run_move([("In review", "OPEN"), ("In approval", "CLOSED"), ("In approval", "CLOSED"),
+                                      ("In approval", "CLOSED")])
+        self.assertEqual(sets, ["o3"])
+        self.assertTrue(result.get("closed_meanwhile"))
+
+    def test_a_card_moved_to_done_by_hand_while_its_issue_is_open_stays_in_done(self):
+        result, sets = self.run_move([("In review", "OPEN"), ("In approval", "OPEN"), ("Done", "OPEN")])
+        self.assertEqual(sets, ["o3"])
+        self.assertEqual(result["status"], "Done")
+
+    def test_a_card_a_workflow_drags_to_in_progress_is_set_back(self):
+        # "Pull request linked to issue" drags the card to In progress: set it again, as before.
+        result, sets = self.run_move([("In review", "OPEN"), ("In progress", "OPEN"),
+                                      ("In review", "OPEN"), ("In review", "OPEN"), ("In review", "OPEN"),
+                                      ("In review", "OPEN")], status="In review")
+        self.assertEqual(sets, ["o2", "o2"])
+        self.assertEqual((result["status"], result["attempts"]), ("In review", 2))
+        self.assertFalse(result.get("closed_meanwhile"))
+
+    def test_a_column_that_never_holds_still_fails(self):
+        with self.assertRaises(board.BoardError) as failed:
+            self.run_move([("In review", "OPEN")] + [("In progress", "OPEN")] * 20, status="In review")
+        self.assertIn("did not hold", str(failed.exception))
+
+    def test_moving_to_done_on_purpose_is_unchanged(self):
+        result, sets = self.run_move([("In review", "OPEN"), ("Done", "CLOSED"), ("Done", "CLOSED"),
+                                      ("Done", "CLOSED")], status="Done")
+        self.assertEqual((sets, result["status"]), (["o4"], "Done"))
+        self.assertFalse(result.get("closed_meanwhile"))
+
+    def test_the_issue_lookup_reads_its_state(self):
+        sent = {}
+
+        def graphql(query, **kw):
+            sent["q"] = query
+            return {"repository": {"issue": {"id": "I", "state": "OPEN", "title": "t",
+                                             "projectItems": {"nodes": []}}}}
+
+        with mock.patch.object(board, "graphql", side_effect=graphql):
+            board.issue_node({"owner": "me", "name": "app"}, 7)
+        self.assertIn(" state ", " %s " % " ".join(sent["q"].split()))
+
+
 class DeleteGuardTest(unittest.TestCase):
     def test_delete_needs_the_number_repeated(self):
         with self.assertRaises(tickets.InputError):
