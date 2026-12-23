@@ -63,6 +63,9 @@ session may still be working in it.
 Epics (#297): a card whose issue has sub-issues, every one closed, the last after the card's column was
 last set, is moved to Done in the same check and closed as completed. One the Captain moved after that stays.
 
+QA with several sessions (#292): a move to QA is reported only in the session whose folder holds the
+ticket's claim, or that takes it when no live session holds it, once per move.
+
 Claims (the ticket-claims skill): on every check it marks the claims of the session's folder as seen, so
 they never go stale while the session is there, and in the same query it releases each claim whose branch
 has a merged PR.
@@ -130,7 +133,8 @@ QUERY = """query($owner:String!,$name:String!){repository(owner:$owner,name:$nam
 QA_QUERY = """query($board:ID!){node(id:$board){... on ProjectV2{
   items(first:%d,query:"status:QA is:open"){nodes{
     fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name updatedAt}}
-    content{... on Issue{number state repository{nameWithOwner}}}}}}}}""" % QA_PAGE
+    content{... on Issue{number state repository{nameWithOwner}
+      closedByPullRequestsReferences(first:5){nodes{headRefName state}}}}}}}}}""" % QA_PAGE
 
 EPIC_TICKETS = 50  # sub-issues read per epic: an epic with more is left for the session to move
 EPIC = "epic "  # how an epic's card is named in the Done state and the messages
@@ -282,8 +286,22 @@ def cards_in_qa(data: Any, repo: str) -> Dict[int, str]:
     return found
 
 
-def lookup_qa(board_id: str, repo: str) -> Optional[Dict[int, str]]:
-    """This repository's cards in QA on the crew board, or None when GitHub gave no usable answer.
+def qa_branches(data: Any) -> Dict[int, str]:
+    """{issue number: the branch of the open PR that closes it} for the cards in a QA_QUERY reply."""
+    items = ((((data or {}).get("data") or {}).get("node") or {}).get("items") or {}).get("nodes") or []
+    found: Dict[int, str] = {}
+    for item in items:
+        issue = (item or {}).get("content") or {} if isinstance(item, dict) else {}
+        prs = (issue.get("closedByPullRequestsReferences") or {}).get("nodes") or []
+        heads = [str(pr.get("headRefName") or "") for pr in prs if isinstance(pr, dict) and pr.get("state") == "OPEN"]
+        if isinstance(issue.get("number"), int) and heads and heads[0]:
+            found[issue["number"]] = heads[0]
+    return found
+
+
+def lookup_qa(board_id: str, repo: str, branches: Optional[Dict[int, str]] = None) -> Optional[Dict[int, str]]:
+    """This repository's cards in QA on the crew board, or None when GitHub gave no usable answer. `branches`,
+    when given, is filled with each card's open PR branch.
 
     A reply with errors still counts when it carries the board: GitHub returns
     partial data when one item's content can't be read.
@@ -298,6 +316,8 @@ def lookup_qa(board_id: str, repo: str) -> Optional[Dict[int, str]]:
         return None
     if not isinstance(data, dict) or not isinstance((data.get("data") or {}).get("node"), dict):
         return None
+    if branches is not None:
+        branches.update(qa_branches(data))
     return cards_in_qa(data, repo)
 
 
@@ -438,26 +458,48 @@ def qa_command() -> Optional[str]:
         return "/qa:verify"
 
 
-def qa_cards_to_report(repo: str, board_id: str, path: Path, now: float, prompt: bool) -> List[int]:
+def qa_cards_to_report(repo: str, board_id: str, path: Path, now: float, prompt: bool,
+                       claims: Optional[Tuple[Any, Path, Path]] = None) -> List[int]:
     """Cards moved to QA since the last check saw them there.
 
     A prompt checks at most every QA_INTERVAL seconds; a session start always
     checks. A failed check still counts for the interval and keeps what was seen.
+
+    With `claims` (the claims module, the claims folder, this session's folder), the claim decides instead
+    (#292): each move is reported once, by the session whose folder holds the ticket's claim, or that takes
+    it when no live session holds it. When the claims folder can't be used, the shared state decides.
     """
-    checked, seen = qa_state(path, repo)
+    # With claims each folder keeps its own minute: another session's check, which now says nothing about a card
+    # it doesn't hold, must not hold back the holder's own check. Without them the minute is shared, as before.
+    clock = repo if not claims else "%s %s" % (repo, claims[2])
+    checked, _ = qa_state(path, clock)
     if prompt and 0 <= now - checked < QA_INTERVAL:
         return []
-    # Claim the check before the slow gh call, so another session's prompt inside
-    # the minute skips it; a failed check keeps this claim and what was seen.
-    save_qa_state(path, repo, now, seen)
-    cards = lookup_qa(board_id, repo)
+    # Claim the check before the slow gh call, so another prompt inside the minute skips it; a failed check keeps
+    # this claim and what was seen.
+    _, seen = qa_state(path, repo)
+    save_qa_state(path, clock, now, seen if clock == repo else {})
+    branches: Dict[int, str] = {}
+    cards = lookup_qa(board_id, repo, branches)
     if cards is None:
         return []
     # Compare against the state as it is now, not as it was before the call: a
     # session that checked meanwhile has already reported its cards.
     _, seen = qa_state(path, repo)
-    save_qa_state(path, repo, now, cards)
-    return sorted(n for n, moved in cards.items() if seen.get(n) != moved)
+    save_qa_state(path, repo, now if clock == repo else qa_state(path, repo)[0], cards)
+    report = []
+    for number, moved in sorted(cards.items()):
+        if claims:
+            module, where, root = claims
+            try:
+                if module.qa_turn(where, number, root, moved, now=now, branch=branches.get(number, "")):
+                    report.append(number)
+                continue
+            except OSError:
+                pass  # this card's claim can't be used: the shared state decides for it, as before
+        if seen.get(number) != moved:
+            report.append(number)
+    return report
 
 
 def done_option(data: Any) -> Tuple[Optional[str], Optional[str]]:
@@ -797,14 +839,15 @@ def worktree_message(found: List[Tuple[str, str]]) -> str:
 
 def board_checks(repo: str, board_id: str, board: str, now: float, prompt: bool) -> None:
     """Print the QA cards to verify (unless QA is off on this crew) and the merged cards moved to Done."""
+    module, where, root = _claims_module(), claims_where(), repo_root()
     command = qa_command()
-    cards = qa_cards_to_report(repo, board_id, qa_path(), now, prompt=prompt) if command else []
+    turn = (module, where, root) if module and where and root else None
+    cards = qa_cards_to_report(repo, board_id, qa_path(), now, prompt=prompt, claims=turn) if command else []
     if cards:
         print(qa_message(cards, board, command))
     moved, failed, warned = move_merged_to_done(repo, board_id, done_path(), now, prompt=prompt)
     if moved or failed or warned:
         print(done_message(moved, failed, board, warned))
-    module, where, root = _claims_module(), claims_where(), repo_root()
     held: List[Dict[str, Any]] = []
     if module and where:
         try:

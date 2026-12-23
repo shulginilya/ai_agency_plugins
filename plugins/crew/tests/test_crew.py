@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -117,7 +118,7 @@ class CrewContextHookTest(unittest.TestCase):
             self.closed.append(args[3:])
             return ""
         query = next((a[6:] for a in args if a.startswith("query=")), "")
-        if args[:3] == ["gh", "api", "graphql"] and "headRefName" in query:
+        if args[:3] == ["gh", "api", "graphql"] and "pullRequests(headRefName:" in query:
             self.merged_asks.append(query)
             if self.merged_heads is None:
                 return None
@@ -374,16 +375,20 @@ class CrewContextHookTest(unittest.TestCase):
 
     @staticmethod
     def _qa(*cards, errors=None):
-        """The board's items in QA: each card is (number, when its Status was set) or a full dict."""
+        """The board's items in QA: each card is (number, when its Status was set), the same with the branch of
+        the open PR that closes it, or a full dict."""
         nodes = []
         for card in cards:
             if isinstance(card, dict):
                 nodes.append(card)
                 continue
-            number, moved = card
+            number, moved = card[:2]
+            prs = [{"headRefName": "old-closed", "state": "CLOSED"}]
+            prs += [{"headRefName": card[2], "state": "OPEN"}] if len(card) > 2 else []
             nodes.append({"fieldValueByName": {"name": "QA", "updatedAt": moved},
                           "content": {"number": number, "state": "OPEN",
-                                      "repository": {"nameWithOwner": "acme/shop"}}})
+                                      "repository": {"nameWithOwner": "acme/shop"},
+                                      "closedByPullRequestsReferences": {"nodes": prs}}})
         reply = {"data": {"node": {"items": {"nodes": nodes}}}}
         if errors:
             reply["errors"] = errors
@@ -416,6 +421,130 @@ class CrewContextHookTest(unittest.TestCase):
         self.assertIn("without asking", lines[1])
         for number in ("#9", "#30", "#31"):
             self.assertNotIn(number, lines[1])
+
+    def _qa_lines(self, out):
+        return [line for line in out.splitlines() if line.startswith("crew: the Captain moved")]
+
+    def test_only_the_session_holding_the_claim_reports_a_move_to_qa(self):
+        # #292: two sessions, #7 claimed by the other one. This one checks first and says nothing; the holder
+        # reports it on its own check, although the shared QA state already saw the card.
+        self._crew_board()
+        where = self._claims()
+        holder = self.data / "repo-7"
+        holder.mkdir()
+        claims.take(where, 7, holder, "7-x", now=self.now)
+        self.qa_reply = self._qa((7, "t1"), (12, "t2"))
+        out = self._session_start()
+        self.assertEqual(len(self._qa_lines(out)), 1, out)
+        self.assertIn("moved #12 to QA", self._qa_lines(out)[0])  # no live holder: this session took #12
+        self.assertNotIn("#7", self._qa_lines(out)[0])
+        self.assertEqual(claims.read(where, 12)["holder"], str(self.workdir.resolve()))
+        mine, self.workdir = self.workdir, holder  # now the holder's session, two minutes later
+        out = self._session_start(step=120)
+        self.assertEqual(len(self._qa_lines(out)), 1, out)
+        self.assertIn("moved #7 to QA", self._qa_lines(out)[0])  # #12 is the first session's now
+        self.workdir = mine
+        self.assertEqual(self._qa_lines(self._session_start(step=120)), [])  # each move once
+
+    def test_the_holder_reports_a_card_again_after_a_new_move_to_qa(self):
+        self._crew_board()
+        where = self._claims()
+        claims.take(where, 7, self.workdir, "7-x", now=self.now)
+        self.qa_reply = self._qa((7, "t1"))
+        self.assertIn("moved #7 to QA", self._session_start())
+        self.assertEqual(self._qa_lines(self._session_start(step=3600)), [])
+        self.qa_reply = self._qa((7, "t9"))
+        self.assertIn("moved #7 to QA", self._session_start(step=3600))
+
+    def test_another_sessions_prompt_never_holds_back_the_holders_check(self):
+        # #292 review: the other session checks first and says nothing; the holder's prompt 30 s later is told.
+        self._crew_board()
+        where = self._claims()
+        holder = self.data / "repo-7"
+        holder.mkdir()
+        claims.take(where, 7, holder, "7-x", now=self.now)
+        self.qa_reply = self._qa()
+        self._session_start()  # both sessions started before the move
+        mine, self.workdir = self.workdir, holder
+        self._session_start()
+        self.qa_reply = self._qa((7, "t1"))
+        self.event = "UserPromptSubmit"
+        self.workdir = mine
+        self.now += 90
+        self.assertEqual(self._qa_lines(self._hook()), [])  # not the holder
+        self.workdir = holder
+        self.now += 30
+        self.assertIn("moved #7 to QA", " ".join(self._qa_lines(self._hook())))
+        self.now += 10
+        self.assertEqual(self._qa_lines(self._hook()), [])  # its own minute still holds
+
+    def test_a_claim_that_fails_on_one_card_keeps_the_others_answers(self):
+        self._crew_board()
+        where = self._claims()
+        other = self.data / "repo-12"
+        other.mkdir()
+        claims.take(where, 7, self.workdir, "7-x", now=self.now)
+        claims.take(where, 12, other, "12-x", now=self.now)
+        self.qa_reply = self._qa((7, "t1"), (12, "t2"))
+        mine, self.workdir = self.workdir, other
+        self.assertIn("moved #12 to QA", self._session_start())  # #12's holder checks first: the shared state sees both
+        self.workdir = mine
+        real = claims.qa_turn
+
+        def flaky(where_, number, *args, **kwargs):
+            if number == 12:
+                raise PermissionError("denied")
+            return real(where_, number, *args, **kwargs)
+
+        with mock.patch.object(claims, "qa_turn", flaky):
+            out = self._session_start(step=60)
+        self.assertEqual(len(self._qa_lines(out)), 1, out)
+        self.assertIn("moved #7 to QA", self._qa_lines(out)[0])  # #7 kept; #12 left to the shared state
+        self.assertNotIn("#12", self._qa_lines(out)[0])
+
+    def test_a_claim_taken_for_qa_is_released_when_its_pr_merges(self):
+        # #292 review: the claim QA takes records the open PR's branch, so the merge releases it.
+        self._crew_board()
+        self.done_reply = self._done()
+        where = self._claims()
+        self.qa_reply = self._qa((7, "t1", "7-feat-x"))
+        self.assertIn("moved #7 to QA", self._session_start())
+        self.assertEqual(claims.read(where, 7)["branch"], "7-feat-x")
+        self.merged_heads = {"7-feat-x"}
+        self.qa_reply = self._qa()
+        self.assertIn("released the claim on #7", self._session_start(step=120))
+        self.assertIsNone(claims.read(where, 7))
+
+    def test_sessions_checking_qa_at_once_report_each_move_once(self):
+        # Several sessions' QA checks at the same moment, none holding the cards: each move is reported once.
+        where = self._claims()
+        cards = {n: "t%d" % n for n in range(1, 41)}
+        folders = [self.data / ("s%d" % i) for i in range(6)]
+        for folder in folders:
+            folder.mkdir()
+        gate, told = threading.Barrier(len(folders)), []
+
+        def session(folder):
+            gate.wait()
+            told.extend(crew_context.qa_cards_to_report(
+                "acme/shop", "PVT", self.data / ("qa-%s.json" % folder.name), self.now, prompt=False,
+                claims=(claims, where, folder)))
+
+        with mock.patch.object(crew_context, "lookup_qa", lambda board_id, repo, branches=None: dict(cards)):
+            runs = [threading.Thread(target=session, args=(f,)) for f in folders]
+            for run in runs:
+                run.start()
+            for run in runs:
+                run.join(30)
+        self.assertEqual(sorted(told), sorted(cards))
+
+    def test_with_an_unusable_claims_folder_the_qa_check_works_as_before(self):
+        self._crew_board()
+        self._claims()
+        self.qa_reply = self._qa((7, "t1"))
+        with mock.patch.object(claims, "qa_turn", side_effect=PermissionError("read-only")):
+            self.assertIn("moved #7 to QA", self._session_start())
+            self.assertEqual(self._qa_lines(self._session_start(step=120)), [])  # the shared state: once
 
     def test_the_qa_check_reads_the_crew_board_by_its_id_not_its_title(self):
         # Two boards with the same title: only the one found first, by its ID, is read.
@@ -671,7 +800,7 @@ class CrewContextHookTest(unittest.TestCase):
         self._crew_board()
         path, repo = self.data / crew_context.QA_FILE, "acme/shop"
 
-        def other_session_checks_meanwhile(board_id, name):
+        def other_session_checks_meanwhile(board_id, name, branches=None):
             # This check claimed the minute before calling gh ...
             self.assertEqual(crew_context.qa_state(path, repo)[0], self.now)
             # ... and another session's check finished first and reported #7.

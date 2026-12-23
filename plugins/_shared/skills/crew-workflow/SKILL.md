@@ -4,7 +4,7 @@ description: Runs ticket work through the crew where the GitHub Projects board h
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.13.0"
+  version: "0.14.0"
 ---
 
 # Crew workflow
@@ -48,6 +48,9 @@ Without either line, this skill does not apply.
    `crew: the Captain moved #N to QA`, run `/qa:verify #N` straight away,
    without asking, one ticket at a time, then go on with the Captain's
    message. The hook checks the board at session start and on each message.
+   With several sessions open, only one is told: the one whose folder holds
+   the ticket's claim, or, when no live session holds it, the first to see the
+   move, which takes the claim. A session that is not told runs no QA on it.
 6. **Stop at Ready for Merge.** Never merge a PR. The Captain merges.
    **A merged PR puts its ticket in Done**, whatever column the card is in:
    the crew hook moves it and says so (`crew: moved #N to Done`). When the

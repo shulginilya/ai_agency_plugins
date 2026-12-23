@@ -332,6 +332,69 @@ class ClaimsTest(unittest.TestCase):
             self.assertEqual(claims.seen(self.where, self.one, now=NOW + 5), [])
         self.assertIsNone(claims.read(self.where, 7))
 
+    def test_the_holder_reports_each_move_to_qa_once(self):
+        # #292: the claim decides which session runs QA on a card moved to QA.
+        self.take(self.one)
+        self.assertTrue(claims.qa_turn(self.where, 7, self.one, "2026-01-01T10:00:00Z", now=NOW + 5))
+        self.assertFalse(claims.qa_turn(self.where, 7, self.one, "2026-01-01T10:00:00Z", now=NOW + 6))
+        self.assertTrue(claims.qa_turn(self.where, 7, self.one, "2026-01-02T10:00:00Z", now=NOW + 7))  # moved again
+        self.assertEqual(claims.read(self.where, 7)["seen"], NOW + 7)
+
+    def test_another_folders_live_claim_keeps_qa_off_this_session(self):
+        self.take(self.one)
+        self.assertFalse(claims.qa_turn(self.where, 7, self.two, "m1", now=NOW + 60))
+        self.assertEqual(claims.read(self.where, 7)["holder"], str(self.one.resolve()))
+        self.assertTrue(claims.qa_turn(self.where, 7, self.one, "m1", now=NOW + 61))  # the holder still reports it
+
+    def test_with_no_live_claim_the_session_takes_it_and_reports(self):
+        self.assertTrue(claims.qa_turn(self.where, 7, self.two, "m1", now=NOW))  # no claim
+        self.assertEqual(claims.read(self.where, 7)["holder"], str(self.two.resolve()))
+        claims.release(self.where, 7)
+        self.take(self.one)
+        self.assertTrue(claims.qa_turn(self.where, 8, self.two, "m1", now=NOW))
+        self.assertTrue(claims.qa_turn(self.where, 7, self.two, "m1", now=NOW + claims.STALE + 1))  # stale
+        gone = self.root / "gone"
+        gone.mkdir()
+        claims.take(self.where, 9, gone, "9-x", now=NOW)
+        gone.rmdir()
+        self.assertTrue(claims.qa_turn(self.where, 9, self.two, "m1", now=NOW + 1))  # its folder is gone
+        self.assertEqual(claims.read(self.where, 7)["branch"], "7-feat-x")  # what it knew is kept
+
+    def test_a_claim_for_a_worktree_still_being_made_is_not_taken_for_qa(self):
+        coming = self.root / "repo-7"  # start --worktree has claimed it and is making the folder
+        claims.take(self.where, 7, coming, "7-feat-x", now=NOW, run="A", pending=True)
+        self.assertFalse(claims.qa_turn(self.where, 7, self.two, "m1", now=NOW + 60))
+        self.assertEqual(claims.read(self.where, 7)["run"], "A")
+        self.assertTrue(claims.qa_turn(self.where, 7, self.two, "m1", now=NOW + claims.STALE + 1))  # once stale
+
+    def test_a_claim_taken_for_qa_records_the_prs_branch(self):
+        self.assertTrue(claims.qa_turn(self.where, 7, self.two, "m1", now=NOW, branch="7-feat-x"))
+        self.assertEqual(claims.read(self.where, 7)["branch"], "7-feat-x")
+        claims.take(self.where, 8, self.two, "", now=NOW)  # its own claim, with no branch yet
+        self.assertTrue(claims.qa_turn(self.where, 8, self.two, "m1", now=NOW, branch="8-fix-y"))
+        self.assertEqual(claims.read(self.where, 8)["branch"], "8-fix-y")
+        claims.take(self.where, 9, self.two, "9-a", now=NOW)
+        self.assertTrue(claims.qa_turn(self.where, 9, self.two, "m1", now=NOW, branch="9-other"))
+        self.assertEqual(claims.read(self.where, 9)["branch"], "9-a")  # a known branch is kept
+
+    def test_sessions_seeing_a_move_to_qa_at_once_report_it_once(self):
+        script = (
+            "import sys, time\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import claims\n"
+            "where, me, go = sys.argv[2], sys.argv[3], float(sys.argv[4])\n"
+            "time.sleep(max(0.0, go - time.time()))\n"
+            "print(' '.join(str(n) for n in range(1, 101) if claims.qa_turn(where, n, me, 'm1', now=go)))\n")
+        folders = [self.root / ("s%d" % i) for i in range(6)]
+        for folder in folders:
+            folder.mkdir()
+        import time
+        go = time.time() + 1.5
+        runs = [subprocess.Popen([sys.executable, "-c", script, str(SCRIPTS), str(self.where), str(f), repr(go)],
+                                 stdout=subprocess.PIPE, text=True) for f in folders]
+        reported = sorted(int(n) for run in runs for n in run.communicate(timeout=60)[0].split())
+        self.assertEqual(reported, list(range(1, 101)))  # each move reported by exactly one session
+
     def test_a_give_back_frees_only_its_own_runs_claim(self):
         claims.take(self.where, 7, self.one, "7-feat-x", now=NOW, run="A")
         self.assertIsNone(claims.take(self.where, 7, self.one, "7-feat-x", now=NOW + 5, run="B"))  # refresh
