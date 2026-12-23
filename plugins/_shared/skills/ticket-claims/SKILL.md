@@ -4,7 +4,7 @@ description: Keeps two sessions off the same ticket - each ticket a session work
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.1.0"
+  version: "0.2.0"
 ---
 
 # Ticket claims
@@ -38,6 +38,9 @@ python scripts/claims.py list                # every claim, as JSON
 - **Stale after 30 minutes without a sign of life.** `start #N --take-over` takes a stale claim and
   says whose it was. Pass it only when the Captain asks: the other session may still be there.
 - **A claim whose folder is gone is free:** start takes it and says whose it was.
+- **Decides who runs QA:** when the Captain moves a card to QA, the crew hook tells only the
+  session whose folder holds the ticket's claim, once per move. With no live claim, the first
+  session to see the move takes it and is told.
 - **Released** by the crew hook once the ticket's PR is merged, whoever moved its card to Done, and
   by hand with `/crew:release #N`.
 

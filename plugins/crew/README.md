@@ -53,6 +53,7 @@ is never read), filtered to QA and to this repository's open issues.
 | Session start (also after compaction, `/clear` or resume) | Cards moved to QA that no earlier check reported: run `/qa:verify` on each, without asking |
 | A prompt, at most once a minute | The same, for cards moved to QA since the last check |
 | A card moved out of QA and back, even within one turn | Reported again: each card is keyed on when its Status was last set |
+| Several sessions open (each in its own worktree) | Only the session whose folder holds the ticket's claim is told, once per move; with no live claim, the first session to see the move takes the claim and is told. The others say nothing. Without a usable claims folder, as for one session |
 | No cached crew board, offline, without `gh`, or checked under a minute ago | Nothing. A prompt never looks the board up (a cached board ID is used whatever its age, so a long session keeps checking), and a check, failed or not, claims the minute before calling `gh`, so a prompt waits on at most one 5 s `gh` call a minute across sessions |
 
 Only issue numbers are printed. QA starts on your next message after the move,

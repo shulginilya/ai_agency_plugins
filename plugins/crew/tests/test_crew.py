@@ -417,6 +417,48 @@ class CrewContextHookTest(unittest.TestCase):
         for number in ("#9", "#30", "#31"):
             self.assertNotIn(number, lines[1])
 
+    def _qa_lines(self, out):
+        return [line for line in out.splitlines() if line.startswith("crew: the Captain moved")]
+
+    def test_only_the_session_holding_the_claim_reports_a_move_to_qa(self):
+        # #292: two sessions, #7 claimed by the other one. This one checks first and says nothing; the holder
+        # reports it on its own check, although the shared QA state already saw the card.
+        self._crew_board()
+        where = self._claims()
+        holder = self.data / "repo-7"
+        holder.mkdir()
+        claims.take(where, 7, holder, "7-x", now=self.now)
+        self.qa_reply = self._qa((7, "t1"), (12, "t2"))
+        out = self._session_start()
+        self.assertEqual(len(self._qa_lines(out)), 1, out)
+        self.assertIn("moved #12 to QA", self._qa_lines(out)[0])  # no live holder: this session took #12
+        self.assertNotIn("#7", self._qa_lines(out)[0])
+        self.assertEqual(claims.read(where, 12)["holder"], str(self.workdir.resolve()))
+        mine, self.workdir = self.workdir, holder  # now the holder's session, two minutes later
+        out = self._session_start(step=120)
+        self.assertEqual(len(self._qa_lines(out)), 1, out)
+        self.assertIn("moved #7 to QA", self._qa_lines(out)[0])  # #12 is the first session's now
+        self.workdir = mine
+        self.assertEqual(self._qa_lines(self._session_start(step=120)), [])  # each move once
+
+    def test_the_holder_reports_a_card_again_after_a_new_move_to_qa(self):
+        self._crew_board()
+        where = self._claims()
+        claims.take(where, 7, self.workdir, "7-x", now=self.now)
+        self.qa_reply = self._qa((7, "t1"))
+        self.assertIn("moved #7 to QA", self._session_start())
+        self.assertEqual(self._qa_lines(self._session_start(step=3600)), [])
+        self.qa_reply = self._qa((7, "t9"))
+        self.assertIn("moved #7 to QA", self._session_start(step=3600))
+
+    def test_with_an_unusable_claims_folder_the_qa_check_works_as_before(self):
+        self._crew_board()
+        self._claims()
+        self.qa_reply = self._qa((7, "t1"))
+        with mock.patch.object(claims, "qa_turn", side_effect=PermissionError("read-only")):
+            self.assertIn("moved #7 to QA", self._session_start())
+            self.assertEqual(self._qa_lines(self._session_start(step=120)), [])  # the shared state: once
+
     def test_the_qa_check_reads_the_crew_board_by_its_id_not_its_title(self):
         # Two boards with the same title: only the one found first, by its ID, is read.
         self.gh_reply = _answer(linked=[_board("Shop board", CREW_COLUMNS, board_id="PVT_real")],

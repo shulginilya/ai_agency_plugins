@@ -63,6 +63,9 @@ session may still be working in it.
 Epics (#297): a card whose issue has sub-issues, every one closed, the last after the card's column was
 last set, is moved to Done in the same check and closed as completed. One the Captain moved after that stays.
 
+QA with several sessions (#292): a move to QA is reported only in the session whose folder holds the
+ticket's claim, or that takes it when no live session holds it, once per move.
+
 Claims (the ticket-claims skill): on every check it marks the claims of the session's folder as seen, so
 they never go stale while the session is there, and in the same query it releases each claim whose branch
 has a merged PR.
@@ -438,11 +441,16 @@ def qa_command() -> Optional[str]:
         return "/qa:verify"
 
 
-def qa_cards_to_report(repo: str, board_id: str, path: Path, now: float, prompt: bool) -> List[int]:
+def qa_cards_to_report(repo: str, board_id: str, path: Path, now: float, prompt: bool,
+                       claims: Optional[Tuple[Any, Path, Path]] = None) -> List[int]:
     """Cards moved to QA since the last check saw them there.
 
     A prompt checks at most every QA_INTERVAL seconds; a session start always
     checks. A failed check still counts for the interval and keeps what was seen.
+
+    With `claims` (the claims module, the claims folder, this session's folder), the claim decides instead
+    (#292): each move is reported once, by the session whose folder holds the ticket's claim, or that takes
+    it when no live session holds it. When the claims folder can't be used, the shared state decides.
     """
     checked, seen = qa_state(path, repo)
     if prompt and 0 <= now - checked < QA_INTERVAL:
@@ -457,6 +465,12 @@ def qa_cards_to_report(repo: str, board_id: str, path: Path, now: float, prompt:
     # session that checked meanwhile has already reported its cards.
     _, seen = qa_state(path, repo)
     save_qa_state(path, repo, now, cards)
+    if claims:
+        module, where, root = claims
+        try:
+            return sorted(n for n, moved in cards.items() if module.qa_turn(where, n, root, moved, now=now))
+        except OSError:
+            pass  # the claims folder can't be used: as before
     return sorted(n for n, moved in cards.items() if seen.get(n) != moved)
 
 
@@ -797,14 +811,15 @@ def worktree_message(found: List[Tuple[str, str]]) -> str:
 
 def board_checks(repo: str, board_id: str, board: str, now: float, prompt: bool) -> None:
     """Print the QA cards to verify (unless QA is off on this crew) and the merged cards moved to Done."""
+    module, where, root = _claims_module(), claims_where(), repo_root()
     command = qa_command()
-    cards = qa_cards_to_report(repo, board_id, qa_path(), now, prompt=prompt) if command else []
+    turn = (module, where, root) if module and where and root else None
+    cards = qa_cards_to_report(repo, board_id, qa_path(), now, prompt=prompt, claims=turn) if command else []
     if cards:
         print(qa_message(cards, board, command))
     moved, failed, warned = move_merged_to_done(repo, board_id, done_path(), now, prompt=prompt)
     if moved or failed or warned:
         print(done_message(moved, failed, board, warned))
-    module, where, root = _claims_module(), claims_where(), repo_root()
     held: List[Dict[str, Any]] = []
     if module and where:
         try:
