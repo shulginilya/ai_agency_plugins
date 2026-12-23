@@ -133,7 +133,8 @@ QUERY = """query($owner:String!,$name:String!){repository(owner:$owner,name:$nam
 QA_QUERY = """query($board:ID!){node(id:$board){... on ProjectV2{
   items(first:%d,query:"status:QA is:open"){nodes{
     fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name updatedAt}}
-    content{... on Issue{number state repository{nameWithOwner}}}}}}}}""" % QA_PAGE
+    content{... on Issue{number state repository{nameWithOwner}
+      closedByPullRequestsReferences(first:5){nodes{headRefName state}}}}}}}}}""" % QA_PAGE
 
 EPIC_TICKETS = 50  # sub-issues read per epic: an epic with more is left for the session to move
 EPIC = "epic "  # how an epic's card is named in the Done state and the messages
@@ -285,8 +286,22 @@ def cards_in_qa(data: Any, repo: str) -> Dict[int, str]:
     return found
 
 
-def lookup_qa(board_id: str, repo: str) -> Optional[Dict[int, str]]:
-    """This repository's cards in QA on the crew board, or None when GitHub gave no usable answer.
+def qa_branches(data: Any) -> Dict[int, str]:
+    """{issue number: the branch of the open PR that closes it} for the cards in a QA_QUERY reply."""
+    items = ((((data or {}).get("data") or {}).get("node") or {}).get("items") or {}).get("nodes") or []
+    found: Dict[int, str] = {}
+    for item in items:
+        issue = (item or {}).get("content") or {} if isinstance(item, dict) else {}
+        prs = (issue.get("closedByPullRequestsReferences") or {}).get("nodes") or []
+        heads = [str(pr.get("headRefName") or "") for pr in prs if isinstance(pr, dict) and pr.get("state") == "OPEN"]
+        if isinstance(issue.get("number"), int) and heads and heads[0]:
+            found[issue["number"]] = heads[0]
+    return found
+
+
+def lookup_qa(board_id: str, repo: str, branches: Optional[Dict[int, str]] = None) -> Optional[Dict[int, str]]:
+    """This repository's cards in QA on the crew board, or None when GitHub gave no usable answer. `branches`,
+    when given, is filled with each card's open PR branch.
 
     A reply with errors still counts when it carries the board: GitHub returns
     partial data when one item's content can't be read.
@@ -301,6 +316,8 @@ def lookup_qa(board_id: str, repo: str) -> Optional[Dict[int, str]]:
         return None
     if not isinstance(data, dict) or not isinstance((data.get("data") or {}).get("node"), dict):
         return None
+    if branches is not None:
+        branches.update(qa_branches(data))
     return cards_in_qa(data, repo)
 
 
@@ -462,7 +479,8 @@ def qa_cards_to_report(repo: str, board_id: str, path: Path, now: float, prompt:
     # this claim and what was seen.
     _, seen = qa_state(path, repo)
     save_qa_state(path, clock, now, seen if clock == repo else {})
-    cards = lookup_qa(board_id, repo)
+    branches: Dict[int, str] = {}
+    cards = lookup_qa(board_id, repo, branches)
     if cards is None:
         return []
     # Compare against the state as it is now, not as it was before the call: a
@@ -474,7 +492,7 @@ def qa_cards_to_report(repo: str, board_id: str, path: Path, now: float, prompt:
         if claims:
             module, where, root = claims
             try:
-                if module.qa_turn(where, number, root, moved, now=now):
+                if module.qa_turn(where, number, root, moved, now=now, branch=branches.get(number, "")):
                     report.append(number)
                 continue
             except OSError:

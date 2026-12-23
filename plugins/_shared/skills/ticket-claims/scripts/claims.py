@@ -264,24 +264,28 @@ def release(where: PathLike, number: int, holder: Optional[PathLike] = None,
         return old
 
 
-def qa_turn(where: PathLike, number: int, holder: PathLike, moved: str, now: Optional[float] = None) -> bool:
+def qa_turn(where: PathLike, number: int, holder: PathLike, moved: str, now: Optional[float] = None,
+            branch: str = "") -> bool:
     """Whether this session runs QA on a card the Captain moved to QA at `moved` (#292): True once per move,
     in the session whose folder holds the claim. With no live claim (none, its folder gone, or stale), the
-    session takes it first, keeping its branch. Another folder's live claim leaves the card to that session."""
+    session takes it first, keeping its branch. Another folder's live claim leaves the card to that session,
+    and so does a live pending one (start --worktree is making its folder). `branch`, the open PR's, is
+    recorded when the claim has none, so the merge releases it."""
     where, now = Path(where), time.time() if now is None else now
     me = str(Path(holder).resolve())
     with _locked(where, number):
         claim = read(where, number)
         if claim and claim.get("holder") != me:
             stale = now - float(claim.get("seen") or 0) >= STALE
-            gone = bool(claim.get("holder")) and not Path(str(claim["holder"])).exists()
+            gone = (bool(claim.get("holder")) and not Path(str(claim["holder"])).exists()
+                    and not claim.get("pending"))  # a pending folder is still being made
             if not (stale or gone):
                 return False  # the holder's session reports it
             claim = {"ticket": number, "holder": me, "branch": claim.get("branch", ""), "taken": now, "run": ""}
         claim = claim or {"ticket": number, "holder": me, "branch": "", "taken": now, "run": ""}
         if claim.get("qa") == moved:
             return False  # this move was reported already
-        claim.update(seen=now, qa=moved)
+        claim.update(seen=now, qa=moved, branch=claim.get("branch") or branch)
         _write(where, claim)
         return True
 

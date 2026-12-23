@@ -360,6 +360,23 @@ class ClaimsTest(unittest.TestCase):
         self.assertTrue(claims.qa_turn(self.where, 9, self.two, "m1", now=NOW + 1))  # its folder is gone
         self.assertEqual(claims.read(self.where, 7)["branch"], "7-feat-x")  # what it knew is kept
 
+    def test_a_claim_for_a_worktree_still_being_made_is_not_taken_for_qa(self):
+        coming = self.root / "repo-7"  # start --worktree has claimed it and is making the folder
+        claims.take(self.where, 7, coming, "7-feat-x", now=NOW, run="A", pending=True)
+        self.assertFalse(claims.qa_turn(self.where, 7, self.two, "m1", now=NOW + 60))
+        self.assertEqual(claims.read(self.where, 7)["run"], "A")
+        self.assertTrue(claims.qa_turn(self.where, 7, self.two, "m1", now=NOW + claims.STALE + 1))  # once stale
+
+    def test_a_claim_taken_for_qa_records_the_prs_branch(self):
+        self.assertTrue(claims.qa_turn(self.where, 7, self.two, "m1", now=NOW, branch="7-feat-x"))
+        self.assertEqual(claims.read(self.where, 7)["branch"], "7-feat-x")
+        claims.take(self.where, 8, self.two, "", now=NOW)  # its own claim, with no branch yet
+        self.assertTrue(claims.qa_turn(self.where, 8, self.two, "m1", now=NOW, branch="8-fix-y"))
+        self.assertEqual(claims.read(self.where, 8)["branch"], "8-fix-y")
+        claims.take(self.where, 9, self.two, "9-a", now=NOW)
+        self.assertTrue(claims.qa_turn(self.where, 9, self.two, "m1", now=NOW, branch="9-other"))
+        self.assertEqual(claims.read(self.where, 9)["branch"], "9-a")  # a known branch is kept
+
     def test_sessions_seeing_a_move_to_qa_at_once_report_it_once(self):
         script = (
             "import sys, time\n"

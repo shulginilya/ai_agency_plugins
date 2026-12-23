@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -117,7 +118,7 @@ class CrewContextHookTest(unittest.TestCase):
             self.closed.append(args[3:])
             return ""
         query = next((a[6:] for a in args if a.startswith("query=")), "")
-        if args[:3] == ["gh", "api", "graphql"] and "headRefName" in query:
+        if args[:3] == ["gh", "api", "graphql"] and "pullRequests(headRefName:" in query:
             self.merged_asks.append(query)
             if self.merged_heads is None:
                 return None
@@ -374,16 +375,20 @@ class CrewContextHookTest(unittest.TestCase):
 
     @staticmethod
     def _qa(*cards, errors=None):
-        """The board's items in QA: each card is (number, when its Status was set) or a full dict."""
+        """The board's items in QA: each card is (number, when its Status was set), the same with the branch of
+        the open PR that closes it, or a full dict."""
         nodes = []
         for card in cards:
             if isinstance(card, dict):
                 nodes.append(card)
                 continue
-            number, moved = card
+            number, moved = card[:2]
+            prs = [{"headRefName": "old-closed", "state": "CLOSED"}]
+            prs += [{"headRefName": card[2], "state": "OPEN"}] if len(card) > 2 else []
             nodes.append({"fieldValueByName": {"name": "QA", "updatedAt": moved},
                           "content": {"number": number, "state": "OPEN",
-                                      "repository": {"nameWithOwner": "acme/shop"}}})
+                                      "repository": {"nameWithOwner": "acme/shop"},
+                                      "closedByPullRequestsReferences": {"nodes": prs}}})
         reply = {"data": {"node": {"items": {"nodes": nodes}}}}
         if errors:
             reply["errors"] = errors
@@ -496,6 +501,42 @@ class CrewContextHookTest(unittest.TestCase):
         self.assertEqual(len(self._qa_lines(out)), 1, out)
         self.assertIn("moved #7 to QA", self._qa_lines(out)[0])  # #7 kept; #12 left to the shared state
         self.assertNotIn("#12", self._qa_lines(out)[0])
+
+    def test_a_claim_taken_for_qa_is_released_when_its_pr_merges(self):
+        # #292 review: the claim QA takes records the open PR's branch, so the merge releases it.
+        self._crew_board()
+        self.done_reply = self._done()
+        where = self._claims()
+        self.qa_reply = self._qa((7, "t1", "7-feat-x"))
+        self.assertIn("moved #7 to QA", self._session_start())
+        self.assertEqual(claims.read(where, 7)["branch"], "7-feat-x")
+        self.merged_heads = {"7-feat-x"}
+        self.qa_reply = self._qa()
+        self.assertIn("released the claim on #7", self._session_start(step=120))
+        self.assertIsNone(claims.read(where, 7))
+
+    def test_sessions_checking_qa_at_once_report_each_move_once(self):
+        # Several sessions' QA checks at the same moment, none holding the cards: each move is reported once.
+        where = self._claims()
+        cards = {n: "t%d" % n for n in range(1, 41)}
+        folders = [self.data / ("s%d" % i) for i in range(6)]
+        for folder in folders:
+            folder.mkdir()
+        gate, told = threading.Barrier(len(folders)), []
+
+        def session(folder):
+            gate.wait()
+            told.extend(crew_context.qa_cards_to_report(
+                "acme/shop", "PVT", self.data / ("qa-%s.json" % folder.name), self.now, prompt=False,
+                claims=(claims, where, folder)))
+
+        with mock.patch.object(crew_context, "lookup_qa", lambda board_id, repo, branches=None: dict(cards)):
+            runs = [threading.Thread(target=session, args=(f,)) for f in folders]
+            for run in runs:
+                run.start()
+            for run in runs:
+                run.join(30)
+        self.assertEqual(sorted(told), sorted(cards))
 
     def test_with_an_unusable_claims_folder_the_qa_check_works_as_before(self):
         self._crew_board()
@@ -759,7 +800,7 @@ class CrewContextHookTest(unittest.TestCase):
         self._crew_board()
         path, repo = self.data / crew_context.QA_FILE, "acme/shop"
 
-        def other_session_checks_meanwhile(board_id, name):
+        def other_session_checks_meanwhile(board_id, name, branches=None):
             # This check claimed the minute before calling gh ...
             self.assertEqual(crew_context.qa_state(path, repo)[0], self.now)
             # ... and another session's check finished first and reported #7.
