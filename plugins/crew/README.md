@@ -22,6 +22,7 @@ to other plugins without uninstalling anything (see
 | Command | `/add-member` | Put a plugin on a role of this repository's crew, beside its other members or (`--only`) in their place |
 | Command | `/remove-member` | Take a role, or one of its members, off this repository's crew |
 | Command | `/release` | Free a ticket's claim left behind by a session that is gone |
+| Command | `/status` | Who works on which ticket: each claim's title, column, folder, branch and last seen, stale ones marked, and ticket worktrees no claim holds. Changes nothing |
 | Hook | `SessionStart`, `UserPromptSubmit` | See below |
 
 ## The session-start hook

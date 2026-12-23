@@ -4,7 +4,7 @@ description: Runs ticket work through the crew where the GitHub Projects board h
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.14.0"
+  version: "0.15.0"
 ---
 
 # Crew workflow
@@ -205,6 +205,7 @@ the general member.
 - Sprint planning: `/scrum-master:plan-sprint`.
 - New project board: `/crew:create-board`, only when the Captain asks
   for one.
+- Who works on which ticket: `/crew:status` (changes nothing).
 - A ticket's claim left behind by a session that is gone:
   `/crew:release #N`, only when the Captain asks.
 - This repository's crew: `/crew:roster` shows it, `/crew:use`,
