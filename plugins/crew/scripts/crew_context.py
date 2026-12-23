@@ -452,26 +452,36 @@ def qa_cards_to_report(repo: str, board_id: str, path: Path, now: float, prompt:
     (#292): each move is reported once, by the session whose folder holds the ticket's claim, or that takes
     it when no live session holds it. When the claims folder can't be used, the shared state decides.
     """
-    checked, seen = qa_state(path, repo)
+    # With claims each folder keeps its own minute: another session's check, which now says nothing about a card
+    # it doesn't hold, must not hold back the holder's own check. Without them the minute is shared, as before.
+    clock = repo if not claims else "%s %s" % (repo, claims[2])
+    checked, _ = qa_state(path, clock)
     if prompt and 0 <= now - checked < QA_INTERVAL:
         return []
-    # Claim the check before the slow gh call, so another session's prompt inside
-    # the minute skips it; a failed check keeps this claim and what was seen.
-    save_qa_state(path, repo, now, seen)
+    # Claim the check before the slow gh call, so another prompt inside the minute skips it; a failed check keeps
+    # this claim and what was seen.
+    _, seen = qa_state(path, repo)
+    save_qa_state(path, clock, now, seen if clock == repo else {})
     cards = lookup_qa(board_id, repo)
     if cards is None:
         return []
     # Compare against the state as it is now, not as it was before the call: a
     # session that checked meanwhile has already reported its cards.
     _, seen = qa_state(path, repo)
-    save_qa_state(path, repo, now, cards)
-    if claims:
-        module, where, root = claims
-        try:
-            return sorted(n for n, moved in cards.items() if module.qa_turn(where, n, root, moved, now=now))
-        except OSError:
-            pass  # the claims folder can't be used: as before
-    return sorted(n for n, moved in cards.items() if seen.get(n) != moved)
+    save_qa_state(path, repo, now if clock == repo else qa_state(path, repo)[0], cards)
+    report = []
+    for number, moved in sorted(cards.items()):
+        if claims:
+            module, where, root = claims
+            try:
+                if module.qa_turn(where, number, root, moved, now=now):
+                    report.append(number)
+                continue
+            except OSError:
+                pass  # this card's claim can't be used: the shared state decides for it, as before
+        if seen.get(number) != moved:
+            report.append(number)
+    return report
 
 
 def done_option(data: Any) -> Tuple[Optional[str], Optional[str]]:

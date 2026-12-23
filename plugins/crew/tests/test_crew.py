@@ -451,6 +451,52 @@ class CrewContextHookTest(unittest.TestCase):
         self.qa_reply = self._qa((7, "t9"))
         self.assertIn("moved #7 to QA", self._session_start(step=3600))
 
+    def test_another_sessions_prompt_never_holds_back_the_holders_check(self):
+        # #292 review: the other session checks first and says nothing; the holder's prompt 30 s later is told.
+        self._crew_board()
+        where = self._claims()
+        holder = self.data / "repo-7"
+        holder.mkdir()
+        claims.take(where, 7, holder, "7-x", now=self.now)
+        self.qa_reply = self._qa()
+        self._session_start()  # both sessions started before the move
+        mine, self.workdir = self.workdir, holder
+        self._session_start()
+        self.qa_reply = self._qa((7, "t1"))
+        self.event = "UserPromptSubmit"
+        self.workdir = mine
+        self.now += 90
+        self.assertEqual(self._qa_lines(self._hook()), [])  # not the holder
+        self.workdir = holder
+        self.now += 30
+        self.assertIn("moved #7 to QA", " ".join(self._qa_lines(self._hook())))
+        self.now += 10
+        self.assertEqual(self._qa_lines(self._hook()), [])  # its own minute still holds
+
+    def test_a_claim_that_fails_on_one_card_keeps_the_others_answers(self):
+        self._crew_board()
+        where = self._claims()
+        other = self.data / "repo-12"
+        other.mkdir()
+        claims.take(where, 7, self.workdir, "7-x", now=self.now)
+        claims.take(where, 12, other, "12-x", now=self.now)
+        self.qa_reply = self._qa((7, "t1"), (12, "t2"))
+        mine, self.workdir = self.workdir, other
+        self.assertIn("moved #12 to QA", self._session_start())  # #12's holder checks first: the shared state sees both
+        self.workdir = mine
+        real = claims.qa_turn
+
+        def flaky(where_, number, *args, **kwargs):
+            if number == 12:
+                raise PermissionError("denied")
+            return real(where_, number, *args, **kwargs)
+
+        with mock.patch.object(claims, "qa_turn", flaky):
+            out = self._session_start(step=60)
+        self.assertEqual(len(self._qa_lines(out)), 1, out)
+        self.assertIn("moved #7 to QA", self._qa_lines(out)[0])  # #7 kept; #12 left to the shared state
+        self.assertNotIn("#12", self._qa_lines(out)[0])
+
     def test_with_an_unusable_claims_folder_the_qa_check_works_as_before(self):
         self._crew_board()
         self._claims()
