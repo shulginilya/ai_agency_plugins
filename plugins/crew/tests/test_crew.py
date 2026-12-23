@@ -96,6 +96,7 @@ class CrewContextHookTest(unittest.TestCase):
         self.merged_heads = set()  # branches with a merged PR; None: GitHub can't answer
         self.merged_asks = []  # each query asking which ticket branches have a merged PR
         self.common_dir = None  # what `git rev-parse --git-common-dir` prints; None: git can't answer
+        self.closed, self.close_ok = [], True  # epics the hook closed with gh issue close; whether it works
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -110,6 +111,11 @@ class CrewContextHookTest(unittest.TestCase):
             return self.worktrees
         if args[:3] == ["git", "rev-parse", "--git-common-dir"]:
             return None if self.common_dir is None else str(self.common_dir) + "\n"
+        if args[:3] == ["gh", "issue", "close"]:
+            if not self.close_ok:
+                return None
+            self.closed.append(args[3:])
+            return ""
         query = next((a[6:] for a in args if a.startswith("query=")), "")
         if args[:3] == ["gh", "api", "graphql"] and "headRefName" in query:
             self.merged_asks.append(query)
@@ -739,6 +745,17 @@ class CrewContextHookTest(unittest.TestCase):
         return {"data": {"node": {"field": {"id": "FIELD", "options": options},
                                   "items": {"pageInfo": info, "nodes": nodes}}}}
 
+    @staticmethod
+    def _epic(reply, number, column, states, closed_at="2026-01-03T00:00:00Z", moved_at="2026-01-01T00:00:00Z"):
+        """Add an epic's card to a _done reply: its sub-issues in `states`, the last closed at `closed_at`."""
+        subs = [{"state": state, "closedAt": closed_at if state == "CLOSED" else None} for state in states]
+        reply["data"]["node"]["items"]["nodes"].append({
+            "id": "ITEM_%d" % number, "fieldValueByName": {"name": column, "updatedAt": moved_at},
+            "content": {"number": number, "repository": {"nameWithOwner": "acme/shop"},
+                        "closedByPullRequestsReferences": {"nodes": []},
+                        "subIssues": {"totalCount": len(subs), "nodes": subs}}})
+        return reply
+
     def _moved(self):
         return sorted(item for item, _, _ in self.moves)
 
@@ -751,6 +768,59 @@ class CrewContextHookTest(unittest.TestCase):
                                               ("ITEM_9", "FIELD", "OPT_done")])
         self.assertIn('crew: moved #5, PR #8, #9 to Done on "Shop board"', lines[-1])
         self.assertNotIn("#6", lines[-1])
+
+    def test_an_epic_whose_tickets_are_all_closed_moves_to_done_and_is_closed(self):
+        # #297: an epic has no PR of its own, so its card follows its tickets.
+        self._crew_board()
+        self.done_reply = self._epic(self._done(), 30, "In progress", ["CLOSED", "CLOSED", "CLOSED"])
+        out = self._session_start()
+        self.assertEqual(self.moves, [("ITEM_30", "FIELD", "OPT_done")])
+        self.assertEqual(self.closed, [["30", "--repo", "acme/shop", "--reason", "completed"]])
+        self.assertIn('crew: moved epic #30 to Done on "Shop board" and closed it: all its tickets are closed.', out)
+        self.assertNotIn("the PR was merged", out)
+
+    def test_an_epic_with_an_open_ticket_or_no_tickets_stays(self):
+        self._crew_board()
+        reply = self._epic(self._done(), 30, "In progress", ["CLOSED", "OPEN"])
+        self.done_reply = self._epic(reply, 31, "Backlog", [])
+        self.assertNotIn("epic", self._session_start())
+        self.assertEqual((self.moves, self.closed), ([], []))
+
+    def test_an_epic_the_captain_moved_after_its_last_ticket_closed_stays_where_they_put_it(self):
+        self._crew_board()
+        self.done_reply = self._epic(self._done(), 30, "In review", ["CLOSED"], closed_at="2026-01-03T00:00:00Z",
+                                     moved_at="2026-01-04T00:00:00Z")
+        self._session_start()
+        self.assertEqual((self.moves, self.closed), ([], []))
+
+    def test_an_epic_with_more_tickets_than_were_read_stays(self):
+        self._crew_board()
+        reply = self._epic(self._done(), 30, "In progress", ["CLOSED"])
+        reply["data"]["node"]["items"]["nodes"][-1]["content"]["subIssues"]["totalCount"] = 80  # 79 not read
+        self.done_reply = reply
+        self._session_start()
+        self.assertEqual(self.moves, [])
+
+    def test_an_epic_the_hook_cannot_move_or_close_is_handed_to_the_session_once(self):
+        self._crew_board()
+        self.done_reply = self._epic(self._done(), 30, "In progress", ["CLOSED"])
+        self.move_ok = False
+        out = self._session_start()
+        self.assertIn("crew: epic #30 on \"Shop board\" has all its tickets closed but is not in Done", out)
+        self.assertIn("close it as completed", out)
+        self.assertNotIn("epic #30", self._session_start(step=3600))  # once
+        self.move_ok, self.close_ok = True, False
+        self.done_reply = self._epic(self._done(), 31, "In progress", ["CLOSED"])
+        out = self._session_start(step=3600)
+        self.assertIn("crew: moved epic #31 to Done", out)
+        self.assertIn("could not close it: close it as completed", out)
+
+    def test_the_crew_workflow_says_who_moves_an_epics_card(self):
+        skill = Path(__file__).resolve().parent.parent.parent / "_shared" / "skills" / "crew-workflow" / "SKILL.md"
+        text = " ".join(skill.read_text(encoding="utf-8").split())
+        self.assertIn("An epic's card follows its tickets", text)
+        self.assertIn("Never move an epic's card by hand", text)
+        self.assertIn("| an epic: → Done, once all its tickets are closed | the crew hook (rule 11) |", text)
 
     WORKTREES = ("worktree /src/shop\nHEAD aaa\nbranch refs/heads/5-feat-thing\n\n"  # the main folder
                  "worktree /src/shop-5\nHEAD bbb\nbranch refs/heads/5-feat-thing-2\n\n"

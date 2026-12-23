@@ -21,7 +21,7 @@ checks, and self-review before handing off. Plus the behaviour-preserving half
 | Command | `/implement` | Build a feature, ticket or fix end to end |
 | Command | `/refactor` | Restructure without changing behaviour |
 | Command | `/verify` | Run the checks the repo declares, and report what actually failed |
-| Command | `/start` | Start a ticket: its branch from the up-to-date default branch, its card to In progress; `--worktree` works it in its own git worktree, so several sessions run at once; it claims the ticket, so no other session can start it |
+| Command | `/start` | Start a ticket: its branch from the up-to-date default branch, its card to In progress; `--worktree` works it in its own git worktree, so several sessions run at once; it claims the ticket, so no other session can start it, and moves the ticket's epic to In progress |
 | Command | `/address-review` | Fix a review's blockers and majors test-first, push, and put the card back in In review |
 | Command | `/ship` | Put a finished change up for review: ticket (new, or the existing `#N`), branch, PR, In review |
 | Command | `/diagnose` | Diagnose a bug down to its root cause, without changing code |
