@@ -60,6 +60,10 @@ same schedule, it asks GitHub whether each such branch has a merged PR (whoever 
 names each merged one once, with the `git worktree remove` line for it. It never removes one itself, since a
 session may still be working in it.
 
+Claims (the ticket-claims skill): on every check it marks the claims of the session's folder as seen, so
+they never go stale while the session is there, and in the same query it releases each claim whose branch
+has a merged PR.
+
 A found board is cached per repository for CACHE_TTL seconds; "no crew board"
 only for NEGATIVE_TTL, so a board created with /crew:create-board is
 picked up by the next sessions. Everything is best effort: no repository, no
@@ -382,6 +386,28 @@ def _roster_module() -> Any:
     return None
 
 
+def _claims_module() -> Any:
+    """The ticket-claims skill's claims.py: beside this plugin's skills once installed, in _shared in the source."""
+    here = Path(__file__).resolve().parent.parent
+    for scripts in (here / "skills" / "ticket-claims" / "scripts",
+                    here.parent / "_shared" / "skills" / "ticket-claims" / "scripts"):
+        if (scripts / "claims.py").is_file():
+            if str(scripts) not in sys.path:
+                sys.path.insert(0, str(scripts))
+            import claims  # noqa: E402  (loaded by path: it ships in this plugin's ticket-claims skill)
+            return claims
+    return None
+
+
+def claims_where() -> Optional[Path]:
+    """The repository's claims folder, in the git common dir every worktree shares; None when git can't say."""
+    out = (_run(["git", "rev-parse", "--git-common-dir"]) or "").strip()
+    if not out:
+        return None
+    common = Path(out)
+    return (common if common.is_absolute() else Path.cwd() / common).resolve() / "crew-claims"
+
+
 def roster_line() -> Optional[str]:
     """The session-start line naming the roles that are off or replaced in this repository, if any."""
     try:
@@ -653,41 +679,45 @@ def worktrees_path() -> Path:
     return cache_path().with_name(WORKTREES_FILE)
 
 
-def merged_worktrees(repo: str, path: Path, now: float, prompt: bool) -> List[Tuple[str, str]]:
-    """[("#N", folder)] of the ticket worktrees whose branch has a merged PR, each named once per branch.
+def merged_worktrees(repo: str, path: Path, now: float, prompt: bool,
+                     claimed: Optional[Dict[str, int]] = None) -> Tuple[List[Tuple[str, str]], List[int]]:
+    """([("#N", folder)] of the ticket worktrees whose branch has a merged PR, each named once per branch,
+    [tickets among `claimed` ({branch: ticket}) whose branch has a merged PR]).
 
     The merged PR decides, not the card, which GitHub's own workflow may already have moved to Done. A prompt
     checks at most every DONE_INTERVAL seconds, asking about every branch not yet named in one query."""
+    claimed = claimed or {}
     state = _load(path)
     if state is None:
-        return []
+        return [], []
     entry = state.get(repo) if isinstance(state.get(repo), dict) else {}
     try:
         checked = float(entry.get("at", 0))
     except (TypeError, ValueError):
         checked = 0.0
     if prompt and 0 <= now - checked < DONE_INTERVAL:
-        return []
+        return [], []
     named = {str(k): str(v) for k, v in (entry.get("named") or {}).items()} if isinstance(entry.get("named"), dict) else {}
     worktrees = ticket_worktrees()
-    if not worktrees and repo not in state:
-        return []  # no ticket worktree here: nothing to ask, nothing to record
+    if not worktrees and not claimed and repo not in state:
+        return [], []  # no ticket worktree or claim here: nothing to ask, nothing to record
     named = {folder: branch for folder, branch in named.items() if (folder, branch) in {(p, b) for _, p, b in worktrees}}
     found: List[Tuple[str, str]] = []
     waiting = [(number, folder, branch) for number, folder, branch in worktrees if named.get(folder) != branch]
-    for start in range(0, len(waiting), WORKTREE_BATCH):
-        batch = waiting[start:start + WORKTREE_BATCH]
-        merged = merged_heads(repo, [branch for _, _, branch in batch])
-        for number, folder, branch in batch:
-            if branch in merged:
-                named[folder] = branch
-                found.append(("#" + number, folder))
+    asks = list(dict.fromkeys([branch for _, _, branch in waiting] + sorted(claimed)))
+    merged: Set[str] = set()
+    for start in range(0, len(asks), WORKTREE_BATCH):
+        merged |= merged_heads(repo, asks[start:start + WORKTREE_BATCH])
+    for number, folder, branch in waiting:
+        if branch in merged:
+            named[folder] = branch
+            found.append(("#" + number, folder))
     state[repo] = {"at": now, "named": dict(sorted(named.items()))}
     try:
         _save(path, state)
     except OSError:
         pass
-    return found
+    return found, sorted(ticket for branch, ticket in claimed.items() if branch in merged)
 
 
 def merged_heads(repo: str, branches: List[str]) -> Set[str]:
@@ -720,9 +750,25 @@ def board_checks(repo: str, board_id: str, board: str, now: float, prompt: bool)
     moved, failed, warned = move_merged_to_done(repo, board_id, done_path(), now, prompt=prompt)
     if moved or failed or warned:
         print(done_message(moved, failed, board, warned))
-    found = merged_worktrees(repo, worktrees_path(), now, prompt=prompt)
+    module, where, root = _claims_module(), claims_where(), repo_root()
+    held: List[Dict[str, Any]] = []
+    if module and where:
+        try:
+            if root:
+                module.seen(where, root, now=now)  # this session's claims stay fresh
+            held = module.all_claims(where)
+        except OSError:
+            held = []
+    claimed = {str(c["branch"]): int(c["ticket"]) for c in held if c.get("branch") and str(c.get("ticket")).isdigit()}
+    found, merged = merged_worktrees(repo, worktrees_path(), now, prompt=prompt, claimed=claimed)
     if found:
         print(worktree_message(found))
+    for ticket in merged:
+        try:
+            if module.release(where, ticket):
+                print("crew: released the claim on #%d: its PR was merged." % ticket)
+        except OSError:
+            pass  # the claims folder can't be written: the claim stays, and /crew:release can free it
 
 
 def cache_path() -> Path:

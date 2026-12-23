@@ -26,6 +26,9 @@ CREATE_BOARD = PLUGINS / "_shared" / "skills" / "board-setup" / "scripts" / "cre
 sys.path.insert(0, str(CREATE_BOARD.parent))
 import create_board  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "_shared" / "skills" / "ticket-claims" / "scripts"))
+import claims  # noqa: E402
+
 ROLE_PLUGINS = ("developer", "scrum-master", "designer", "qa", "devops", "code-reviewer")
 
 
@@ -92,6 +95,7 @@ class CrewContextHookTest(unittest.TestCase):
         self.worktrees = None  # what `git worktree list --porcelain` prints; None: git can't answer
         self.merged_heads = set()  # branches with a merged PR; None: GitHub can't answer
         self.merged_asks = []  # each query asking which ticket branches have a merged PR
+        self.common_dir = None  # what `git rev-parse --git-common-dir` prints; None: git can't answer
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -104,6 +108,8 @@ class CrewContextHookTest(unittest.TestCase):
             return self.repo_view
         if args[:3] == ["git", "worktree", "list"]:
             return self.worktrees
+        if args[:3] == ["git", "rev-parse", "--git-common-dir"]:
+            return None if self.common_dir is None else str(self.common_dir) + "\n"
         query = next((a[6:] for a in args if a.startswith("query=")), "")
         if args[:3] == ["gh", "api", "graphql"] and "headRefName" in query:
             self.merged_asks.append(query)
@@ -829,6 +835,94 @@ class CrewContextHookTest(unittest.TestCase):
         self.assertEqual(self._worktree_lines(self._session_start()), [])
         self.worktrees = "worktree /src/shop\nHEAD aaa\nbranch refs/heads/5-feat-thing\n"  # the main folder only
         self.assertEqual(self._worktree_lines(self._session_start(step=3600)), [])
+
+    def _claims(self):
+        self.common_dir = self.data / "git"
+        return self.common_dir / "crew-claims"
+
+    def test_the_sessions_folder_keeps_its_claims_fresh_on_every_prompt(self):
+        # #291: a claim not seen for 30 minutes may be taken over, so the session's own claims are kept fresh.
+        self._crew_board()
+        self.done_reply = self._done()
+        where = self._claims()
+        other = self.data / "other"
+        other.mkdir()
+        claims.take(where, 7, self.workdir, "7-x", now=self.now - 1000)
+        claims.take(where, 8, other, "8-x", now=self.now - 1000)
+        self._session_start()
+        self.assertEqual(claims.read(where, 7)["seen"], self.now)
+        self.assertEqual(claims.read(where, 8)["seen"], self.now - 1000)
+        self.event = "UserPromptSubmit"
+        self.now += 5
+        self._hook()
+        self.assertEqual(claims.read(where, 7)["seen"], self.now)
+
+    def test_a_claim_is_released_once_its_branch_has_a_merged_pr(self):
+        # Whoever moved the card to Done: the merged PR decides, as for worktrees.
+        self._crew_board()
+        self.done_reply = self._done()
+        where = self._claims()
+        worktree = self.data / "repo-7"  # held by another folder, such as the ticket's worktree
+        worktree.mkdir()
+        claims.take(where, 7, worktree, "7-x", now=self.now)
+        claims.take(where, 8, self.workdir, "8-y", now=self.now)
+        self.merged_heads = {"7-x"}
+        out = self._session_start()
+        self.assertIsNone(claims.read(where, 7))
+        self.assertIsNotNone(claims.read(where, 8))
+        self.assertIn("crew: released the claim on #7: its PR was merged.", out)
+        self.assertEqual(len(self.merged_asks), 1)
+        self.assertIn('headRefName:"8-y"', self.merged_asks[0])
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                     "a read-only folder needs POSIX permissions and a user who is not root")
+    def test_a_claims_folder_it_cannot_write_never_stalls_the_hook(self):
+        self._crew_board()
+        self.done_reply = self._done()
+        where = self._claims()
+        claims.take(where, 7, self.workdir, "7-x", now=self.now - 1000)
+        self.merged_heads = {"7-x"}
+        import time as clock
+        os.chmod(str(where), 0o555)
+        try:
+            began = clock.monotonic()
+            self._session_start()
+            took = clock.monotonic() - began
+        finally:
+            os.chmod(str(where), 0o755)
+        self.assertLess(took, 2 * claims.DENIED_WAIT + 2)
+        self.assertEqual(claims.read(where, 7)["seen"], self.now - 1000)
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                     "a read-only folder needs POSIX permissions and a user who is not root")
+    def test_a_merged_claim_it_cannot_release_never_stops_the_hook(self):
+        self._crew_board()
+        self.done_reply = self._done()
+        where = self._claims()
+        worktree = self.data / "repo-8"
+        worktree.mkdir()
+        claims.take(where, 8, worktree, "8-x", now=self.now)  # not this session's: seen writes nothing
+        self.merged_heads = {"8-x"}
+        os.chmod(str(where), 0o555)
+        try:
+            out = self._session_start()
+        finally:
+            os.chmod(str(where), 0o755)
+        self.assertNotIn("released the claim on #8", out)
+        self.assertIsNotNone(claims.read(where, 8))
+
+    def test_a_claim_stays_when_github_cannot_answer_or_git_cannot_say_where_claims_are(self):
+        self._crew_board()
+        self.done_reply = self._done()
+        where = self._claims()
+        claims.take(where, 7, self.workdir, "7-x", now=self.now)
+        self.merged_heads = None
+        self._session_start()
+        self.assertIsNotNone(claims.read(where, 7))
+        self.common_dir = None
+        self.merged_heads = {"7-x"}
+        self._session_start(step=3600)
+        self.assertIsNotNone(claims.read(where, 7))
 
     def test_a_ticket_moved_after_its_merge_stays_where_the_captain_put_it(self):
         # #12 was merged, then reopened and moved to In progress: its Status is newer than the merge.

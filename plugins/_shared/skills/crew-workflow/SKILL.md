@@ -4,7 +4,7 @@ description: Runs ticket work through the crew where the GitHub Projects board h
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.11.0"
+  version: "0.12.0"
 ---
 
 # Crew workflow
@@ -73,6 +73,13 @@ Without either line, this skill does not apply.
    merged into the default branch, pull it and start the dependent one. A PR
    whose base is not the default branch is never shipped, reviewed, accepted or
    counted as done: its merge would land in a dead branch.
+10. **One session per ticket.** `/developer:start #N` claims the ticket for
+   the folder it is worked in (the `ticket-claims` skill), so several sessions,
+   each in its own worktree, never work the same one. A ticket claimed by
+   another folder is another session's work: report which folder and when it
+   was last seen, and pick another ticket. Take over a stale claim
+   (`--take-over`), or free one with `/crew:release #N`, only when the
+   Captain asks.
 
 When you stop, report the ticket link, the PR link, the column the card is in,
 and what the Captain decides next.
@@ -189,6 +196,8 @@ the general member.
 - Sprint planning: `/scrum-master:plan-sprint`.
 - New project board: `/crew:create-board`, only when the Captain asks
   for one.
+- A ticket's claim left behind by a session that is gone:
+  `/crew:release #N`, only when the Captain asks.
 - This repository's crew: `/crew:roster` shows it, `/crew:use`,
   `/crew:add-member` and `/crew:remove-member` change it, only when the Captain asks (see Roster).
 

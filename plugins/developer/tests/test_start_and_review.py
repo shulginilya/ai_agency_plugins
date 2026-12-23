@@ -21,6 +21,9 @@ sys.path.insert(0, str(SCRIPTS))
 import review_findings  # noqa: E402
 import start_ticket  # noqa: E402
 
+sys.path.insert(0, str(SHARED / "skills" / "ticket-claims" / "scripts"))
+import claims  # noqa: E402
+
 BRANCH = "7-feat-thing"
 MAIN_FOLDER = '[ "$(git rev-parse --path-format=absolute --git-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ]'
 
@@ -583,6 +586,139 @@ class WorktreeTest(StartCase):
         self.assertEqual(self.moves, [])
 
 
+class ClaimTest(StartCase):
+    """#291: start claims the ticket for the folder it is worked in, so two sessions never work the same one."""
+
+    def where(self):
+        return self.repo / ".git" / "crew-claims"
+
+    def holder(self):
+        claim = claims.read(self.where(), 7)
+        return claim and claim["holder"]
+
+    def other(self, name="other"):
+        folder = self.repo.parent / name
+        folder.mkdir()
+        return folder
+
+    def test_start_claims_the_ticket_for_its_folder_and_its_own_claim_never_stops_it(self):
+        code, _, err = self.start()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.holder(), str(self.repo.resolve()))
+        self.assertEqual(claims.read(self.where(), 7)["branch"], BRANCH)
+        self.column = "In progress"
+        self.assertEqual(self.start()[0], 0)
+
+    def test_a_ticket_another_folder_holds_is_refused_and_nothing_changes(self):
+        other = self.other()
+        claims.take(self.where(), 7, other, BRANCH)
+        self.unchanged(*self.start()[::2], why="claimed by %s" % other.resolve())
+        self.assertEqual(self.holder(), str(other.resolve()))
+        self.unchanged(*self.start("--take-over")[::2], why="another session is working on it")
+
+    def test_a_stale_claim_is_taken_only_with_take_over_and_names_the_old_holder(self):
+        other = self.other()
+        claims.take(self.where(), 7, other, BRANCH, now=start_ticket.time.time() - claims.STALE - 10)
+        self.unchanged(*self.start()[::2], why="--take-over")
+        code, out, err = self.start("--take-over")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Took over the claim on #7 from %s" % other.resolve(), out)
+        self.assertEqual(self.holder(), str(self.repo.resolve()))
+
+    def test_a_claim_whose_folder_is_gone_is_taken_and_named(self):
+        other = self.other()
+        claims.take(self.where(), 7, other, BRANCH)
+        other.rmdir()
+        code, out, err = self.start()
+        self.assertEqual(code, 0, err)
+        self.assertIn("Took over the claim on #7 from %s" % other.resolve(), out)
+
+    def test_a_refusal_after_the_claim_gives_it_back(self):
+        git(self.repo, "checkout", "-qb", "5-feat-other")
+        (self.repo / "c.txt").write_text("c\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "other")
+        git(self.repo, "checkout", "-qb", BRANCH)
+        git(self.repo, "checkout", "-q", "main")
+        code, _, err = self.start()
+        self.assertEqual(code, 1, err)
+        self.assertIn("5-feat-other", err)
+        self.assertIsNone(claims.read(self.where(), 7))
+
+    def test_a_refusal_keeps_a_claim_the_folder_already_held(self):
+        claims.take(self.where(), 7, self.repo, BRANCH)
+        self.state = "CLOSED"  # refused before the claim step
+        self.assertEqual(self.start()[0], 1)
+        self.state = "OPEN"
+        (self.repo / "new.txt").write_text("x\n", encoding="utf-8")
+        git(self.repo, "branch", BRANCH)
+        wt = self.repo.parent / "wt"
+        git(self.repo, "worktree", "add", "-q", str(wt), BRANCH)  # refused after the claim step
+        self.assertEqual(self.start()[0], 1)
+        self.assertEqual(self.holder(), str(self.repo.resolve()))
+
+    def test_a_worktree_another_start_is_making_is_refused_and_its_claim_kept(self):
+        coming = self.repo.parent / "repo-7"
+        claims.take(self.where(), 7, coming, BRANCH, run="other", pending=True)
+        self.unchanged(*self.start()[::2], why="claimed by %s" % coming.resolve())
+        self.unchanged(*self.start("--worktree")[::2], why="claimed by %s" % coming.resolve())
+        self.assertEqual(claims.read(self.where(), 7)["run"], "other")
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                     "a read-only folder needs POSIX permissions and a user who is not root")
+    def test_a_claims_folder_it_cannot_write_stops_start_with_exit_2(self):
+        self.where().mkdir()
+        os.chmod(str(self.where()), 0o555)
+        self.addCleanup(os.chmod, str(self.where()), 0o755)
+        code, _, err = self.start()
+        self.assertEqual(code, 2, err)
+        self.assertIn("could not claim #7", err)
+        self.assertEqual(self.moves, [])
+
+    def test_a_refusal_after_a_take_over_puts_the_old_claim_back(self):
+        other = self.other()
+        claims.take(self.where(), 7, other, BRANCH, now=start_ticket.time.time() - claims.STALE - 10, run="old")
+        before = claims.read(self.where(), 7)
+        git(self.repo, "checkout", "-qb", "5-feat-other")
+        (self.repo / "c.txt").write_text("c\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "other")
+        git(self.repo, "checkout", "-qb", BRANCH)
+        git(self.repo, "checkout", "-q", "main")
+        code, _, err = self.start("--take-over")
+        self.assertEqual(code, 1, err)
+        self.assertEqual(claims.read(self.where(), 7), before)
+
+    def test_worktree_claims_the_ticket_for_its_new_folder(self):
+        making = []
+        real = start_ticket.new_worktree
+
+        def watched(*args):
+            making.append(claims.read(self.where(), 7).get("pending"))  # while the folder is being made
+            return real(*args)
+
+        start_ticket.new_worktree = watched
+        self.addCleanup(setattr, start_ticket, "new_worktree", real)
+        code, _, err = self.start("--worktree")
+        self.assertEqual(making, [True])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.holder(), str((self.repo.parent / "repo-7").resolve()))
+        self.assertNotIn("pending", claims.read(self.where(), 7))  # settled once the folder exists
+
+    def test_a_linked_worktree_claims_it_for_itself_and_the_main_folder_is_then_refused(self):
+        wt = self.repo.parent / "wt"
+        git(self.repo, "worktree", "add", "-q", "--detach", str(wt))
+        os.chdir(str(wt))
+        self.assertEqual(self.start()[0], 0)
+        self.assertEqual(self.holder(), str(wt.resolve()))
+        os.chdir(str(self.repo))
+        self.moves = []
+        code, _, err = self.start()
+        self.assertEqual(code, 1)
+        self.assertIn("claimed by %s" % wt.resolve(), err)
+        self.assertEqual(self.moves, [])
+
+
 def review(verdict=None, commit="abc", body="", state="COMMENTED", at="2026-12-20T10:00:00Z", url="https://r/1",
            kind="code-review", user="captain"):
     if verdict:
@@ -770,6 +906,17 @@ class CommandTest(unittest.TestCase):
         text = self.text("start")
         self.assertIn("--worktree", text)
         self.assertIn("herdr worktree open", text)
+
+    def test_start_says_when_a_claim_may_be_taken_over(self):
+        text = " ".join(self.text("start").split())
+        self.assertIn("--take-over", text)
+        self.assertIn("only when the Captain asks", text)
+
+    def test_both_developers_carry_the_ticket_claims_skill(self):
+        root = PLUGIN.parent
+        for plugin in ("developer", "typescript-developer", "crew"):
+            manifest = json.loads((root / plugin / "plugin.json").read_text(encoding="utf-8"))
+            self.assertIn("ticket-claims", manifest["shared_skills"], plugin)
 
     def test_the_crew_workflow_starts_tickets_and_answers_reviews_with_them(self):
         text = (SHARED / "skills" / "crew-workflow" / "SKILL.md").read_text(encoding="utf-8")

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Start a ticket: its branch, from the up-to-date default branch, and its card in In progress.
 
-    start_ticket.py --issue N [--worktree] [--project B] [--default BRANCH] [--remote origin]
+    start_ticket.py --issue N [--worktree] [--take-over] [--project B] [--default BRANCH] [--remote origin]
 
 Where the branch goes:
 
@@ -18,6 +18,8 @@ It changes nothing, and says why on stderr, when:
 
 * the folder it works in has uncommitted changes to tracked files (untracked ones stay as they are);
 * the ticket is not open;
+* another folder holds the ticket's claim (the ticket-claims skill): live, or stale without
+  --take-over. A claim whose folder is gone is taken, and so is a stale one with --take-over;
 * its card is on no board, on several and --project does not name one, or in a column other
   than Ready or In progress;
 * the default branch cannot be fast-forwarded to the remote's;
@@ -27,7 +29,8 @@ It changes nothing, and says why on stderr, when:
   or git still lists a worktree there whose folder is gone (git worktree prune clears it);
 * git cannot check out the ticket's branch, such as when an untracked file is in the way.
 
-Then it moves a Ready card to In progress and prints what it did. The branch is never made from
+It takes the ticket's claim for the folder the ticket is worked in before it changes anything, and
+gives it back when it then refuses. Then it moves a Ready card to In progress and prints what it did. The branch is never made from
 another ticket's branch. Exit status: 0 started, 1 refused, 2 it could not run.
 
 Standard library plus git, gh and the ticket-management skill's board.py.
@@ -40,12 +43,17 @@ import json
 import re
 import subprocess
 import sys
+import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import ship_check  # noqa: E402
+
+sys.path.insert(0, str(HERE.parent.parent / "ticket-claims" / "scripts"))
+import claims  # noqa: E402  (the ticket-claims skill, which ships beside this one)
 
 BOARD = HERE.parent.parent / "ticket-management" / "scripts" / "board.py"
 STARTABLE = ("Ready", "In progress")
@@ -244,9 +252,8 @@ def in_linked_worktree(name: str, default: str, remote: str) -> List[str]:
     return ["Created %s from %s/%s in this worktree %s." % (name, remote, default, here)]
 
 
-def new_worktree(number: int, name: str, default: str, remote: str) -> List[str]:
-    """The ticket's own worktree beside the main folder, ../<folder>-<N>, made or reused: from a linked worktree
-    too, which keeps its own ticket."""
+def worktree_path(number: int) -> Path:
+    """The ticket's own worktree, ../<main folder>-<N>: from a linked worktree too, which keeps its own ticket."""
     known = worktrees()
     if not known:
         raise ship_check.CheckError("git lists no worktree")
@@ -255,7 +262,13 @@ def new_worktree(number: int, name: str, default: str, remote: str) -> List[str]
         raise Refused("this repository is bare (%s), so there is no main folder to put ../<folder>-<N> beside: "
                       "make the ticket's worktree with git worktree add or herdr, and run start there without "
                       "--worktree" % top)
-    path = top.parent / ("%s-%d" % (top.name, number))
+    return top.parent / ("%s-%d" % (top.name, number))
+
+
+def new_worktree(number: int, name: str, default: str, remote: str) -> List[str]:
+    """The ticket's own worktree beside the main folder, made or reused."""
+    known = worktrees()
+    path = worktree_path(number)
     opened = 'Open it in herdr with: herdr worktree open --path "%s"' % path
     if not path.exists() and path.resolve() in known:
         raise Refused("%s is a worktree git still knows, but its folder is gone: run git worktree prune, then "
@@ -287,7 +300,8 @@ def new_worktree(number: int, name: str, default: str, remote: str) -> List[str]
     return ["Made the worktree %s on %s, from %s/%s." % (path, name, remote, default), opened]
 
 
-def start(number: int, project: Optional[int], default: str, remote: str, worktree: bool = False) -> List[str]:
+def start(number: int, project: Optional[int], default: str, remote: str, worktree: bool = False,
+          take_over: bool = False) -> List[str]:
     """Start the ticket; the lines that say what was done."""
     own = linked()
     if not worktree:  # --worktree leaves this folder as it is, changes included
@@ -299,12 +313,37 @@ def start(number: int, project: Optional[int], default: str, remote: str, worktr
         raise Refused("#%d is %s" % (number, state.lower() or "not found"))
     found = card(number, project)
     name = board("branch", "--issue", str(number))["branch"]
+    holder = worktree_path(number) if worktree else Path(git("rev-parse", "--show-toplevel").stdout.strip())
+    holder = holder.resolve()
+    try:
+        where = claims.claims_dir()
+    except RuntimeError as exc:
+        raise ship_check.CheckError(str(exc))
+    run = uuid.uuid4().hex  # this attempt: a give-back frees only the claim this run made
+    try:  # the claim before anything changes: of two sessions starting #N, one gets it
+        replaced = claims.take(where, number, holder, name, now=time.time(), take_over=take_over, run=run,
+                               pending=worktree)
+    except claims.Held as exc:
+        raise Refused(str(exc))
+    except OSError as exc:
+        raise ship_check.CheckError("could not claim #%d in %s: %s" % (number, where, exc))
+    try:
+        if worktree:
+            lines = new_worktree(number, name, default, remote)
+        elif own:
+            lines = in_linked_worktree(name, default, remote)
+        else:
+            lines = in_main_folder(name, default, remote)
+    except (Refused, ship_check.CheckError):
+        claims.give_back(where, number, run, replaced)  # this run's take undone; one held before stays
+        raise
     if worktree:
-        lines = new_worktree(number, name, default, remote)
-    elif own:
-        lines = in_linked_worktree(name, default, remote)
-    else:
-        lines = in_main_folder(name, default, remote)
+        claims.settle(where, number, run)  # its folder exists now
+    if replaced:
+        lines.insert(0, "Took over the claim on #%d from %s, last seen %s." % (
+            number, replaced.get("holder") or "an unknown folder",
+            time.strftime("%Y-%m-%d %H:%M", time.localtime(float(replaced.get("seen") or 0)))))
+    lines.append("#%d is claimed for %s: no other session can start it." % (number, holder))
     if found["status"] == "Ready":
         board("move", "--project", str(found["number"]), "--issue", str(number), "--status", "In progress")
         lines.append("Moved #%d from Ready to In progress on board %d." % (number, found["number"]))
@@ -318,13 +357,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--issue", type=int, required=True)
     parser.add_argument("--worktree", action="store_true",
                         help="work the ticket in its own worktree, ../<main folder>-<N>")
+    parser.add_argument("--take-over", action="store_true",
+                        help="take a claim no session has touched for 30 minutes; only when the Captain asks")
     parser.add_argument("--project", type=int, help="the board, when the ticket is on several")
     parser.add_argument("--default", help="the default branch; default: asked of gh")
     parser.add_argument("--remote", default="origin")
     args = parser.parse_args(argv)
     try:
         default = args.default or ship_check.default_branch()
-        lines = start(args.issue, args.project, default, args.remote, args.worktree)
+        lines = start(args.issue, args.project, default, args.remote, args.worktree, args.take_over)
     except Refused as exc:
         print("start: %s. Nothing was changed." % exc, file=sys.stderr)
         return 1
