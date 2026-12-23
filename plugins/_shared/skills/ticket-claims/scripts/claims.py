@@ -28,7 +28,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Union
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 STALE = 30 * 60  # seconds without a sign of life before a claim may be taken over
 FOLDER = "crew-claims"
@@ -76,7 +76,8 @@ def read(where: PathLike, number: int) -> Optional[Dict[str, Any]]:
 
 
 def read_file(path: Path, number: int) -> Optional[Dict[str, Any]]:
-    """The claim in this file, as read() gives it."""
+    """The claim in this file, as read() gives it. Its ticket is the file's, whatever a hand-edited file says, so
+    every reader and writer (the lock, the file written) agrees on it."""
     try:
         text = path.read_text(encoding="utf-8")
         stamp = path.stat().st_mtime
@@ -85,7 +86,7 @@ def read_file(path: Path, number: int) -> Optional[Dict[str, Any]]:
     try:
         claim = json.loads(text)
         if isinstance(claim, dict):
-            return claim
+            return dict(claim, ticket=number)
     except ValueError:
         pass
     return {"ticket": number, "holder": "", "branch": "", "taken": stamp, "seen": stamp}
@@ -307,7 +308,7 @@ def give_back(where: PathLike, number: int, run: str, replaced: Optional[Dict[st
 
 
 def all_claims(where: PathLike) -> List[Dict[str, Any]]:
-    """Every claim, in ticket order."""
+    """Every claim, in ticket order; its ticket is the file's, whatever a hand-edited file says."""
     found = []
     try:
         names = os.listdir(str(where))
@@ -318,8 +319,8 @@ def all_claims(where: PathLike) -> List[Dict[str, Any]]:
         if stem.isdigit():
             claim = read(where, int(stem))
             if claim:
-                found.append(claim)
-    return sorted(found, key=lambda c: int(c.get("ticket") or 0))
+                found.append(dict(claim, ticket=int(stem)))
+    return sorted(found, key=lambda c: c["ticket"])
 
 
 def seen(where: PathLike, holder: PathLike, now: Optional[float] = None) -> List[int]:
@@ -339,12 +340,104 @@ def seen(where: PathLike, holder: PathLike, now: Optional[float] = None) -> List
     return done
 
 
+# Who works on what (#294): read-only.
+INFO_QUERY = ("query($owner:String!,$name:String!){repository(owner:$owner,name:$name){%s}}")
+INFO_ISSUE = ("i%d: issue(number:%d){title projectItems(first:10){nodes{fieldValueByName(name:\"Status\")"
+              "{... on ProjectV2ItemFieldSingleSelectValue{name}}}}}")
+
+
+def issue_info(numbers: List[int]) -> Dict[int, Tuple[str, str]]:
+    """{ticket: (title, its column on each board)} from one GitHub query; {} when GitHub can't answer. A reply
+    with errors still counts for the tickets it carries: gh exits 1 on any error, even with data."""
+    if not numbers:
+        return {}
+    query = INFO_QUERY % " ".join(INFO_ISSUE % (n, n) for n in numbers)
+    try:
+        done = subprocess.run(["gh", "api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f",
+                               "query=" + query], capture_output=True, text=True, timeout=20, check=False)
+        data = json.loads(done.stdout or "null")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    found: Dict[int, Tuple[str, str]] = {}
+    repo = ((data or {}).get("data") or {}).get("repository") if isinstance(data, dict) else None
+    for number in numbers:
+        issue = (repo or {}).get("i%d" % number) if isinstance(repo, dict) else None
+        if not isinstance(issue, dict):
+            continue
+        columns = []
+        for item in ((issue.get("projectItems") or {}).get("nodes") or []):
+            name = ((item or {}).get("fieldValueByName") or {}).get("name") if isinstance(item, dict) else None
+            if isinstance(name, str) and name not in columns:
+                columns.append(name)
+        found[number] = (str(issue.get("title") or "?"), ", ".join(columns) or "no board")
+    return found
+
+
+def ticket_worktrees(cwd: Optional[PathLike] = None) -> List[Tuple[int, str, str]]:
+    """[(ticket, folder, branch)] of the linked worktrees on a ticket's branch, <N>-...; never the main folder."""
+    done = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=None if cwd is None else str(cwd),
+                          capture_output=True, text=True, check=False)
+    found = []
+    for block in done.stdout.strip().split("\n\n")[1:] if done.returncode == 0 else []:
+        lines = block.splitlines()
+        path = next((line[len("worktree "):] for line in lines if line.startswith("worktree ")), "")
+        branch = next((line[len("branch refs/heads/"):] for line in lines if line.startswith("branch refs/heads/")), "")
+        number = branch.split("-", 1)[0]
+        if path and number.isdigit() and "-" in branch:
+            found.append((int(number), str(Path(path).resolve()), branch))
+    return found
+
+
+def _ago(seconds: float) -> str:
+    seconds = max(0.0, seconds)
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return "%d min ago" % (seconds // 60)
+    if seconds < 86400:
+        return "%d h ago" % (seconds // 3600)
+    return "%d days ago" % (seconds // 86400)
+
+
+def _cell(text: Any) -> str:
+    return " ".join(str(text).split()).replace("|", "\\|")
+
+
+def status_text(found: List[Dict[str, Any]], worktrees: List[Tuple[int, str, str]],
+                info: Dict[int, Tuple[str, str]], now: float) -> str:
+    """The claims as a table, then the ticket worktrees no claim holds."""
+    if not found:
+        lines = ["No ticket is claimed."]
+    else:
+        lines = ["| Ticket | Title | Column | Folder | Branch | Last seen |", "| --- | --- | --- | --- | --- | --- |"]
+        for claim in found:
+            number = int(claim.get("ticket") or 0)
+            title, column = info.get(number, ("?", "?"))
+            try:
+                age = now - float(claim.get("seen") or 0)
+            except (TypeError, ValueError):
+                age = now  # a "last seen" that is no time: never seen
+            holder = str(claim.get("holder") or "")
+            gone = bool(holder) and not claim.get("pending") and not Path(holder).exists()
+            seen = _ago(age) + (" (stale)" if age >= STALE else "") + (" (folder gone)" if gone else "")
+            lines.append("| #%d | %s | %s | %s | %s | %s |" % (
+                number, _cell(title), _cell(column), _cell(claim.get("holder") or "?"),
+                _cell(claim.get("branch") or "none"), seen))
+    held = {str(c.get("holder") or "") for c in found}
+    loose = [w for w in worktrees if w[1] not in held]
+    if loose:
+        lines += ["", "Unclaimed ticket worktrees:"]
+        lines += ["- #%d: %s (%s)" % (number, path, branch) for number, path, branch in loose]
+    return "\n".join(lines)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="action", required=True)
     free = sub.add_parser("release", help="free a ticket, whoever holds it")
     free.add_argument("--issue", type=int, required=True)
     sub.add_parser("list", help="every claim, as JSON")
+    sub.add_parser("status", help="who works on which ticket, as a table; changes nothing")
     args = parser.parse_args(argv)
     try:
         where = claims_dir()
@@ -353,6 +446,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
     if args.action == "list":
         print(json.dumps({"claims": all_claims(where)}, indent=2, sort_keys=True))
+        return 0
+    if args.action == "status":
+        found = all_claims(where)
+        worktrees = ticket_worktrees()
+        numbers = sorted({int(c["ticket"]) for c in found if str(c.get("ticket", "")).isdigit()})
+        print(status_text(found, worktrees, issue_info(numbers), time.time()))
         return 0
     old = release(where, args.issue)
     if old is None:

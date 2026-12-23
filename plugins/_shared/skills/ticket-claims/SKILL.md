@@ -4,7 +4,7 @@ description: Keeps two sessions off the same ticket - each ticket a session work
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.2.0"
+  version: "0.3.0"
 ---
 
 # Ticket claims
@@ -15,6 +15,8 @@ they never work the same one.
 ```bash
 python scripts/claims.py release --issue N   # free a ticket, whoever holds it; says whose it was
 python scripts/claims.py list                # every claim, as JSON
+python scripts/claims.py status              # who works on what: a table, stale claims and gone folders marked, then the
+                                             # ticket worktrees no claim holds; changes nothing
 ```
 
 ## How a claim works

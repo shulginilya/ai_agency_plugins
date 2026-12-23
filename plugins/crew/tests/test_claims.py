@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -502,6 +503,209 @@ class ClaimsTest(unittest.TestCase):
         finally:
             os.chdir(cwd)
 
+
+
+class StatusTest(unittest.TestCase):
+    """#294: who works on which ticket, read-only."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.repo = self.root / "repo"
+        git(self.root, "init", "-q", "-b", "main", str(self.repo))
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first")
+        self.where = claims.claims_dir(self.repo)
+
+    def worktree(self, branch):
+        folder = self.root / ("repo-" + branch.split("-", 1)[0] if branch[0].isdigit() else "repo-" + branch)
+        git(self.repo, "worktree", "add", "-q", "-b", branch, str(folder))
+        return folder
+
+    def status(self, info=None, now=NOW):
+        out, err = io.StringIO(), io.StringIO()
+        cwd = os.getcwd()
+        os.chdir(str(self.repo))
+        try:
+            with mock.patch.object(claims, "issue_info", return_value={} if info is None else info), \
+                    mock.patch.object(claims.time, "time", return_value=now), redirect_stdout(out), redirect_stderr(err):
+                code = claims.main(["status"])
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(code, 0, err.getvalue())
+        return out.getvalue()
+
+    def row(self, out, number):
+        return next(line for line in out.splitlines() if line.startswith("| #%d " % number))
+
+    def test_each_claimed_ticket_is_listed_with_title_column_folder_branch_and_last_seen(self):
+        seven, eight = self.worktree("7-feat-x"), self.worktree("8-fix-y")
+        claims.take(self.where, 7, seven, "7-feat-x", now=NOW - 120)
+        claims.take(self.where, 8, eight, "8-fix-y", now=NOW - 5)
+        out = self.status({7: ("Add the thing", "In progress"), 8: ("Fix | the bug", "In review")})
+        seven_row, eight_row = self.row(out, 7), self.row(out, 8)
+        for part in ("Add the thing", "In progress", str(seven), "7-feat-x", "2 min ago"):
+            self.assertIn(part, seven_row)
+        for part in ("Fix \\| the bug", "In review", str(eight), "8-fix-y", "just now"):
+            self.assertIn(part, eight_row)
+        self.assertLess(out.index("| #7 "), out.index("| #8 "))
+
+    def test_a_claim_not_seen_for_30_minutes_is_marked_stale(self):
+        seven, eight = self.worktree("7-feat-x"), self.worktree("8-fix-y")
+        claims.take(self.where, 7, seven, "7-feat-x", now=NOW - claims.STALE)
+        claims.take(self.where, 8, eight, "8-fix-y", now=NOW - claims.STALE + 60)
+        out = self.status()
+        self.assertIn("stale", self.row(out, 7))
+        self.assertNotIn("stale", self.row(out, 8))
+        self.assertIn("30 min ago", self.row(out, 7))
+
+    def test_a_ticket_worktree_no_claim_holds_is_listed_as_unclaimed(self):
+        seven, nine = self.worktree("7-feat-x"), self.worktree("9-chore-z")
+        self.worktree("spike")  # not a ticket's branch
+        git(self.repo, "checkout", "-q", "-b", "5-main-work")  # the main folder, even on a ticket's branch
+        claims.take(self.where, 7, seven, "7-feat-x", now=NOW)
+        out = self.status()
+        unclaimed = out[out.index("Unclaimed"):]
+        self.assertIn("#9", unclaimed)
+        self.assertIn(str(nine), unclaimed)
+        self.assertIn("9-chore-z", unclaimed)
+        self.assertNotIn("#7", unclaimed)
+        self.assertNotIn(str(self.repo) + " ", unclaimed)
+        self.assertNotIn("(spike)", unclaimed)
+        self.assertNotIn("#5", unclaimed)
+
+    def test_with_nothing_claimed_it_says_so(self):
+        out = self.status()
+        self.assertIn("No ticket is claimed", out)
+        self.assertNotIn("Unclaimed", out)
+
+    def test_without_an_answer_from_github_the_claims_are_still_listed_with_a_question_mark(self):
+        seven = self.worktree("7-feat-x")
+        claims.take(self.where, 7, seven, "7-feat-x", now=NOW)
+        row = self.row(self.status({}), 7)
+        self.assertEqual([cell.strip() for cell in row.strip("|").split("|")][1:3], ["?", "?"])
+        self.assertIn(str(seven), row)
+
+    def test_it_changes_no_claim_file_worktree_or_card(self):
+        seven, eight = self.worktree("7-feat-x"), self.worktree("8-fix-y")
+        claims.take(self.where, 7, seven, "7-feat-x", now=NOW - claims.STALE * 3)
+        claims.take(self.where, 8, eight, "8-fix-y", now=NOW)
+        git(self.repo, "worktree", "add", "-q", "-b", "9-gone", str(self.root / "repo-9"))
+        import shutil
+        shutil.rmtree(str(self.root / "repo-9"))  # a worktree whose folder is gone: prune would drop it
+        files = lambda: {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.where.iterdir()}
+        trees = lambda: git(self.repo, "worktree", "list", "--porcelain")
+        before, listed = files(), trees()
+        sent = []
+
+        def run(args, **kwargs):
+            if args[:1] == ["gh"]:
+                sent.append(args)
+                return subprocess.CompletedProcess(args, 1, "", "offline")
+            return real(args, **kwargs)
+
+        real = subprocess.run
+        out, cwd = io.StringIO(), os.getcwd()
+        os.chdir(str(self.repo))
+        try:
+            with mock.patch.object(claims.subprocess, "run", run), redirect_stdout(out):
+                self.assertEqual(claims.main(["status"]), 0)
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(files(), before)
+        self.assertEqual(trees(), listed)
+        self.assertEqual(len(sent), 1)  # cards: one read query, never a mutation
+        query = next(a for a in sent[0] if a.startswith("query="))
+        self.assertTrue(query.startswith("query=query("), query[:40])
+        self.assertNotIn("mutation", query)
+
+    def test_a_claim_whose_folder_is_gone_is_marked(self):
+        seven, eight = self.worktree("7-feat-x"), self.root / "gone-8"
+        claims.take(self.where, 7, seven, "7-feat-x", now=NOW)
+        claims.take(self.where, 8, eight, "8-fix-y", now=NOW)  # its folder was never made, or was removed
+        claims.take(self.where, 9, self.root / "coming-9", "9-z", now=NOW, run="A", pending=True)
+        out = self.status()
+        self.assertIn("folder gone", self.row(out, 8))
+        self.assertNotIn("folder gone", self.row(out, 7))
+        self.assertNotIn("folder gone", self.row(out, 9))  # start --worktree is still making it
+
+    def test_a_hand_edited_claim_shows_its_files_ticket_and_never_crashes(self):
+        self.where.mkdir(parents=True, exist_ok=True)
+        (self.where / "8.json").write_text(json.dumps({"holder": str(self.repo)}), encoding="utf-8")
+        (self.where / "9.json").write_text(json.dumps({"ticket": 4, "holder": str(self.repo), "seen": "x"}),
+                                           encoding="utf-8")
+        self.assertEqual([c["ticket"] for c in claims.all_claims(self.where)], [8, 9])
+        out = self.status()
+        self.assertNotIn("| #0 ", out)
+        self.assertNotIn("| #4 ", out)
+        self.assertIn("stale", self.row(out, 9))  # a "last seen" that is no time counts as never seen
+        self.assertIn("stale", self.row(out, 8))
+
+    def test_seen_on_a_hand_edited_claim_writes_only_its_own_file(self):
+        # #300 review: a claim's ticket is its file's, for every reader and writer, so seen() never writes
+        # one ticket's claim into another's file.
+        other = self.root / "other"
+        other.mkdir()
+        claims.take(self.where, 4, other, "4-theirs", now=NOW)
+        theirs = (self.where / "4.json").read_bytes()
+        (self.where / "9.json").write_text(json.dumps({"ticket": 4, "holder": str(self.repo), "seen": NOW}),
+                                           encoding="utf-8")
+        self.assertEqual(claims.read(self.where, 9)["ticket"], 9)
+        self.assertEqual(claims.seen(self.where, self.repo, now=NOW + 60), [9])
+        self.assertEqual((self.where / "4.json").read_bytes(), theirs)
+        self.assertEqual(claims.read(self.where, 9)["seen"], NOW + 60)
+
+    def test_titles_and_columns_come_from_one_github_query(self):
+        reply = {"data": {"repository": {
+            "i7": {"title": "Add the thing", "projectItems": {"nodes": [
+                {"fieldValueByName": {"name": "In progress"}}, {"fieldValueByName": None},
+                {"fieldValueByName": {"name": "In progress"}}]}},
+            "i8": {"title": "Fix", "projectItems": {"nodes": []}},
+            "i9": None}}}
+        calls = []
+
+        def run(args, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, json.dumps(reply), "")
+
+        with mock.patch.object(claims.subprocess, "run", run):
+            info = claims.issue_info([7, 8, 9])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:3], ["gh", "api", "graphql"])
+        query = next(a for a in calls[0] if a.startswith("query="))
+        for number in (7, 8, 9):
+            self.assertIn("i%d: issue(number:%d)" % (number, number), query)
+        self.assertEqual(info, {7: ("Add the thing", "In progress"), 8: ("Fix", "no board")})
+        for failure in (OSError("no gh"), subprocess.CompletedProcess([], 1, "", "boom"),
+                        subprocess.CompletedProcess([], 0, "not json", "")):
+            effect = {"side_effect": failure} if isinstance(failure, Exception) else {"return_value": failure}
+            with mock.patch.object(claims.subprocess, "run", **effect):
+                self.assertEqual(claims.issue_info([7]), {})
+        self.assertEqual(claims.issue_info([]), {})
+
+    def test_a_reply_with_errors_keeps_the_tickets_that_came_back(self):
+        # gh exits 1 whenever the reply has errors, even when it carries data for the other tickets.
+        reply = {"data": {"repository": {"i7": {"title": "Add the thing", "projectItems": {"nodes": [
+                     {"fieldValueByName": {"name": "In review"}}]}}, "i8": None}},
+                 "errors": [{"type": "NOT_FOUND", "path": ["repository", "i8"],
+                             "message": "Could not resolve to an Issue with the number of 8."}]}
+        done = subprocess.CompletedProcess([], 1, json.dumps(reply), "gh: Could not resolve to an Issue")
+        with mock.patch.object(claims.subprocess, "run", return_value=done):
+            self.assertEqual(claims.issue_info([7, 8]), {7: ("Add the thing", "In review")})
+        for empty in ({"errors": [{"message": "Bad credentials"}]}, {"data": None}):
+            done = subprocess.CompletedProcess([], 1, json.dumps(empty), "")
+            with mock.patch.object(claims.subprocess, "run", return_value=done):
+                self.assertEqual(claims.issue_info([7]), {})
+
+
+class StatusCommandTest(unittest.TestCase):
+    def test_crew_status_runs_the_claims_script_and_changes_nothing(self):
+        crew = Path(__file__).resolve().parent.parent
+        text = " ".join((crew / "commands" / "status.md").read_text(encoding="utf-8").split())
+        self.assertIn("python {{PLUGIN_ROOT}}/skills/ticket-claims/scripts/claims.py status", text)
+        self.assertIn("changes nothing", text.lower())
+        self.assertIn("/crew:release #N", text)
+        self.assertIn("folder gone", text)
 
 
 class ReleaseCommandTest(unittest.TestCase):
