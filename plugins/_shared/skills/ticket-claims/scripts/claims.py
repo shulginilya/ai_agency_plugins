@@ -346,14 +346,15 @@ INFO_ISSUE = ("i%d: issue(number:%d){title projectItems(first:10){nodes{fieldVal
 
 
 def issue_info(numbers: List[int]) -> Dict[int, Tuple[str, str]]:
-    """{ticket: (title, its column on each board)} from one GitHub query; {} when GitHub can't answer."""
+    """{ticket: (title, its column on each board)} from one GitHub query; {} when GitHub can't answer. A reply
+    with errors still counts for the tickets it carries: gh exits 1 on any error, even with data."""
     if not numbers:
         return {}
     query = INFO_QUERY % " ".join(INFO_ISSUE % (n, n) for n in numbers)
     try:
         done = subprocess.run(["gh", "api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f",
                                "query=" + query], capture_output=True, text=True, timeout=20, check=False)
-        data = json.loads(done.stdout) if done.returncode == 0 else None
+        data = json.loads(done.stdout or "null")
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
     found: Dict[int, Tuple[str, str]] = {}
@@ -412,7 +413,9 @@ def status_text(found: List[Dict[str, Any]], worktrees: List[Tuple[int, str, str
             number = int(claim.get("ticket") or 0)
             title, column = info.get(number, ("?", "?"))
             age = now - float(claim.get("seen") or 0)
-            seen = _ago(age) + (" (stale)" if age >= STALE else "")
+            holder = str(claim.get("holder") or "")
+            gone = bool(holder) and not claim.get("pending") and not Path(holder).exists()
+            seen = _ago(age) + (" (stale)" if age >= STALE else "") + (" (folder gone)" if gone else "")
             lines.append("| #%d | %s | %s | %s | %s | %s |" % (
                 number, _cell(title), _cell(column), _cell(claim.get("holder") or "?"),
                 _cell(claim.get("branch") or "none"), seen))

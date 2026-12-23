@@ -15,7 +15,7 @@ they never work the same one.
 ```bash
 python scripts/claims.py release --issue N   # free a ticket, whoever holds it; says whose it was
 python scripts/claims.py list                # every claim, as JSON
-python scripts/claims.py status              # who works on what: a table, stale claims marked, then the
+python scripts/claims.py status              # who works on what: a table, stale claims and gone folders marked, then the
                                              # ticket worktrees no claim holds; changes nothing
 ```
 

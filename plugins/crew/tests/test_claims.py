@@ -586,13 +586,48 @@ class StatusTest(unittest.TestCase):
         self.assertEqual([cell.strip() for cell in row.strip("|").split("|")][1:3], ["?", "?"])
         self.assertIn(str(seven), row)
 
-    def test_it_changes_no_claim_file(self):
-        seven = self.worktree("7-feat-x")
+    def test_it_changes_no_claim_file_worktree_or_card(self):
+        seven, eight = self.worktree("7-feat-x"), self.worktree("8-fix-y")
         claims.take(self.where, 7, seven, "7-feat-x", now=NOW - claims.STALE * 3)
-        before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.where.iterdir()}
-        self.status()
-        after = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.where.iterdir()}
-        self.assertEqual(before, after)
+        claims.take(self.where, 8, eight, "8-fix-y", now=NOW)
+        git(self.repo, "worktree", "add", "-q", "-b", "9-gone", str(self.root / "repo-9"))
+        import shutil
+        shutil.rmtree(str(self.root / "repo-9"))  # a worktree whose folder is gone: prune would drop it
+        files = lambda: {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.where.iterdir()}
+        trees = lambda: git(self.repo, "worktree", "list", "--porcelain")
+        before, listed = files(), trees()
+        sent = []
+
+        def run(args, **kwargs):
+            if args[:1] == ["gh"]:
+                sent.append(args)
+                return subprocess.CompletedProcess(args, 1, "", "offline")
+            return real(args, **kwargs)
+
+        real = subprocess.run
+        out, cwd = io.StringIO(), os.getcwd()
+        os.chdir(str(self.repo))
+        try:
+            with mock.patch.object(claims.subprocess, "run", run), redirect_stdout(out):
+                self.assertEqual(claims.main(["status"]), 0)
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(files(), before)
+        self.assertEqual(trees(), listed)
+        self.assertEqual(len(sent), 1)  # cards: one read query, never a mutation
+        query = next(a for a in sent[0] if a.startswith("query="))
+        self.assertTrue(query.startswith("query=query("), query[:40])
+        self.assertNotIn("mutation", query)
+
+    def test_a_claim_whose_folder_is_gone_is_marked(self):
+        seven, eight = self.worktree("7-feat-x"), self.root / "gone-8"
+        claims.take(self.where, 7, seven, "7-feat-x", now=NOW)
+        claims.take(self.where, 8, eight, "8-fix-y", now=NOW)  # its folder was never made, or was removed
+        claims.take(self.where, 9, self.root / "coming-9", "9-z", now=NOW, run="A", pending=True)
+        out = self.status()
+        self.assertIn("folder gone", self.row(out, 8))
+        self.assertNotIn("folder gone", self.row(out, 7))
+        self.assertNotIn("folder gone", self.row(out, 9))  # start --worktree is still making it
 
     def test_titles_and_columns_come_from_one_github_query(self):
         reply = {"data": {"repository": {
@@ -622,6 +657,20 @@ class StatusTest(unittest.TestCase):
                 self.assertEqual(claims.issue_info([7]), {})
         self.assertEqual(claims.issue_info([]), {})
 
+    def test_a_reply_with_errors_keeps_the_tickets_that_came_back(self):
+        # gh exits 1 whenever the reply has errors, even when it carries data for the other tickets.
+        reply = {"data": {"repository": {"i7": {"title": "Add the thing", "projectItems": {"nodes": [
+                     {"fieldValueByName": {"name": "In review"}}]}}, "i8": None}},
+                 "errors": [{"type": "NOT_FOUND", "path": ["repository", "i8"],
+                             "message": "Could not resolve to an Issue with the number of 8."}]}
+        done = subprocess.CompletedProcess([], 1, json.dumps(reply), "gh: Could not resolve to an Issue")
+        with mock.patch.object(claims.subprocess, "run", return_value=done):
+            self.assertEqual(claims.issue_info([7, 8]), {7: ("Add the thing", "In review")})
+        for empty in ({"errors": [{"message": "Bad credentials"}]}, {"data": None}):
+            done = subprocess.CompletedProcess([], 1, json.dumps(empty), "")
+            with mock.patch.object(claims.subprocess, "run", return_value=done):
+                self.assertEqual(claims.issue_info([7]), {})
+
 
 class StatusCommandTest(unittest.TestCase):
     def test_crew_status_runs_the_claims_script_and_changes_nothing(self):
@@ -630,6 +679,7 @@ class StatusCommandTest(unittest.TestCase):
         self.assertIn("python {{PLUGIN_ROOT}}/skills/ticket-claims/scripts/claims.py status", text)
         self.assertIn("changes nothing", text.lower())
         self.assertIn("/crew:release #N", text)
+        self.assertIn("folder gone", text)
 
 
 class ReleaseCommandTest(unittest.TestCase):
