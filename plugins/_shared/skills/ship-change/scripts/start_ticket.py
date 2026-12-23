@@ -83,21 +83,25 @@ def issue_state(number: int) -> str:
 
 
 EPIC_QUERY = ("query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name)"
-              "{issue(number:$n){parent{number}}}}")
+              "{issue(number:$n){repository{nameWithOwner} parent{number repository{nameWithOwner}}}}}")
+EPIC_FIELDS = '.data.repository.issue | "\\(.parent.number) \\(.parent.repository.nameWithOwner) \\(.repository.nameWithOwner)"'
 BEFORE_IN_PROGRESS = ["In Definition", "Backlog", "Ready"]  # the crew's columns before In progress, in order
 
 
 def epic_of(number: int) -> Optional[int]:
-    """The epic the ticket is a sub-issue of, or None: also when GitHub can't say, which never stops a start."""
+    """The epic the ticket is a sub-issue of, or None: also when GitHub can't say, which never stops a start,
+    and when the epic is in another repository, since board.py reads every number in this one."""
     try:
         done = subprocess.run(["gh", "api", "graphql", "-F", "owner={owner}", "-F", "name={repo}",
-                               "-F", "n=%d" % number, "-f", "query=" + EPIC_QUERY,
-                               "-q", ".data.repository.issue.parent.number"],
+                               "-F", "n=%d" % number, "-f", "query=" + EPIC_QUERY, "-q", EPIC_FIELDS],
                               capture_output=True, text=True, check=False)
     except OSError:
         return None
-    out = done.stdout.strip()
-    return int(out) if done.returncode == 0 and out.isdigit() else None
+    parts = done.stdout.split()
+    if done.returncode != 0 or len(parts) != 3 or not parts[0].isdigit():
+        return None
+    epic, its_repo, this_repo = parts
+    return int(epic) if its_repo.lower() == this_repo.lower() else None
 
 
 def move_epic(number: int, project: int) -> List[str]:

@@ -786,6 +786,28 @@ class EpicTest(StartCase):
         with mock.patch.object(start_ticket.subprocess, "run", side_effect=FileNotFoundError("gh")):
             self.assertIsNone(start_ticket.epic_of(7))
 
+    def gh_says(self, stdout, code=0):
+        """epic_of with GitHub's answer to its query: (the epic, the command it ran)."""
+        done = subprocess.CompletedProcess([], code, stdout=stdout, stderr="")
+        with mock.patch.object(start_ticket.subprocess, "run", return_value=done) as run:
+            return start_ticket.epic_of(7), run.call_args[0][0]
+
+    def test_the_epic_is_read_from_github_with_its_repository(self):
+        epic, args = self.gh_says("289 acme/shop acme/shop\n")
+        self.assertEqual(epic, 289)
+        self.assertIn("n=7", args)
+        self.assertIn("query=" + start_ticket.EPIC_QUERY, args)
+        self.assertIn("repository{nameWithOwner}", start_ticket.EPIC_QUERY)
+
+    def test_an_epic_in_another_repository_is_not_this_repositorys_card(self):
+        # acme/shop#7 is a sub-issue of acme/planning#12: acme/shop#12 is another ticket, never moved.
+        self.assertIsNone(self.gh_says("12 acme/planning acme/shop\n")[0])
+        self.assertEqual(self.gh_says("12 Acme/Shop acme/shop\n")[0], 12)  # GitHub names are not case-sensitive
+
+    def test_no_parent_or_a_failed_lookup_is_no_epic(self):
+        for stdout, code in (("null null acme/shop\n", 0), ("", 0), ("289 acme/shop acme/shop\n", 1)):
+            self.assertIsNone(self.gh_says(stdout, code)[0], (stdout, code))
+
 
 def review(verdict=None, commit="abc", body="", state="COMMENTED", at="2026-12-20T10:00:00Z", url="https://r/1",
            kind="code-review", user="captain"):
