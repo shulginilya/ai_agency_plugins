@@ -77,6 +77,12 @@ board's cards that are not in Done (filtered on GitHub's side) and move to Done:
 Only a merge newer than the card's last Status change counts: a ticket the
 Captain reopens and moves on after its merge stays where they put it.
 
+**Epics** have no PR of their own, so the same check moves an epic's card to
+Done, and closes the epic as completed, once every one of its sub-issues is
+closed (up to 50 read per epic) and the last closed after the card's last Status
+change; the session is told `crew: moved epic #N to Done`. Starting one of its
+tickets moves the epic to In progress (the developer's `/start`).
+
 | When | What happens |
 | --- | --- |
 | Session start, and a prompt at most once a minute | Up to 3 pages of 100 cards are read, and up to 5 cards moved within 8 s (the rest on the next check); the session is told `crew: moved #N to Done` |

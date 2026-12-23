@@ -4,7 +4,7 @@ description: Ships a finished, verified change for review — files a GitHub iss
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.7.0"
+  version: "0.8.0"
 ---
 
 # Ship a change
@@ -160,6 +160,10 @@ progress (or is on several boards and `--project` names none). Otherwise it brin
 branch up to date, creates the ticket's branch from it (or checks out that branch when it exists and
 is built on no other ticket's unmerged branch), and moves a Ready card to In progress. Never stash or
 discard someone's changes to get past it.
+
+**Epics.** When the ticket is a sub-issue of an epic whose card on the same board is before In
+progress, start moves the epic's card there too, one column at a time. When that move fails, start
+still succeeds and says so: move the epic with the `ticket-management` skill.
 
 **Claims.** start takes the ticket's claim for the folder it is worked in (the `ticket-claims`
 skill), so no other session can start it, and refuses a ticket another folder holds. `--take-over`

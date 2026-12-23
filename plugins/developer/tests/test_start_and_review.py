@@ -51,11 +51,22 @@ class StartCase(unittest.TestCase):
         git(self.repo, "commit", "-qm", "first")
         git(self.repo, "push", "-q", "origin", "HEAD:main")
         self.state, self.column, self.boards, self.moves = "OPEN", "Ready", [1], []
+        self.epic, self.epic_column, self.epic_boards, self.epic_fails = None, "In Definition", [1], False
         cwd = os.getcwd()
         os.chdir(str(self.repo))
         self.addCleanup(os.chdir, cwd)
 
     def board(self, *args):
+        if self.epic is not None and "--issue" in args and args[args.index("--issue") + 1] == str(self.epic):
+            if args[0] == "where":
+                return {"issue": self.epic, "boards": [{"number": n, "title": "B%d" % n, "status": self.epic_column}
+                                                       for n in self.epic_boards]}
+            if args[0] == "move":
+                if self.epic_fails:
+                    raise start_ticket.ship_check.CheckError("board.py move failed: no access")
+                self.moves.append(args)
+                self.epic_column = args[args.index("--status") + 1]
+                return {"status": self.epic_column}
         if args[0] == "where":
             return {"issue": 7, "boards": [{"number": n, "title": "B%d" % n, "status": self.column} for n in self.boards]}
         if args[0] == "branch":
@@ -69,6 +80,7 @@ class StartCase(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(start_ticket, "board", self.board), \
                 mock.patch.object(start_ticket, "issue_state", lambda number: self.state), \
+                mock.patch.object(start_ticket, "epic_of", lambda number: self.epic), \
                 redirect_stdout(out), redirect_stderr(err):
             code = start_ticket.main(["--issue", "7", "--default", "main", *args])
         return code, out.getvalue(), err.getvalue()
@@ -309,6 +321,7 @@ class WorktreeTest(StartCase):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(start_ticket, "board", self.board), \
                 mock.patch.object(start_ticket, "issue_state", lambda number: self.state), \
+                mock.patch.object(start_ticket, "epic_of", lambda number: self.epic), \
                 redirect_stdout(out), redirect_stderr(err):
             code = start_ticket.main(["--issue", issue, "--default", "main", *args])
         return code, out.getvalue(), err.getvalue()
@@ -717,6 +730,61 @@ class ClaimTest(StartCase):
         self.assertEqual(code, 1)
         self.assertIn("claimed by %s" % wt.resolve(), err)
         self.assertEqual(self.moves, [])
+
+
+class EpicTest(StartCase):
+    """#297: starting a ticket of an epic moves the epic's card to In progress, one column at a time."""
+
+    def epic_moves(self):
+        return [m[m.index("--status") + 1] for m in self.moves if m[m.index("--issue") + 1] == "289"]
+
+    def again(self):
+        """Back to a ticket not started yet, so start runs again from Ready."""
+        git(self.repo, "checkout", "-q", "main")
+        git(self.repo, "branch", "-qD", BRANCH)
+        claims.release(self.repo / ".git" / "crew-claims", 7)
+        self.moves, self.column = [], "Ready"
+
+    def test_the_epic_goes_one_column_at_a_time_to_in_progress(self):
+        self.epic = 289
+        code, out, err = self.start()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.epic_moves(), ["Backlog", "Ready", "In progress"])
+        self.assertIn("Moved epic #289 from In Definition to In progress on board 1", out)
+
+    def test_an_epic_in_ready_moves_one_column(self):
+        self.epic, self.epic_column = 289, "Ready"
+        self.assertEqual(self.start()[0], 0)
+        self.assertEqual(self.epic_moves(), ["In progress"])
+
+    def test_an_epic_already_in_progress_or_later_stays(self):
+        for column in ("In progress", "In review", "Done"):
+            self.epic, self.epic_column = 289, column
+            code, out, err = self.start()
+            self.assertEqual(code, 0, err)
+            self.assertEqual(self.epic_moves(), [], column)
+            self.assertNotIn("epic", out)
+            self.again()
+
+    def test_no_epic_or_an_epic_on_another_board_moves_no_other_card(self):
+        self.assertEqual(self.start()[0], 0)
+        self.assertEqual([m[m.index("--issue") + 1] for m in self.moves], ["7"])
+        self.again()
+        self.epic, self.epic_boards = 289, [2]
+        self.assertEqual(self.start()[0], 0)
+        self.assertEqual(self.epic_moves(), [])
+
+    def test_a_failed_epic_move_is_reported_and_the_start_still_succeeds(self):
+        self.epic, self.epic_fails = 289, True
+        code, out, err = self.start()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(git(self.repo, "branch", "--show-current"), BRANCH)
+        self.assertIn("Could not move epic #289", out)
+        self.assertIn("ticket-management", out)
+
+    def test_an_epic_that_cannot_be_looked_up_never_stops_the_start(self):
+        with mock.patch.object(start_ticket.subprocess, "run", side_effect=FileNotFoundError("gh")):
+            self.assertIsNone(start_ticket.epic_of(7))
 
 
 def review(verdict=None, commit="abc", body="", state="COMMENTED", at="2026-12-20T10:00:00Z", url="https://r/1",

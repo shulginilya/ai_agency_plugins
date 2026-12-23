@@ -60,6 +60,9 @@ same schedule, it asks GitHub whether each such branch has a merged PR (whoever 
 names each merged one once, with the `git worktree remove` line for it. It never removes one itself, since a
 session may still be working in it.
 
+Epics (#297): a card whose issue has sub-issues, every one closed, the last after the card's column was
+last set, is moved to Done in the same check and closed as completed. One the Captain moved after that stays.
+
 Claims (the ticket-claims skill): on every check it marks the claims of the session's folder as seen, so
 they never go stale while the session is there, and in the same query it releases each claim whose branch
 has a merged PR.
@@ -129,14 +132,19 @@ QA_QUERY = """query($board:ID!){node(id:$board){... on ProjectV2{
     fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name updatedAt}}
     content{... on Issue{number state repository{nameWithOwner}}}}}}}}""" % QA_PAGE
 
+EPIC_TICKETS = 50  # sub-issues read per epic: an epic with more is left for the session to move
+EPIC = "epic "  # how an epic's card is named in the Done state and the messages
+
 DONE_QUERY = """query($board:ID!,$after:String){node(id:$board){... on ProjectV2{
   field(name:"Status"){... on ProjectV2SingleSelectField{id options{id name}}}
   items(first:%d,after:$after,query:"-status:Done"){pageInfo{hasNextPage endCursor} nodes{id
     fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name updatedAt}}
     content{
       ... on Issue{number repository{nameWithOwner defaultBranchRef{name}}
-        closedByPullRequestsReferences(first:10,includeClosedPrs:true){nodes{number merged mergedAt baseRefName}}}
-      ... on PullRequest{number merged mergedAt baseRefName repository{nameWithOwner defaultBranchRef{name}}}}}}}}}""" % DONE_PAGE
+        closedByPullRequestsReferences(first:10,includeClosedPrs:true){nodes{number merged mergedAt baseRefName}}
+        subIssues(first:%d){totalCount nodes{state closedAt}}}
+      ... on PullRequest{number merged mergedAt baseRefName repository{nameWithOwner defaultBranchRef{name}}}}}}}}}""" % (
+    DONE_PAGE, EPIC_TICKETS)
 
 DONE_MUTATION = """mutation($board:ID!,$item:ID!,$field:ID!,$option:String!){
   updateProjectV2ItemFieldValue(input:{projectId:$board,itemId:$item,fieldId:$field,
@@ -502,6 +510,31 @@ def _cards(data: Any, repo: str) -> Iterable[Tuple[str, str, str, str, List[Dict
             yield label, item["id"], moved_at, _default_branch(content), merged
 
 
+def finished_epics(data: Any, repo: str) -> List[Tuple[str, str, str]]:
+    """[("epic #N", item ID, when its Status was set)] of this repository's cards not in Done whose issue has
+    sub-issues, every one of them closed, the last after the card's Status was last set (#297). An epic has no
+    PR of its own, so its card follows its tickets; one the Captain moved after its last ticket closed stays."""
+    found = []
+    board = ((data or {}).get("data") or {}).get("node") or {}
+    for item in (board.get("items") or {}).get("nodes") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            continue
+        status = item.get("fieldValueByName") or {}
+        content = item.get("content") or {}
+        subs = content.get("subIssues") or {}
+        nodes = [n for n in subs.get("nodes") or [] if isinstance(n, dict)]
+        if (str(status.get("name") or "").strip().lower() == DONE_COLUMN or not isinstance(content.get("number"), int)
+                or str((content.get("repository") or {}).get("nameWithOwner") or "").lower() != repo.lower()
+                or not nodes or subs.get("totalCount") != len(nodes)
+                or any(n.get("state") != "CLOSED" for n in nodes)):
+            continue
+        moved_at = str(status.get("updatedAt") or "")
+        last = max(str(n.get("closedAt") or "") for n in nodes)
+        if not moved_at or last > moved_at:
+            found.append(("%s#%d" % (EPIC, content["number"]), item["id"], moved_at))
+    return found
+
+
 def merged_cards(data: Any, repo: str) -> List[Tuple[str, str, str]]:
     """[(card label, item ID, when its Status was set)] for this repository's cards not in Done whose
     PR was merged into the default branch after the card's Status was last set: an issue a merged PR
@@ -575,7 +608,7 @@ def read_unfinished(board_id: str, repo: str
             return None if page == 0 else (field_id, option_id, cards, stacked, False)
         if page == 0:
             field_id, option_id = done_option(data)
-        cards += merged_cards(data, repo)
+        cards += merged_cards(data, repo) + finished_epics(data, repo)
         stacked += stacked_merges(data, repo)
         info = (node.get("items") or {}).get("pageInfo") or {}
         after = info.get("endCursor") if info.get("hasNextPage") else None
@@ -588,6 +621,8 @@ def move_merged_to_done(repo: str, board_id: str, path: Path, now: float,
                         prompt: bool) -> Tuple[List[str], List[str], List[str]]:
     """([cards moved to Done], [cards with a merged PR the session should move, each reported once],
     [warnings for cards whose PRs merged into a branch other than the default one, each reported once]).
+    An epic whose tickets are all closed ("epic #N") is among them, and is closed as completed once moved;
+    "epic #N!" marks one moved that could not be closed.
 
     A prompt checks at most every DONE_INTERVAL seconds; a session start always
     checks. Moving is idempotent, so two sessions racing do no harm.
@@ -632,6 +667,11 @@ def move_merged_to_done(repo: str, board_id: str, path: Path, now: float,
                       .get("projectV2Item"))
         except (ValueError, AttributeError):
             ok = False
+        if ok and label.startswith(EPIC):
+            number = label[len(EPIC) + 1:]
+            closed = _run(["gh", "issue", "close", number, "--repo", repo, "--reason", "completed"])
+            moved.append(label if closed is not None else label + "!")
+            continue
         if ok:
             moved.append(label)
             continue
@@ -644,8 +684,22 @@ def move_merged_to_done(repo: str, board_id: str, path: Path, now: float,
 
 def done_message(moved: List[str], failed: List[str], board: str, warned: Optional[List[str]] = None) -> str:
     lines = []
+    epics = [label for label in moved if label.startswith(EPIC)]
+    moved = [label for label in moved if not label.startswith(EPIC)]
     if moved:
         lines.append('crew: moved %s to Done on "%s": the PR was merged.' % (", ".join(moved), clean_title(board)))
+    for label in epics:
+        if label.endswith("!"):
+            lines.append('crew: moved %s to Done on "%s", all its tickets are closed, but could not close it: '
+                         "close it as completed now, without asking (gh issue close %s --reason completed)."
+                         % (label[:-1], clean_title(board), label[len(EPIC) + 1:-1]))
+        else:
+            lines.append('crew: moved %s to Done on "%s" and closed it: all its tickets are closed.'
+                         % (label, clean_title(board)))
+    for label in [label for label in failed if label.startswith(EPIC)]:
+        lines.append('crew: %s on "%s" has all its tickets closed but is not in Done. Move it to Done and close it '
+                     "as completed now, without asking, with the ticket-management skill." % (label, clean_title(board)))
+    failed = [label for label in failed if not label.startswith(EPIC)]
     if failed:
         lines.append(
             'crew: %s on "%s" has a merged PR but is not in Done. Move it to Done now, without asking, with the '

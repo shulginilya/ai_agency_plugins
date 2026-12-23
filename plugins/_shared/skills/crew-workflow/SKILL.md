@@ -4,7 +4,7 @@ description: Runs ticket work through the crew where the GitHub Projects board h
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.12.0"
+  version: "0.13.0"
 ---
 
 # Crew workflow
@@ -80,6 +80,12 @@ Without either line, this skill does not apply.
    was last seen, and pick another ticket. Take over a stale claim
    (`--take-over`), or free one with `/crew:release #N`, only when the
    Captain asks.
+11. **An epic's card follows its tickets.** An epic has no branch and no PR,
+   so no ticket step moves it. `/developer:start #N` on one of its tickets
+   moves the epic's card one column at a time to In progress, and the crew hook
+   moves it to Done and closes it once all its tickets are closed
+   (`crew: moved epic #N to Done`). Never move an epic's card by hand, except
+   when start or the hook says it could not: then move it as they say.
 
 When you stop, report the ticket link, the PR link, the column the card is in,
 and what the Captain decides next.
@@ -271,6 +277,8 @@ merge.
 | QA → In progress | `/qa:verify` reject |
 | Ready for Merge → Done | the Captain merges; GitHub closes the ticket |
 | any column → Done, once the PR is merged | the crew hook (rule 6) |
+| an epic: up to In progress, when one of its tickets starts | `/developer:start` (rule 11) |
+| an epic: → Done, once all its tickets are closed | the crew hook (rule 11) |
 
 Tickets: the developer and scrum-master commands create, edit and close
 tickets and move cards with their `ticket-management` skill. QA creates and

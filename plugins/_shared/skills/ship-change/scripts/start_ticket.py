@@ -82,6 +82,42 @@ def issue_state(number: int) -> str:
     return done.stdout.strip()
 
 
+EPIC_QUERY = ("query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name)"
+              "{issue(number:$n){parent{number}}}}")
+BEFORE_IN_PROGRESS = ["In Definition", "Backlog", "Ready"]  # the crew's columns before In progress, in order
+
+
+def epic_of(number: int) -> Optional[int]:
+    """The epic the ticket is a sub-issue of, or None: also when GitHub can't say, which never stops a start."""
+    try:
+        done = subprocess.run(["gh", "api", "graphql", "-F", "owner={owner}", "-F", "name={repo}",
+                               "-F", "n=%d" % number, "-f", "query=" + EPIC_QUERY,
+                               "-q", ".data.repository.issue.parent.number"],
+                              capture_output=True, text=True, check=False)
+    except OSError:
+        return None
+    out = done.stdout.strip()
+    return int(out) if done.returncode == 0 and out.isdigit() else None
+
+
+def move_epic(number: int, project: int) -> List[str]:
+    """Move the ticket's epic on this board to In progress, one column at a time, when it is before it."""
+    epic = epic_of(number)
+    if epic is None:
+        return []
+    try:
+        on = [b for b in board("where", "--issue", str(epic)).get("boards", []) if b.get("number") == project]
+        column = on[0].get("status") if on else None
+        if column not in BEFORE_IN_PROGRESS:
+            return []  # not on this board, or already In progress or further
+        for step in BEFORE_IN_PROGRESS[BEFORE_IN_PROGRESS.index(column) + 1:] + ["In progress"]:
+            board("move", "--project", str(project), "--issue", str(epic), "--status", step)
+    except (ship_check.CheckError, ValueError, KeyError) as exc:
+        return ["Could not move epic #%d to In progress on board %d (%s): move it with the ticket-management "
+                "skill, one column at a time." % (epic, project, exc)]
+    return ["Moved epic #%d from %s to In progress on board %d, one column at a time." % (epic, column, project)]
+
+
 def git(*args: str) -> subprocess.CompletedProcess:
     return ship_check.git(*args)
 
@@ -349,6 +385,7 @@ def start(number: int, project: Optional[int], default: str, remote: str, worktr
         lines.append("Moved #%d from Ready to In progress on board %d." % (number, found["number"]))
     else:
         lines.append("#%d is already In progress on board %d." % (number, found["number"]))
+    lines += move_epic(number, found["number"])  # the epic's card follows its tickets (#297)
     return lines
 
 
