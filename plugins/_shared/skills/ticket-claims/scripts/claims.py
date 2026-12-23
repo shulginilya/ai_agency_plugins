@@ -76,7 +76,8 @@ def read(where: PathLike, number: int) -> Optional[Dict[str, Any]]:
 
 
 def read_file(path: Path, number: int) -> Optional[Dict[str, Any]]:
-    """The claim in this file, as read() gives it."""
+    """The claim in this file, as read() gives it. Its ticket is the file's, whatever a hand-edited file says, so
+    every reader and writer (the lock, the file written) agrees on it."""
     try:
         text = path.read_text(encoding="utf-8")
         stamp = path.stat().st_mtime
@@ -85,7 +86,7 @@ def read_file(path: Path, number: int) -> Optional[Dict[str, Any]]:
     try:
         claim = json.loads(text)
         if isinstance(claim, dict):
-            return claim
+            return dict(claim, ticket=number)
     except ValueError:
         pass
     return {"ticket": number, "holder": "", "branch": "", "taken": stamp, "seen": stamp}

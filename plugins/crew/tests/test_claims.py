@@ -641,6 +641,20 @@ class StatusTest(unittest.TestCase):
         self.assertIn("stale", self.row(out, 9))  # a "last seen" that is no time counts as never seen
         self.assertIn("stale", self.row(out, 8))
 
+    def test_seen_on_a_hand_edited_claim_writes_only_its_own_file(self):
+        # #300 review: a claim's ticket is its file's, for every reader and writer, so seen() never writes
+        # one ticket's claim into another's file.
+        other = self.root / "other"
+        other.mkdir()
+        claims.take(self.where, 4, other, "4-theirs", now=NOW)
+        theirs = (self.where / "4.json").read_bytes()
+        (self.where / "9.json").write_text(json.dumps({"ticket": 4, "holder": str(self.repo), "seen": NOW}),
+                                           encoding="utf-8")
+        self.assertEqual(claims.read(self.where, 9)["ticket"], 9)
+        self.assertEqual(claims.seen(self.where, self.repo, now=NOW + 60), [9])
+        self.assertEqual((self.where / "4.json").read_bytes(), theirs)
+        self.assertEqual(claims.read(self.where, 9)["seen"], NOW + 60)
+
     def test_titles_and_columns_come_from_one_github_query(self):
         reply = {"data": {"repository": {
             "i7": {"title": "Add the thing", "projectItems": {"nodes": [
