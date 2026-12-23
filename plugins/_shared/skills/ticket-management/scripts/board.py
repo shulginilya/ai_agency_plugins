@@ -267,11 +267,28 @@ def cmd_move(args: argparse.Namespace) -> Dict[str, Any]:
         created = True
     option = match_option(proj["field"]["options"], args.status)
     history: List[str] = []
+    asked_done = option["name"].strip().lower() == "done"
+
+    def closed_meanwhile(read: Dict[str, Any], attempt: int) -> Optional[Dict[str, Any]]:
+        """When the issue is closed, or its card has reached Done (a merge, and the "Item closed" workflow), the
+        result that leaves the card there (#301); None otherwise. Never pull a closed issue's card out again."""
+        column = ((item_on(read, proj["id"]) or {}).get("fieldValueByName") or {}).get("name")
+        closed = str(read.get("state") or "").upper() == "CLOSED"
+        if asked_done or not (closed or str(column or "").strip().lower() == "done"):
+            return None
+        done = {"board": proj["title"], "status": column or "(none)", "attempts": attempt, "reads": history,
+                "closed_meanwhile": True}
+        return dict(done, column_created=True) if created else done
+
     for attempt in range(1, args.attempts + 1):
         issue = issue_node(repo, args.issue)
         item = item_on(issue, proj["id"])
         if not item:
             raise BoardError("issue #%d is not on '%s'; run `add` first" % (args.issue, proj["title"]))
+        if str(issue.get("state") or "").upper() == "CLOSED":
+            left = closed_meanwhile(issue, attempt - 1)  # closed before or between attempts: send no update
+            if left:
+                return left
         graphql(
             """mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{
               projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}""",
@@ -283,13 +300,9 @@ def cmd_move(args: argparse.Namespace) -> Dict[str, Any]:
             read = issue_node(repo, args.issue)
             now = (item_on(read, proj["id"]) or {}).get("fieldValueByName") or {}
             history.append(now.get("name") or "(none)")
-            closed = str(read.get("state") or "").upper() == "CLOSED"
-            to_done = str(now.get("name") or "").strip().lower() == "done"
-            if (closed or to_done) and option["name"].strip().lower() != "done":
-                # The issue closed meanwhile (a merge), and the "Item closed" workflow puts its card in Done
-                # (#301): never pull it out again.
-                return {"board": proj["title"], "status": now.get("name") or "(none)", "attempts": attempt,
-                        "reads": history, "closed_meanwhile": True}
+            left = closed_meanwhile(read, attempt)
+            if left:
+                return left
             if now.get("name") != option["name"]:
                 held = False  # an automation moved it back; set it again
                 break

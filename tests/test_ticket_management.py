@@ -234,6 +234,35 @@ class MoveHoldTest(unittest.TestCase):
         self.assertEqual(sets, ["o3"])
         self.assertTrue(result.get("closed_meanwhile"))
 
+    def test_an_issue_closing_between_attempts_gets_no_second_update(self):
+        # #302 review: the PR-linked drag ends attempt 1, then the merge closes the issue before attempt 2.
+        result, sets = self.run_move([("In review", "OPEN"), ("In progress", "OPEN"), ("Done", "CLOSED")],
+                                     status="In review")
+        self.assertEqual(sets, ["o2"])
+        self.assertEqual((result["status"], result["closed_meanwhile"]), ("Done", True))
+
+    def test_an_issue_already_closed_gets_no_update(self):
+        for column in ("Done", "In review"):
+            result, sets = self.run_move([(column, "CLOSED")])
+            self.assertEqual(sets, [], column)
+            self.assertEqual((result["status"], result["closed_meanwhile"]), (column, True))
+
+    def test_a_column_created_before_the_issue_closed_is_still_reported(self):
+        proj = {"id": "P", "title": "B", "field": {"id": "F", "options": self.OPTIONS}}
+        grown = {"id": "P", "title": "B", "field": {"id": "F", "options": self.OPTIONS + [
+            {"id": "o5", "name": "Ready for Merge"}]}}
+        node = {"id": "I", "title": "t", "state": "CLOSED", "projectItems": {"nodes": [
+            {"id": "IT", "project": {"id": "P", "number": 1, "title": "B"}, "fieldValueByName": {"name": "Done"}}]}}
+        with mock.patch.object(board, "current_repo", return_value={"owner": "me", "name": "app"}), \
+                mock.patch.object(board, "project", return_value=proj), \
+                mock.patch.object(board, "add_column", return_value=grown), \
+                mock.patch.object(board, "issue_node", return_value=node), \
+                mock.patch.object(board, "graphql", return_value={}), mock.patch.object(board.time, "sleep"):
+            result = board.cmd_move(board.parser_for().parse_args(
+                ["move", "--project", "1", "--issue", "7", "--status", "Ready for Merge", "--create-column"]))
+        self.assertTrue(result["closed_meanwhile"])
+        self.assertTrue(result["column_created"])
+
     def test_a_card_moved_to_done_by_hand_while_its_issue_is_open_stays_in_done(self):
         result, sets = self.run_move([("In review", "OPEN"), ("In approval", "OPEN"), ("Done", "OPEN")])
         self.assertEqual(sets, ["o3"])
