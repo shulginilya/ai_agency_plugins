@@ -307,7 +307,7 @@ def give_back(where: PathLike, number: int, run: str, replaced: Optional[Dict[st
 
 
 def all_claims(where: PathLike) -> List[Dict[str, Any]]:
-    """Every claim, in ticket order."""
+    """Every claim, in ticket order; its ticket is the file's, whatever a hand-edited file says."""
     found = []
     try:
         names = os.listdir(str(where))
@@ -318,8 +318,8 @@ def all_claims(where: PathLike) -> List[Dict[str, Any]]:
         if stem.isdigit():
             claim = read(where, int(stem))
             if claim:
-                found.append(claim)
-    return sorted(found, key=lambda c: int(c.get("ticket") or 0))
+                found.append(dict(claim, ticket=int(stem)))
+    return sorted(found, key=lambda c: c["ticket"])
 
 
 def seen(where: PathLike, holder: PathLike, now: Optional[float] = None) -> List[int]:
@@ -412,7 +412,10 @@ def status_text(found: List[Dict[str, Any]], worktrees: List[Tuple[int, str, str
         for claim in found:
             number = int(claim.get("ticket") or 0)
             title, column = info.get(number, ("?", "?"))
-            age = now - float(claim.get("seen") or 0)
+            try:
+                age = now - float(claim.get("seen") or 0)
+            except (TypeError, ValueError):
+                age = now  # a "last seen" that is no time: never seen
             holder = str(claim.get("holder") or "")
             gone = bool(holder) and not claim.get("pending") and not Path(holder).exists()
             seen = _ago(age) + (" (stale)" if age >= STALE else "") + (" (folder gone)" if gone else "")

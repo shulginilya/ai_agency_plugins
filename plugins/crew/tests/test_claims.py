@@ -629,6 +629,18 @@ class StatusTest(unittest.TestCase):
         self.assertNotIn("folder gone", self.row(out, 7))
         self.assertNotIn("folder gone", self.row(out, 9))  # start --worktree is still making it
 
+    def test_a_hand_edited_claim_shows_its_files_ticket_and_never_crashes(self):
+        self.where.mkdir(parents=True, exist_ok=True)
+        (self.where / "8.json").write_text(json.dumps({"holder": str(self.repo)}), encoding="utf-8")
+        (self.where / "9.json").write_text(json.dumps({"ticket": 4, "holder": str(self.repo), "seen": "x"}),
+                                           encoding="utf-8")
+        self.assertEqual([c["ticket"] for c in claims.all_claims(self.where)], [8, 9])
+        out = self.status()
+        self.assertNotIn("| #0 ", out)
+        self.assertNotIn("| #4 ", out)
+        self.assertIn("stale", self.row(out, 9))  # a "last seen" that is no time counts as never seen
+        self.assertIn("stale", self.row(out, 8))
+
     def test_titles_and_columns_come_from_one_github_query(self):
         reply = {"data": {"repository": {
             "i7": {"title": "Add the thing", "projectItems": {"nodes": [
