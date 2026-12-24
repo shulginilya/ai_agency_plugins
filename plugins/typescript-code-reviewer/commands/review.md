@@ -69,8 +69,8 @@ Follow the `typescript-review` skill:
    - stop: `python {{PLUGIN_ROOT}}/skills/ticket-management/scripts/board.py move --project <B> --issue <I> --status "Ready" --create-column --after "Backlog"`
      (even with `skip_approval`). The report already @mentions the Captain with the summary. Also email the
      Captain that summary when an email connector (Gmail) is available: to `git config user.email`, subject
-     `Review stopped: PR #<N> (#<I>) after <R> rounds`, with the PR link and the open findings. Then stop: no
-     further fix or review round on this PR.
+     `Review stopped: PR #<N> (#<I>) after <R> rounds`, with the PR link and the open findings. No further
+     fix or review round on this PR; carry on with steps 7 and 8.
    - request changes: `python {{PLUGIN_ROOT}}/skills/ticket-management/scripts/board.py move --project <B> --issue <I> --status "In progress"`.
    - approve, to the column pr_scope printed for that ticket: In approval, for the Captain's own code review,
      `python {{PLUGIN_ROOT}}/skills/ticket-management/scripts/board.py move --project <B> --issue <I> --status "In approval" --create-column --after "In review"`;

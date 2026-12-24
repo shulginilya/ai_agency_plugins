@@ -171,6 +171,9 @@ class CommandTest(unittest.TestCase):
                           self.body)
         self.assertIn("--no-move", self.body)
         self.assertNotIn("never move a board card", self.body)
+        stop = self.body[self.body.index('--status "Ready"'):self.body.index("- request changes:")]
+        self.assertIn("carry on with steps 7 and 8", stop, "a stop still checks the repository and returns to the branch")
+        self.assertNotIn("Then stop", stop)
 
     def test_the_plugin_says_it_moves_cards_and_borrows_what_it_runs(self):
         manifest = json.loads((PLUGIN / "plugin.json").read_text(encoding="utf-8"))
