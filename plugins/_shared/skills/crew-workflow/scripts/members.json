@@ -89,7 +89,7 @@
       "steps": {
         "review": "/typescript-code-reviewer:review <PR> --post"
       },
-      "moves_cards": false,
+      "moves_cards": true,
       "specialty": "typescript",
       "files": [
         "package.json"

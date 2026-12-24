@@ -8,12 +8,15 @@ carries a concrete failure scenario, and the verdict follows fixed rules.
 
 The crew's `code-reviewer` is the reviewer in the ticket flow. A repository can add
 this one beside it for TypeScript code (`/crew:add-member
-typescript-code-reviewer`), or in its place (`--only`). It never edits code, pushes, files tickets or
-moves board cards. Installing dependencies and running a repo's checks run
+typescript-code-reviewer`), or in its place (`--only`). There, `--post` keeps the crew's
+review rules as the general reviewer does: no PR off the default branch, a round count with a
+stop on the fourth round with issues left, and the closing tickets' card moves (approve to In
+approval, or QA when labelled `skip_approval`; request changes to In progress; a stop to Ready
+for the Captain). It never edits code, pushes or files tickets. Installing dependencies and running a repo's checks run
 the change's code, so for a pull request from a fork or from another author
 it asks first.
 
-A request-changes review is also saved as JSON, the verdict with every finding, in
+A request-changes or stop review is also saved as JSON, the verdict with every finding, in
 `~/Documents/code_reviews/` (`TS_REVIEW_SAVE_DIR` picks another folder). An approve saves nothing.
 
 ## What it does
@@ -142,12 +145,13 @@ Three scripts, all standard-library Python:
 
 ## What it asks permission for
 
-In Claude Code the review command pre-approves only its three scripts and some
+In Claude Code the review command pre-approves only its three scripts, the
+shared `pr_scope.py` that reads a PR's base, rounds and tickets, and some
 commands that read: `git status --porcelain`, `git branch --show-current`,
 `git rev-parse`, `git merge-base`, `git ls-files`, `gh pr view`, `gh repo view`
 and `gh api user --jq .login`. It does not pre-approve the rest, so installing,
-the repo's typecheck, lint and tests, a fetch or checkout of a PR and posting
-the review go through your permission settings, which normally means a prompt.
+the repo's typecheck, lint and tests, a fetch or checkout of a PR, posting
+the review and moving a ticket's card go through your permission settings, which normally means a prompt.
 A run with no one to answer is refused those commands unless your settings
 allow them.
 

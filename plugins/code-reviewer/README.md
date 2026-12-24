@@ -52,7 +52,7 @@ run in every crew session.
 
 Two scripts, both standard-library Python:
 
-- `skills/pr-review/scripts/pr_scope.py` reads a PR through `gh`: its head
+- `skills/review-rounds/scripts/pr_scope.py` (shared with typescript-code-reviewer) reads a PR through `gh`: its head
   commit, base, changed files, the tickets it closes and their board
   columns, and every earlier review. From the last verdict marker it says
   `review`, `re-review` (a new head since then), `up-to-date` (this head was
@@ -70,7 +70,7 @@ Each pass loads its checklist only when the diff touches that area.
 ## Try it
 
 ```bash
-python plugins/code-reviewer/skills/pr-review/scripts/pr_scope.py --pr 87
+python plugins/_shared/skills/review-rounds/scripts/pr_scope.py --pr 87
 python plugins/code-reviewer/skills/pr-review/scripts/review_report.py findings.json --commit abc1234
 python -m tools.apkit test --plugin code-reviewer
 ```
