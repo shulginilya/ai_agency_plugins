@@ -535,7 +535,7 @@ class ReportTest(unittest.TestCase):
     def test_cli_exit_codes_marker_and_commit_override(self):
         approve = run_report(findings(), "--commit", "def5678")
         self.assertEqual(approve.returncode, 0, approve.stderr)
-        self.assertEqual(review_report.verdict_of(approve.stdout), {"verdict": "approve", "commit": "def5678"})
+        self.assertEqual(review_report.verdict_of(approve.stdout), {"verdict": "approve", "commit": "def5678", "round": "1"})
         self.assertIn("No findings that would break", approve.stdout)
         changes = run_report(findings(finding("blocker")), "--json")
         self.assertEqual(changes.returncode, 1)

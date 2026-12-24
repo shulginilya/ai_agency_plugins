@@ -64,16 +64,18 @@ class PermissionTests(unittest.TestCase):
     def test_every_script_a_step_calls_is_pre_approved_as_spelled(self):
         calls = re.findall(r"`(python \{\{PLUGIN_ROOT\}\}/[^`]+)`", read(COMMAND))
         names = {re.search(r"(\w+)\.py", c).group(1) for c in calls}
-        self.assertEqual(names, {"repo_guard", "ts_scope", "review_report"})
+        self.assertEqual(names, {"pr_scope", "repo_guard", "ts_scope", "review_report", "board"})
         for call in calls:
-            self.assertTrue(pre_approved(call), call)
+            # board.py moves a card on the board: a write, so it asks like posting the review does
+            self.assertEqual(pre_approved(call), "/board.py " not in call, call)
 
     def test_the_bash_rules_are_the_three_scripts_and_the_reads(self):
         scripts = {
             "python %s%s.py *" % (SCRIPTS, name)
             for name in ("repo_guard", "ts_scope", "review_report")
         }
-        self.assertEqual(set(bash_patterns()), scripts | READS)
+        scope = "python {{PLUGIN_ROOT}}/skills/review-rounds/scripts/pr_scope.py *"  # reads the PR through gh
+        self.assertEqual(set(bash_patterns()), scripts | READS | {scope})
 
     def test_nothing_that_changes_things_or_runs_the_repo_is_pre_approved(self):
         for command in (
@@ -114,7 +116,7 @@ class NoSubstitutionTests(unittest.TestCase):
 
 class QuotedCommandTests(unittest.TestCase):
     # Read-only to Claude Code without a rule, checked by running it.
-    BUILT_IN = {"git diff --name-only <that commit>"}
+    BUILT_IN = {"git diff --name-only <that commit>", "git config user.email"}
     # These change things or reach out, so they are meant to ask.
     ASKS = {
         "git fetch origin <baseRefName>",

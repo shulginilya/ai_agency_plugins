@@ -70,7 +70,7 @@ class RosterTest(RepoCase):
         line = roster.roster_line(self.repo)
         self.assertIn("code-reviewer is typescript-code-reviewer", line)
         self.assertIn("/typescript-code-reviewer:review <PR> --post", line)
-        self.assertIn("moves no cards", line)
+        self.assertIn("moves its cards", line)
 
     def test_adding_the_default_back_drops_the_role_from_the_config(self):
         self.cli("remove", "designer")
@@ -208,6 +208,11 @@ class RosterTest(RepoCase):
         self.assertIn("moves its cards", roster.roster_line(self.repo))
         self._config({"code-reviewer": ["code-reviewer", "typescript-code-reviewer"]})
         general, ts = roster.roster_line(self.repo).split(" and typescript-code-reviewer")
+        self.assertIn("moves its cards", general)
+        self.assertIn("moves its cards", ts)
+        members = roster.load_members()
+        members["plugins"]["typescript-code-reviewer"]["moves_cards"] = False  # a member that leaves the moves to the session
+        general, ts = roster.roster_line(self.repo, members).split(" and typescript-code-reviewer")
         self.assertIn("moves its cards", general)
         self.assertIn("moves no cards", ts)
 

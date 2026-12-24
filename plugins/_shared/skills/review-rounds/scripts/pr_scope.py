@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Say what a pull request review should cover, and whether its head commit was already reviewed.
 
-    pr_scope.py --pr 43 [--repo owner/name] [--json]
+    pr_scope.py --pr 43 [--repo owner/name] [--marker code-review|typescript-review] [--json]
 
 Reads the PR through `gh`: its head commit, base branch, changed files with
 added and removed line counts, the tickets it closes with their labels, the
 boards they are on and the column an approve moves each one to (In approval,
 or QA when it is labelled skip_approval), and every earlier review. A review counts as a verdict when its body
-carries the `<!-- code-review:verdict ... -->` marker review_report.py
-prints. Then it says what to do:
+carries the reviewer's marker, `<!-- code-review:verdict ... -->` from code-reviewer's
+review_report.py, or `<!-- typescript-review:verdict ... -->` with `--marker typescript-review`
+from typescript-code-reviewer's. Each reviewer counts only its own verdicts, so a second
+reviewer on the same PR neither ends nor adds to its rounds. Then it says what to do:
 
     review      no earlier verdict on this PR
     re-review   the last verdict reviewed a different commit: review the new
@@ -37,14 +39,30 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from review_report import MAX_ROUNDS, move_to, verdict_of  # noqa: E402
+MAX_ROUNDS = 4  # the round the review_report.py scripts stop on with issues left
+SKIP_APPROVAL = "skip_approval"
+MARKERS = ("code-review", "typescript-review")
+ATTR_RE = re.compile(r'(\w+)=("[^"]*"|\S+)')
+
+
+def move_to(verdict: str, labels: Optional[List[str]] = None) -> str:
+    """The column an approve moves a ticket to: QA when it is labelled skip_approval, else In approval."""
+    if verdict == "approve" and SKIP_APPROVAL in (labels or []):
+        return "QA"
+    return {"approve": "In approval", "request-changes": "In progress", "stop": "Ready"}[verdict]
+
+
+def verdict_of(body: str, marker: str = MARKERS[0]) -> Optional[Dict[str, str]]:
+    """The attributes of `marker`'s verdict in a review body, e.g. verdict=approve commit=abc1234."""
+    m = re.search(r"<!--\s*%s:verdict\b([^>]*)-->" % re.escape(marker), body or "")
+    if not m:
+        return None
+    return {k: v.strip('"') for k, v in ATTR_RE.findall(m.group(1))}
 
 
 class ScopeError(Exception):
@@ -85,18 +103,18 @@ def base_problem(base: str, default: str) -> Optional[str]:
             "post no review, and tell the Captain to retarget the PR to %s." % (default, base, default, default))
 
 
-def decide(head: str, reviews: List[Dict[str, Any]], state: str = "open") -> Dict[str, Any]:
-    """`reviews` each {"body", "submitted_at", "url"?}, in any order."""
+def decide(head: str, reviews: List[Dict[str, Any]], state: str = "open", marker: str = MARKERS[0]) -> Dict[str, Any]:
+    """`reviews` each {"body", "submitted_at", "url"?}, in any order; only `marker`'s verdicts count."""
     if state != "open":
         return {"action": "closed", "reason": "the PR is %s; there is nothing to review" % state, "last": None,
                 "round": None}
     verdicts = []
     for r in reviews:
-        marker = verdict_of(r.get("body") or "")
-        if marker is not None:
-            verdicts.append(dict(marker, at=r.get("submitted_at") or "", url=r.get("url") or ""))
+        found = verdict_of(r.get("body") or "", marker)
+        if found is not None:
+            verdicts.append(dict(found, at=r.get("submitted_at") or "", url=r.get("url") or ""))
     if not verdicts:
-        return {"action": "review", "reason": "no earlier code-review verdict on this PR", "last": None, "round": 1}
+        return {"action": "review", "reason": "no earlier %s verdict on this PR" % marker, "last": None, "round": 1}
     last = max(verdicts, key=lambda v: v["at"])
     if same_commit(last.get("commit"), head):
         return {"action": "up-to-date", "last": last, "round": None,
@@ -184,6 +202,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--pr", type=int, required=True)
     parser.add_argument("--repo", help="owner/name; default: the current repository")
+    parser.add_argument("--marker", choices=MARKERS, default=MARKERS[0],
+                        help="whose verdicts count: code-review (default) or typescript-review")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
@@ -196,7 +216,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if problem:
         print("pr_scope: %s#%d: %s" % (repo, args.pr, problem), file=sys.stderr)
         return 3
-    decided = decide(pr["head"], pr["reviews"], pr["state"])
+    decided = decide(pr["head"], pr["reviews"], pr["state"], args.marker)
     result = dict(decided, pr="%s#%d" % (repo, args.pr), url=pr["url"], title=pr["title"], head=pr["head"],
                   head_ref=pr["head_ref"], base=pr["base"], files=pr["files"], tickets=pr["tickets"],
                   captain=pr["captain"])

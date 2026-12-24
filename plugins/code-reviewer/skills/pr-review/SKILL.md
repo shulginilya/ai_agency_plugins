@@ -4,7 +4,7 @@ description: Reviews a pull request's code in a fresh context — correctness an
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.5.0"
+  version: "0.6.0"
 ---
 
 # PR review
@@ -15,7 +15,7 @@ scenario, and say nothing about the rest. The verdict comes from the
 findings, by rules, so it can't be argued into an approve.
 
 ```bash
-python scripts/pr_scope.py --pr 43                        # head, files, tickets, and review / re-review / up-to-date
+python ../review-rounds/scripts/pr_scope.py --pr 43       # head, files, tickets, and review / re-review / up-to-date
 python scripts/review_report.py findings.json --commit SHA --round R --captain LOGIN > review.md   # 0 approve, 1 changes, 3 stop
 gh pr review 43 --comment --body-file review.md
 python ../ticket-management/scripts/board.py move --project N --issue 42 --status "In progress"   # request changes
@@ -27,7 +27,7 @@ python ../ticket-management/scripts/board.py move --project N --issue 42 --statu
 
 ## 1. Scope the PR
 
-Run `pr_scope.py --pr N`. It prints the head commit, the base, every
+Run `pr_scope.py --pr N`, from the shared `review-rounds` skill. It prints the head commit, the base, every
 changed file with its line counts, the tickets the PR closes, the board
 column each one is in and where an approve moves it (`In approval`, or `QA`
 when the ticket is labelled `skip_approval`), and an `action`:

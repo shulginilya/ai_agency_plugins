@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Turn recorded TypeScript review findings into a verdict, approve or request changes, and the report that says so.
+"""Turn recorded TypeScript review findings into a verdict, approve, request changes or stop, and the report that says so.
 
-    review_report.py findings.json [--commit SHA] [--json]
+    review_report.py findings.json [--commit SHA] [--round N] [--captain LOGIN] [--skip-approval] [--no-move] [--json]
 
 findings.json:
 
@@ -16,7 +16,7 @@ run, so all three must be listed; react and node run when the change touches
 them. Every blocker, major and minor finding needs a `failure`: concrete inputs
 or state and the wrong result they produce. A finding without one is a hunch,
 and the file is refused. Nits need no failure and never change the verdict.
-`checks` is optional; a check whose result is fail must also appear as a
+`round`, `captain` and `skip_approval` are optional too, as their flags. `checks` is optional; a check whose result is fail must also appear as a
 blocker finding, and `findings` marks one that ran and reported nothing that
 blocks. `--commit` overrides the file's commit.
 
@@ -24,17 +24,27 @@ The verdict follows fixed rules, so it cannot be argued into an approve:
 
     approve          no blocker and no major finding
     request-changes  at least one blocker or major finding
+    stop             round 4 or later, and any blocker, major or minor left
+
+A PR review in the crew gives `--round` (the round the review-rounds skill's
+pr_scope.py printed) and `--captain`. On a stop the review loop ends: the report
+opens with an @mention of the Captain and what is still open. Given a round, the report
+names the column the closing ticket moves to: In approval on approve (QA with
+`--skip-approval`, for a ticket labelled skip_approval), In progress on request
+changes, Ready on a stop. `--no-move` is for a PR with a second reviewer: the
+report then names no move, as the card moves on both verdicts; a stop reads the
+same either way. Without a round (a local review), it names no move.
 
 The printed text is the report, also the PR comment body when it is posted. It
-ends with a `<!-- typescript-review:verdict ... -->` marker naming the verdict
-and the reviewed commit.
+ends with a `<!-- typescript-review:verdict ... -->` marker naming the verdict,
+the reviewed commit and the round, which pr_scope.py reads back to count rounds.
 
-A request-changes verdict is also saved: the verdict, counts and every finding go to
+A request-changes or stop verdict is also saved: the verdict, counts and every finding go to
 `<target>-<commit>.json` in ~/Documents/code_reviews (the folder is created; set
 TS_REVIEW_SAVE_DIR to use another). The path is printed on stderr. A save that fails prints
 "not saved" there and changes neither the report nor the exit status. An approve saves nothing.
 
-Standard library only. Exit status: 0 approve, 1 request changes, 2 bad input.
+Standard library only. Exit status: 0 approve, 1 request changes, 2 bad input, 3 stop.
 """
 
 from __future__ import annotations
@@ -48,10 +58,14 @@ from typing import Any, Dict, List, Optional
 
 SEVERITIES = ("blocker", "major", "minor", "nit")
 BLOCKING = ("blocker", "major")
+OPEN = ("blocker", "major", "minor")
+MAX_ROUNDS = 4
+SKIP_APPROVAL = "skip_approval"
+MOVE_TO = {"approve": "In approval", "request-changes": "In progress", "stop": "Ready"}
 PASSES = ("types", "correctness", "tests", "react", "node")
 REQUIRED_PASSES = ("types", "correctness", "tests")
 CHECK_RESULTS = ("pass", "fail", "findings", "not run")
-EXIT = {"approve": 0, "request-changes": 1}
+EXIT = {"approve": 0, "request-changes": 1, "stop": 3}
 MARKER_RE = re.compile(r"<!--\s*typescript-review:verdict\b([^>]*)-->")
 ATTR_RE = re.compile(r'(\w+)=("[^"]*"|\S+)')
 
@@ -80,6 +94,12 @@ def load(data: Any) -> Dict[str, Any]:
     missing = [p for p in REQUIRED_PASSES if p not in passes]
     if missing:
         raise ReportError("the %s pass always runs: add it to 'passes'" % ", ".join(missing))
+    rnd = data.get("round", 1)
+    if isinstance(rnd, bool) or not isinstance(rnd, int) or rnd < 1:
+        raise ReportError("'round' is the review round, a whole number from 1, not %r" % (rnd,))
+    captain = data.get("captain")
+    if captain is not None and not re.match(r"^[A-Za-z0-9-]+$", str(captain)):
+        raise ReportError("'captain' is a GitHub login, not %r" % (captain,))
     checks = data.get("checks", [])
     if not isinstance(checks, list):
         raise ReportError("'checks' must be a list")
@@ -115,9 +135,44 @@ def judge(data: Dict[str, Any]) -> Dict[str, Any]:
     order = {s: n for n, s in enumerate(SEVERITIES)}
     findings = sorted(data["findings"], key=lambda f: order[f["severity"]])
     counts = {s: sum(1 for f in findings if f["severity"] == s) for s in SEVERITIES}
-    verdict = "request-changes" if any(counts[s] for s in BLOCKING) else "approve"
+    rnd = data.get("round", 1)
+    if rnd >= MAX_ROUNDS and any(counts[s] for s in OPEN):
+        verdict = "stop"
+    elif any(counts[s] for s in BLOCKING):
+        verdict = "request-changes"
+    else:
+        verdict = "approve"
+    skip = verdict == "approve" and bool(data.get(SKIP_APPROVAL))
     return {"target": data.get("target"), "commit": data.get("commit"), "passes": list(data["passes"]),
-            "checks": list(data.get("checks", [])), "verdict": verdict, "counts": counts, "findings": findings}
+            "checks": list(data.get("checks", [])), "verdict": verdict, "counts": counts, "findings": findings,
+            "round": rnd, "captain": data.get("captain"), "local": "round" not in data,
+            "move_to": "QA" if skip else MOVE_TO[verdict]}
+
+
+def summary(result: Dict[str, Any]) -> str:
+    """The stop's hand-off to the Captain: who, how many rounds, and what is still open."""
+    counts = result["counts"]
+    left = ", ".join("%d %s" % (counts[s], s) for s in OPEN if counts[s])
+    who = "@%s " % result["captain"] if result.get("captain") else ""
+    return ("%s**Review stopped after %d rounds**: %s still open on `%s`. The ticket goes back to **Ready** "
+            "and the crew stops working on it; decide whether to fix, accept or split what is listed below."
+            % (who, result["round"], left, result.get("commit") or "unknown"))
+
+
+def move_line(result: Dict[str, Any]) -> Optional[str]:
+    """The sentence naming the card move this verdict makes, or None when it makes none here."""
+    if result["verdict"] == "stop":
+        return "Moving the ticket to **Ready**. The review loop stops here until the Captain picks it up."
+    if result.get("no_move"):
+        return "A second reviewer reads this commit too: the ticket moves once both verdicts are in, and the stricter one counts."
+    if result.get("local", True):
+        return None
+    if result["verdict"] == "request-changes":
+        return ("Moving the ticket to **In progress**: fix the blockers and majors below, push to this PR, "
+                "and it is reviewed again.")
+    if result["move_to"] == "QA":
+        return "Moving the ticket to **QA**: it is labelled `%s`, so it skips the Captain's review." % SKIP_APPROVAL
+    return "Moving the ticket to **In approval**, for the Captain's code review before QA."
 
 
 def save_dir() -> str:
@@ -142,9 +197,15 @@ def where(f: Dict[str, Any]) -> str:
 
 
 def render(result: Dict[str, Any]) -> str:
-    label = {"approve": "APPROVE", "request-changes": "REQUEST CHANGES"}[result["verdict"]]
-    lines = ["TypeScript review: **%s**" % label + (" — %s" % result["target"] if result.get("target") else ""), ""]
-    lines.append("Reviewed commit `%s`; passes: %s." % (result.get("commit") or "unknown", ", ".join(result["passes"])))
+    label = {"approve": "APPROVE", "request-changes": "REQUEST CHANGES", "stop": "STOP"}[result["verdict"]]
+    lines = [summary(result), ""] if result["verdict"] == "stop" else []
+    lines += ["TypeScript review: **%s**" % label + (" — %s" % result["target"] if result.get("target") else ""), ""]
+    lines.append("Reviewed commit `%s`%s; passes: %s." % (
+        result.get("commit") or "unknown", "" if result.get("local", True) else " (round %d)" % result["round"],
+        ", ".join(result["passes"])))
+    move = move_line(result)
+    if move:
+        lines.append(move)
     if result["checks"]:
         lines.append("Checks: %s." % "; ".join(
             "%s %s" % (c["name"], c["result"]) + (" (`%s`)" % c["command"] if c.get("command") else "")
@@ -164,7 +225,7 @@ def render(result: Dict[str, Any]) -> str:
     if nits:
         lines += ["", "Nits (optional, never blocking): " + "; ".join(
             "`%s` %s" % (where(f), str(f["claim"]).strip()) for f in nits)]
-    marker = {"verdict": result["verdict"], "commit": result.get("commit") or "unknown"}
+    marker = {"verdict": result["verdict"], "commit": result.get("commit") or "unknown", "round": result.get("round", 1)}
     lines += ["", "<!-- typescript-review:verdict %s -->" % " ".join("%s=%s" % kv for kv in marker.items())]
     return "\n".join(lines) + "\n"
 
@@ -176,6 +237,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("findings")
     parser.add_argument("--commit", help="the commit reviewed; overrides findings.json commit")
+    parser.add_argument("--round", type=int, help="the review round pr_scope.py printed; overrides findings.json round")
+    parser.add_argument("--captain", help="the Captain's GitHub login, @mentioned on a stop; overrides findings.json captain")
+    parser.add_argument("--skip-approval", action="store_true",
+                        help="the ticket is labelled %s: an approve moves it to QA" % SKIP_APPROVAL)
+    parser.add_argument("--no-move", action="store_true",
+                        help="a second reviewer reads this commit: name no card move in the report")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
@@ -183,11 +250,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             data = load(json.load(handle))
         if args.commit:
             data["commit"] = args.commit
+        if args.round is not None:
+            data["round"] = args.round
+        if args.captain:
+            data["captain"] = args.captain.lstrip("@")
+        if args.skip_approval:
+            data[SKIP_APPROVAL] = True
+        data = load(data)
     except (OSError, ValueError, ReportError) as exc:
         print("review_report: %s" % exc, file=sys.stderr)
         return 2
-    result = judge(data)
-    if result["verdict"] == "request-changes":
+    result = dict(judge(data), no_move=args.no_move)
+    if result["verdict"] in ("request-changes", "stop"):
         try:
             print("review_report: saved %s" % save(result), file=sys.stderr)
         except OSError as exc:

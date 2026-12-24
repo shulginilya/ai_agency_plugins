@@ -4,7 +4,7 @@ description: Reviews a TypeScript change — a React frontend, a Node.js backend
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.6.0"
+  version: "0.7.0"
 ---
 
 # TypeScript review
@@ -225,8 +225,19 @@ hunch, not a finding. Drop it.
 | --- | --- |
 | **approve** | no blocker and no major finding |
 | **request changes** | at least one blocker or major |
+| **stop** | round 4 or later, and any blocker, major or minor left |
 
-A request-changes review is also saved: `review_report.py` writes the verdict and
+A PR review that is posted (`--post`) is the crew's review: the review-rounds
+skill's `pr_scope.py --pr <N> --marker typescript-review` runs first. It refuses a
+PR whose base is not the default branch (exit 3: no review, no move), says when
+this head already has your verdict, and prints the round (1 plus your
+request-changes verdicts since your last approve or stop) and the Captain. Give
+both to `review_report.py` (`--round`, `--captain`), with `--skip-approval` when
+every closing ticket is labelled `skip_approval` and `--no-move` when a second
+reviewer reads the same commit. The report then names the card's move, and a
+stop opens with an @mention of the Captain and what is still open.
+
+A request-changes or stop review is also saved: `review_report.py` writes the verdict and
 every finding as JSON to `~/Documents/code_reviews/<target>-<commit>.json`
 (`TS_REVIEW_SAVE_DIR` picks another folder) and prints the path on stderr.
 Name that path in the report. An approve saves nothing.
@@ -243,9 +254,14 @@ Review a pull request given as a PR link or number the same way; post the report
 won't let a PR's author approve or request changes on their own PR, and the
 verdict is in the body.
 
+After posting a crew review, move each closing ticket's card as the review
+command says: stop to Ready (and email the Captain when an email connector is
+available), request changes to In progress, approve to In approval or QA. With
+`--no-move`, or on a review that is not posted, move nothing.
+
 Never edit, commit or push code, not even a one-line fix: a reviewer who
 patches what they review is no longer reviewing. Never create, edit or close a
-ticket or move a board card. If a finding deserves its own ticket, propose it
+ticket. If a finding deserves its own ticket, propose it
 in the report.
 
 ## Rules that keep a review useful

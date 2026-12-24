@@ -4,7 +4,7 @@ description: Runs ticket work through the crew where the GitHub Projects board h
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.15.0"
+  version: "0.16.0"
 ---
 
 # Crew workflow
@@ -238,11 +238,12 @@ default crew; without that line the default crew applies, as above. `/crew:roste
     rounds that asked for changes since the last round in which every reviewer
     who ran approved, or the last stop. A round is one review of a commit, by
     one reviewer or both.
-  - One command: run it, as above, `/code-reviewer:review` with `--round <R>`.
+  - One command: run it as printed, with `--round <R>`. Each reviewer moves
+    the card on its own verdict.
   - Two: the PR touches the code of both. Both review the same commit, one
     after the other, and neither moves a card:
     `/code-reviewer:review <PR> --no-move --round <R>`, then the other command
-    as printed. Then **the stricter verdict counts**, and you make the one move:
+    as printed, with `--no-move --round <R>` too. Then **the stricter verdict counts**, and you make the one move:
     a stop, or any finding but a nit in round 4, means step 8's stop (Ready; the
     code reviewer's stop has already @mentioned the Captain, otherwise do it
     yourself; email the summary); any request for changes means In progress; two

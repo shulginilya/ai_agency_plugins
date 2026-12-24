@@ -3,17 +3,22 @@
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
 SCRIPTS = PLUGIN / "skills" / "pr-review" / "scripts"
+ROUNDS = PLUGIN.parent / "_shared" / "skills" / "review-rounds" / "scripts"
 REPORT = SCRIPTS / "review_report.py"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(ROUNDS))
 import pr_scope  # noqa: E402
 import review_report  # noqa: E402
 
@@ -181,6 +186,43 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(pr_scope.decide("3333333", reviews)["round"], 1)
         reviews.append(self.review("request-changes", "3333333", "2026-10-03T00:00:00Z"))
         self.assertEqual(pr_scope.decide("4444444", reviews)["round"], 2)
+
+    def test_each_reviewer_counts_only_its_own_verdicts(self):
+        ts = {"body": "<!-- typescript-review:verdict verdict=request-changes commit=1111111 round=1 -->",
+              "submitted_at": "2026-10-01T00:00:00Z", "url": "t"}
+        general = self.review("request-changes", "2222222", "2026-10-02T00:00:00Z")
+        self.assertEqual(pr_scope.decide("2222222", [ts, general])["action"], "up-to-date")
+        self.assertEqual(pr_scope.decide("3333333", [ts, general])["round"], 2, "the TypeScript verdict is not counted")
+        mine = pr_scope.decide("2222222", [ts, general], marker="typescript-review")
+        self.assertEqual((mine["action"], mine["round"]), ("re-review", 2))
+        self.assertEqual(pr_scope.decide("1111111ff", [ts], marker="typescript-review")["action"], "up-to-date")
+        self.assertEqual(pr_scope.decide("abc", [general], marker="typescript-review")["action"], "review")
+
+    def test_the_marker_option_reaches_the_decision(self):
+        ts = {"body": "<!-- typescript-review:verdict verdict=approve commit=1111111 round=1 -->",
+              "submitted_at": "2026-10-01T00:00:00Z", "url": "t"}
+        pr = {"url": "u", "title": "t", "state": "open", "head": "1111111aaaa", "head_ref": "1-x", "base": "main",
+              "files": [], "reviews": [ts], "tickets": [], "captain": "cap"}
+        with mock.patch.object(pr_scope, "current_repo", return_value="acme/app"), \
+                mock.patch.object(pr_scope, "fetch", return_value=pr), \
+                mock.patch.object(pr_scope, "default_branch", return_value="main"):
+            for args, action in ((["--marker", "typescript-review"], "up-to-date"), ([], "review")):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(pr_scope.main(["--pr", "1", "--json"] + args), 0)
+                self.assertEqual(json.loads(out.getvalue())["action"], action, args)
+
+    def test_an_unknown_marker_is_refused(self):
+        with self.assertRaises(SystemExit) as caught, redirect_stderr(io.StringIO()):
+            pr_scope.main(["--pr", "1", "--marker", "other"])
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_the_review_command_runs_the_shared_scope(self):
+        body = (PLUGIN / "commands" / "review.md").read_text(encoding="utf-8")
+        self.assertIn("{{PLUGIN_ROOT}}/skills/review-rounds/scripts/pr_scope.py --pr", body)
+        self.assertNotIn("skills/pr-review/scripts/pr_scope.py", body)
+        manifest = json.loads((PLUGIN / "plugin.json").read_text(encoding="utf-8"))
+        self.assertIn("review-rounds", manifest["shared_skills"])
 
     def test_the_captain_is_the_first_assignee_else_the_owner(self):
         self.assertEqual(pr_scope.captain_of(["alice", "bob"], "acme/app"), "alice")

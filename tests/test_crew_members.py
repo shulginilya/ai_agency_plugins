@@ -59,7 +59,7 @@ class RepoMembersTest(unittest.TestCase):
         ts = data["plugins"]["typescript-code-reviewer"]
         self.assertEqual(ts["role"], "code-reviewer")
         self.assertEqual(ts["steps"], {"review": "/typescript-code-reviewer:review <PR> --post"})
-        self.assertFalse(ts["moves_cards"])
+        self.assertTrue(ts["moves_cards"])
         self.assertNotIn("crew", data["plugins"])  # the workflow itself is no role
 
 
