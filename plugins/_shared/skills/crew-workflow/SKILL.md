@@ -4,7 +4,7 @@ description: Runs ticket work through the crew where the GitHub Projects board h
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.17.0"
+  version: "0.18.0"
 ---
 
 # Crew workflow
