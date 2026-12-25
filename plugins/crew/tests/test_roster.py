@@ -867,6 +867,27 @@ class GitKeepingTest(unittest.TestCase):
         self.assertNotIn("/.claude/crew.json", self.exclude())
         self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "M .claude/crew.json")
 
+    def test_a_crew_committed_over_a_local_one_is_said(self):
+        self.cli("add", "typescript-developer")
+        self.assertNotIn("committed", self.cli("show").stdout)
+        (self.repo / ".claude/crew.json").write_text('{"crew": "typescript"}\n', encoding="utf-8")
+        git(self.repo, "add", "-f", ".claude/crew.json")
+        git(self.repo, "commit", "-q", "-m", "a team's crew, as a pull brings it")
+        shown = self.cli("show")
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn(".claude/crew.json is committed in this repository", shown.stdout)
+        self.assertIn(".git/info/exclude", shown.stdout)
+        self.assertIn("pull", " ".join((PLUGIN / "README.md").read_text(encoding="utf-8").split()))
+
+    def test_a_git_file_that_is_not_text_still_shows_the_crew(self):
+        tree = self.repo.parent / "odd"
+        tree.mkdir()
+        (tree / ".git").write_bytes(b"gitdir: \xff\xfe/x\n")
+        shown = self.cli("show", where=tree)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn("Crew: default", shown.stdout)
+        self.assertEqual(roster.main_root(tree), tree)
+
     def worktree(self, branch="313-x"):
         tree = self.repo.parent / "tree"
         git(self.repo, "worktree", "add", "-q", "-b", branch, str(tree))
