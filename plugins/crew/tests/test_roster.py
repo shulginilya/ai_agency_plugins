@@ -59,14 +59,14 @@ class RosterTest(RepoCase):
         n = len(roster.steps_of(members, "developer", "typescript-developer"))
         self.assertIn("| developer | typescript-developer | typescript | /typescript-developer:* (%d) |" % n, out)
         self.assertIn("| code-reviewer | code-reviewer | general | /code-reviewer:* (1) |", out)
-        self.assertNotIn("/developer:implement", out, "the full commands only with --steps")
+        self.assertNotIn("/developer:implement", self.cli("show", "--brief").stdout, "--brief leaves the list out")
 
     def test_show_stays_narrow_on_a_changed_crew(self):
         for setup in (("use", "typescript"), ("add", "typescript-code-reviewer"), ("remove", "designer"),
                       ("add", "typescript-code-reviewer", "--only")):
             with self.subTest(setup):
                 self.assertEqual(self.cli(*setup).returncode, 0)
-                for args in (("show",), ("show", "--steps")):
+                for args in (("show",), ("show", "--brief")):
                     out = self.cli(*args).stdout
                     self.assertLessEqual(max(len(line) for line in out.splitlines()), 100, out)
         out = self.cli("show").stdout
@@ -76,8 +76,8 @@ class RosterTest(RepoCase):
         self.assertNotIn("review: /typescript-code-reviewer", out, "the note leaves the commands to the table")
         self.assertIn("review: /typescript-code-reviewer", roster.roster_line(self.repo), "the session line keeps them")
 
-    def test_show_steps_lists_every_members_commands(self):
-        out = self.cli("show", "--steps").stdout
+    def test_show_lists_every_members_commands_by_default(self):
+        out = self.cli("show").stdout
         self.assertIn("| Role | Member | Specialty | Commands |", out)
         members = roster.load_members()
         for role, plugins in roster.effective(members, {}).items():
@@ -88,11 +88,30 @@ class RosterTest(RepoCase):
     def test_an_off_role_is_shown_skipped(self):
         self.cli("remove", "designer")
         self.assertIn("| designer | off | - | skipped |", self.cli("show").stdout)
-        self.assertIn("| designer | off | - | skipped |", self.cli("show", "--steps").stdout)
+        self.assertIn("| designer | off | - | skipped |", self.cli("show", "--brief").stdout)
+
+    def test_the_note_comes_under_the_table_before_the_command_list(self):
+        self.cli("remove", "designer")
+        out = self.cli("show").stdout
+        self.assertLess(out.index("| code-reviewer | code-reviewer |"), out.index("Changed from the default crew"))
+        self.assertLess(out.index("Changed from the default crew"), out.index("developer (developer):"))
+        self.assertNotIn("Changed from the default crew", self.cli("show").stdout.split("developer (developer):")[1])
+
+    def test_brief_is_the_table_and_note_without_the_list(self):
+        self.cli("remove", "designer")
+        out = self.cli("show", "--brief").stdout
+        self.assertIn("| Role | Member | Specialty | Commands |", out)
+        self.assertIn("- designer is off", out)
+        self.assertNotIn("developer (developer):", out)
+
+    def test_steps_is_gone(self):
+        self.assertEqual(self.cli("show", "--steps").returncode, 2)
 
     def test_the_roster_command_shows_the_output_whole(self):
         body = " ".join((Path(__file__).resolve().parent.parent / "commands" / "roster.md").read_text(encoding="utf-8").split())
         self.assertIn("in a code block, exactly as it printed", body)
+        self.assertNotIn("--steps", body)
+        self.assertIn("roster.py show` from the repository.", body)
         self.assertIn("never summarize, shorten or cut it", body.lower())
 
     def test_remove_member_takes_a_role_off(self):

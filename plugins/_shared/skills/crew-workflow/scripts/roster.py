@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """This repository's crew: which plugins fill each crew role, or that the role is off.
 
-    python roster.py show [--steps]                   # the crew in use, as a narrow table; --steps adds every command
+    python roster.py show [--brief]                   # the crew in use: a narrow table, then every command; --brief: table only
     python roster.py use CREW                         # switch to a named crew: default, typescript
     python roster.py for PATH... --role R --step S    # the command to run for those paths, per member
     python roster.py for --changed BASE [--head REF] --role R --step S    # the same, for a branch's changed files
@@ -424,21 +424,29 @@ def _commands(commands: List[str]) -> str:
     return "%d commands" % len(commands)
 
 
-def show(members: Dict[str, Any], config: Config, crew: str = DEFAULT_CREW, steps: bool = False) -> str:
-    """The crew as a table narrow enough to show whole; with `steps`, every member's commands under it."""
+def show(members: Dict[str, Any], config: Config, crew: str = DEFAULT_CREW) -> str:
+    """The crew as a table narrow enough to show whole."""
     changed = changed_roles(members, config, crew)
     lines = ["Crew: %s%s" % (crew, ", changed here: %s" % ", ".join(changed) if changed else ""), "",
              "| Role | Member | Specialty | Commands |", "| --- | --- | --- | --- |"]
-    listed: List[str] = []
     for role, plugins in effective(members, config).items():
         for plugin in plugins:
             commands = list(steps_of(members, role, plugin).values())
             lines.append("| %s | %s | %s | %s |" % (role, plugin, specialty(members, role, plugin), _commands(commands)))
-            if commands:
-                listed += ["", "%s (%s):" % (plugin, role)] + ["  %s" % c for c in commands]
         if not plugins:
             lines.append("| %s | %s | - | skipped |" % (role, OFF))
-    return "\n".join(lines + (listed if steps else []))
+    return "\n".join(lines)
+
+
+def command_list(members: Dict[str, Any], config: Config) -> str:
+    """Every member's commands, one block per member, in the table's order."""
+    blocks = []
+    for role, plugins in effective(members, config).items():
+        for plugin in plugins:
+            commands = list(steps_of(members, role, plugin).values())
+            if commands:
+                blocks.append("\n".join(["%s (%s):" % (plugin, role)] + ["  %s" % c for c in commands]))
+    return "\n\n".join(blocks)
 
 
 def _git_files(root: Path, *args: str) -> Optional[List[str]]:
@@ -535,7 +543,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             p.add_argument("--role")
             p.add_argument("--only", action="store_true", help="replace the role's members instead of joining them")
         elif name == "show":
-            p.add_argument("--steps", action="store_true", help="also list every member's commands")
+            p.add_argument("--brief", action="store_true", help="the table and its note, without every member's commands")
         elif name == "use":
             p.add_argument("crew", help="one of the crews in crews.json")
         elif name == "remove":
@@ -569,10 +577,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _for(args, root, members, config)
 
     if args.cmd == "show":
-        print(show(members, config, crew, args.steps))
+        print(show(members, config, crew))
         note = roster_line(root, members, brief=True)
         if note:
             print("\n" + note)
+        listed = "" if args.brief else command_list(members, config)
+        if listed:
+            print("\n" + listed)
         return 0
 
     default_of = {info["default"]: role for role, info in members["roles"].items()}
