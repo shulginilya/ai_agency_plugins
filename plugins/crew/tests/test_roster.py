@@ -51,6 +51,35 @@ class RosterTest(RepoCase):
         self.assertIsNone(roster.roster_line(self.repo))
         self.assertFalse(self.config.exists())
 
+    def test_show_is_a_narrow_table_with_each_members_commands_counted(self):
+        out = self.cli("show").stdout
+        self.assertLessEqual(max(len(line) for line in out.splitlines()), 100, out)
+        self.assertIn("| Role | Member | Specialty | Commands |", out)
+        members = roster.load_members()
+        n = len(roster.steps_of(members, "developer", "typescript-developer"))
+        self.assertIn("| developer | typescript-developer | typescript | /typescript-developer:* (%d) |" % n, out)
+        self.assertIn("| code-reviewer | code-reviewer | general | /code-reviewer:* (1) |", out)
+        self.assertNotIn("/developer:implement", out, "the full commands only with --steps")
+
+    def test_show_steps_lists_every_members_commands(self):
+        out = self.cli("show", "--steps").stdout
+        self.assertIn("| Role | Member | Specialty | Commands |", out)
+        members = roster.load_members()
+        for role, plugins in roster.effective(members, {}).items():
+            for plugin in plugins:
+                for command in roster.steps_of(members, role, plugin).values():
+                    self.assertIn(command, out)
+
+    def test_an_off_role_is_shown_skipped(self):
+        self.cli("remove", "designer")
+        self.assertIn("| designer | off | - | skipped |", self.cli("show").stdout)
+        self.assertIn("| designer | off | - | skipped |", self.cli("show", "--steps").stdout)
+
+    def test_the_roster_command_shows_the_output_whole(self):
+        body = " ".join((Path(__file__).resolve().parent.parent / "commands" / "roster.md").read_text(encoding="utf-8").split())
+        self.assertIn("in a code block, exactly as it printed", body)
+        self.assertIn("never summarize, shorten or cut it", body.lower())
+
     def test_remove_member_takes_a_role_off(self):
         result = self.cli("remove", "designer")
         self.assertEqual(result.returncode, 0, result.stderr)
