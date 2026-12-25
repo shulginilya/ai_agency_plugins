@@ -61,6 +61,21 @@ class RosterTest(RepoCase):
         self.assertIn("| code-reviewer | code-reviewer | general | /code-reviewer:* (1) |", out)
         self.assertNotIn("/developer:implement", out, "the full commands only with --steps")
 
+    def test_show_stays_narrow_on_a_changed_crew(self):
+        for setup in (("use", "typescript"), ("add", "typescript-code-reviewer"), ("remove", "designer"),
+                      ("add", "typescript-code-reviewer", "--only")):
+            with self.subTest(setup):
+                self.assertEqual(self.cli(*setup).returncode, 0)
+                for args in (("show",), ("show", "--steps")):
+                    out = self.cli(*args).stdout
+                    self.assertLessEqual(max(len(line) for line in out.splitlines()), 100, out)
+        out = self.cli("show").stdout
+        self.assertIn("- code-reviewer is typescript-code-reviewer (moves its cards)", out)
+        self.assertIn("- designer is off", out)
+        self.assertIn("Changed from the default crew (.claude/crew.json):", out)
+        self.assertNotIn("review: /typescript-code-reviewer", out, "the note leaves the commands to the table")
+        self.assertIn("review: /typescript-code-reviewer", roster.roster_line(self.repo), "the session line keeps them")
+
     def test_show_steps_lists_every_members_commands(self):
         out = self.cli("show", "--steps").stdout
         self.assertIn("| Role | Member | Specialty | Commands |", out)

@@ -266,14 +266,19 @@ def who(root: Path, members: Dict[str, Any], config: Config, role: str, step: st
     return [(steps_of(members, role, n)[step], n, taken[n]) for n in doing if n in taken]
 
 
-def _member_text(members: Dict[str, Any], role: str, plugin: str) -> str:
-    steps = ", ".join("%s: %s" % (s, c) for s, c in steps_of(members, role, plugin).items())
+def _member_text(members: Dict[str, Any], role: str, plugin: str, brief: bool = False) -> str:
     moves = plugin == members["roles"][role]["default"] or members["plugins"][plugin]["moves_cards"]
-    return "%s (%s; %s)" % (plugin, steps, "moves its cards" if moves else "moves no cards")
+    moved = "moves its cards" if moves else "moves no cards"
+    if brief:  # the table above it already names the commands
+        return "%s (%s)" % (plugin, moved)
+    steps = ", ".join("%s: %s" % (s, c) for s, c in steps_of(members, role, plugin).items())
+    return "%s (%s; %s)" % (plugin, steps, moved)
 
 
-def roster_line(root: Path, members: Optional[Dict[str, Any]] = None) -> Optional[str]:
-    """The session-start line naming every role that differs from the default crew, or None for that crew."""
+def roster_line(root: Path, members: Optional[Dict[str, Any]] = None, brief: bool = False) -> Optional[str]:
+    """The session-start line naming every role that differs from the default crew, or None for that crew.
+
+    `brief`: the note under `show`'s table instead: one role a line, without the commands the table names."""
     crew, config, error = read_crew(root)
     if error:
         line = "crew roster: %s, so the default crew applies. Tell the Captain; /crew:roster shows it." % error
@@ -296,12 +301,15 @@ def roster_line(root: Path, members: Optional[Dict[str, Any]] = None) -> Optiona
         elif not chosen:
             parts.append("%s is off" % role)
         elif chosen != usual:
-            parts.append("%s is %s" % (role, " and ".join(_member_text(members, role, n) for n in chosen)))
+            parts.append("%s is %s" % (role, " and ".join(_member_text(members, role, n, brief) for n in chosen)))
     if unknown:
         parts.append("%d %s no crew role and %s ignored" % (unknown, "entry names" if unknown == 1 else "entries name",
                                                           "is" if unknown == 1 else "are"))
     if not parts:
         return None
+    if brief:
+        return "\n".join(["Changed from the default crew (.claude/crew.json):"] + ["- %s" % p for p in parts]) \
+            .encode("ascii", "replace").decode("ascii")
     line = ("crew roster (.claude/crew.json): %s%s. Follow the crew-workflow skill's Roster section for these roles."
             % ("" if crew == DEFAULT_CREW else "the %s crew: " % crew, "; ".join(parts)))
     return line.encode("ascii", "replace").decode("ascii")
@@ -562,7 +570,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.cmd == "show":
         print(show(members, config, crew, args.steps))
-        note = roster_line(root, members)
+        note = roster_line(root, members, brief=True)
         if note:
             print("\n" + note)
         return 0
