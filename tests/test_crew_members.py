@@ -63,14 +63,14 @@ class RepoMembersTest(unittest.TestCase):
         self.assertNotIn("crew", data["plugins"])  # the workflow itself is no role
 
 
-    def test_the_typescript_developer_is_on_the_default_crew_with_every_developer_step(self):
+    def test_the_typescript_developer_can_take_every_developer_step(self):
         data = json.loads(MEMBERS.read_text(encoding="utf-8"))
         ts, role = data["plugins"]["typescript-developer"], data["roles"]["developer"]
-        self.assertEqual(role["specialists"], ["typescript-developer"])
+        self.assertEqual(role["specialists"], [], "every crew role has one member")
         self.assertEqual((ts["role"], ts["specialty"], ts["files"]), ("developer", "typescript", ["package.json"]))
         self.assertEqual(set(ts["steps"]), set(role["steps"]))
         self.assertEqual(role["whole_change"], ["address-review", "bisect", "resolve-conflicts", "ship", "start", "tdd", "verify"])
-        self.assertEqual(data["roles"]["code-reviewer"]["specialists"], [])  # joins where a repository adds it
+        self.assertEqual(data["roles"]["code-reviewer"]["specialists"], [])
         self.assertEqual(data["plugins"]["typescript-code-reviewer"]["specialty"], "typescript")
 
 
@@ -107,14 +107,14 @@ class BuildTest(unittest.TestCase):
         def crew(**roles):
             return {"default": {"description": "D.", "roles": {}}, "ts": {"description": "T.", "roles": roles}}
 
-        fine = {"developer": ["developer", "typescript-developer"], "qa": "off", "code-reviewer": "code-reviewer"}
+        fine = {"developer": "typescript-developer", "qa": "off", "code-reviewer": ["typescript-code-reviewer"]}
         self.assertEqual(members.crew_problems(data, crew(**fine)), [])
         for crews, why in (([], "expected an object"), ({"ts": {}}, "default among them"),
                            ({"default": {"description": "D.", "roles": {"qa": "off"}}}, "the default members"),
                            ({"default": {"roles": {}}}, "needs a description"), (dict(crew(), **{"T S": {}}), "short lowercase"),
                            (crew(cook="off"), "'cook' is no crew role"), (crew(qa="developer"), "can't fill qa"),
                            (crew(qa=[]), "no member can't fill qa"), (crew(qa=["off"]), "can't fill qa"),
-                           (crew(qa=[5]), "can't fill qa"), (crew(qa=["qa", "qa"]), "two members with the same specialty")):
+                           (crew(qa=[5]), "can't fill qa"), (crew(qa=["qa", "qa"]), "qa takes one member")):
             with self.subTest(why=why):
                 self.assertIn(why, "\n".join(members.crew_problems(data, crews)))
 
@@ -131,29 +131,38 @@ class BuildTest(unittest.TestCase):
         self.assertIn("d: a replacement needs at least one step", text)
 
     def test_bad_specialties_are_named(self):
-        good = {"role": "reviewer", "steps": {"review": "/%s:review"}, "specialty": "ts", "files": ["package.json"],
-                "on_default_crew": True}
+        good = {"role": "reviewer", "steps": {"review": "/%s:review"}, "specialty": "ts", "files": ["package.json"]}
 
         def plugin(name, **changes):
             crew = dict(good, steps={"review": "/%s:review" % name}, **changes)
             _plugin(self.root, name, {k: v for k, v in crew.items() if v is not None}, ["review"])
 
         plugin("a")
-        plugin("b")  # the same specialty on the default crew
         plugin("c", specialty="Type Script")
         plugin("d", specialty="go", files=None)
         plugin("e", specialty="rust", files=["../Cargo.toml"])
-        plugin("f", specialty=None, files=None)  # a second general member on the default crew
         plugin("g", specialty="zig", code=["zig"])
         _, errors = members.build(self.root, self._team("crew", "reviewer"))
         text = "\n".join(errors)
-        self.assertNotIn("a: ", text.split("b: ")[0])
-        self.assertIn("b: the default crew's reviewer role already has a ts member, a", text)
+        self.assertNotIn("a: ", text)
         self.assertIn("c: specialty", text)
         self.assertIn("d: a specialist names the files", text)
         self.assertIn("e: files", text)
-        self.assertIn("f: the default crew's reviewer role already has a general member, reviewer", text)
         self.assertIn("g: code", text)
+
+    def test_no_plugin_joins_a_role_on_the_default_crew(self):
+        _plugin(self.root, "ts", {"role": "reviewer", "steps": {"review": "/ts:review"}, "specialty": "ts",
+                                  "files": ["package.json"], "on_default_crew": True}, ["review"])
+        data, errors = members.build(self.root, self._team("crew", "reviewer"))
+        self.assertIn("ts: every crew role has one member", "\n".join(errors))
+        self.assertEqual(data["roles"]["reviewer"]["specialists"], [])
+
+    def test_a_crew_gives_each_role_one_member(self):
+        data = json.loads(MEMBERS.read_text(encoding="utf-8"))
+        self.assertTrue(all(info["specialists"] == [] for info in data["roles"].values()))
+        crews = {"default": {"description": "D.", "roles": {}},
+                 "ts": {"description": "T.", "roles": {"code-reviewer": ["code-reviewer", "typescript-code-reviewer"]}}}
+        self.assertIn("crew ts: code-reviewer takes one member", "\n".join(members.crew_problems(data, crews)))
 
     def test_team_json_must_list_exactly_the_default_members(self):
         _, errors = members.build(self.root, self._team("crew", "reviewer", "ghost"))

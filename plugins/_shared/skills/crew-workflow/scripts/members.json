@@ -4,9 +4,7 @@
     "developer": {
       "title": "Developer",
       "default": "developer",
-      "specialists": [
-        "typescript-developer"
-      ],
+      "specialists": [],
       "steps": {
         "address-review": "/developer:address-review",
         "bisect": "/developer:bisect",

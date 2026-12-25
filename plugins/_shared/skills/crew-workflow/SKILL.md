@@ -4,7 +4,7 @@ description: Runs ticket work through the crew where the GitHub Projects board h
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.18.1"
+  version: "0.19.0"
 ---
 
 # Crew workflow
@@ -29,9 +29,9 @@ Without either line, this skill does not apply.
 
 1. **Every step runs through its crew command** (the routing below). Code for
    a ticket is written by `/developer:implement`, `/developer:fix`,
-   `/developer:tdd` or `/developer:refactor`, or by the specialist's command
-   of the same name that the roster gives (Routing). Never by hand outside
-   them.
+   `/developer:tdd` or `/developer:refactor`, or by the developer member's
+   command of the same name that the roster gives (Routing). Never by hand
+   outside them.
 2. **Never ask from In Definition to In approval.** While a ticket is anywhere
    from In Definition to In approval, make every ticket or board write without
    asking: creating or editing the ticket, a comment, a label, moving its card.
@@ -109,8 +109,8 @@ and what the Captain decides next.
    can't be tested as written goes back through `/scrum-master:refine #N`
    before building; ask the Captain only when refine needs their decision.
 3. New or changed UI: `/designer:spec #N` before building.
-4. `/developer:implement #N`, or the specialist's command the roster gives for
-   the folder being changed (Routing): test-first, in slices. State the change
+4. `/developer:implement #N`, or the developer member's command the roster
+   gives (Routing): test-first, in slices. State the change
    plan and carry on; it does not wait for the Captain.
 5. New or changed UI: `/designer:review` on the built UI, and fix every
    blocker.
@@ -154,16 +154,13 @@ asking:
 
 ## Routing
 
-The commands below are each role's general member's. The developer role can also
-have specialists. Before an implement, diagnose, fix or refactor step, ask who
-takes the files or folders being changed, from the repository's root:
-`python scripts/roster.py for <paths> --role developer
+The commands below are the default crew's. Every crew role has one member, and a
+crew can give a role to another plugin (Roster). Before an implement, diagnose,
+fix or refactor step, ask the roster for the developer's command, from the
+repository's root: `python scripts/roster.py for <paths> --role developer
 --step <implement|diagnose|fix|refactor>`, with the step you are about to run.
-Run the command it prints, with the same rules. When it prints two, each does the
-slices in its own paths, on the same branch. When a command it prints is not
-installed in this session, use the `/developer:` command of the same name. start,
-tdd, verify, bisect, ship, address-review and resolve-conflicts cover the whole change and stay with
-the general member.
+Run the command it prints, with the same rules. When a command it prints is not
+installed in this session, use the `/developer:` command of the same name.
 
 - Feature, ticket or change: `/developer:implement`, only after the ticket
   exists and is In progress (rule 7). Build it test-first: each slice in
@@ -213,15 +210,15 @@ the general member.
 
 ## Roster
 
-Each repository can take a crew role off, give it to another plugin, or give it
-several members with different specialties, in its checked-in
+Every crew role has one member. Each repository can take a crew role off or give
+it to another plugin in place of its member, in its checked-in
 `.claude/crew.json`. It can also take a whole crew, `default` or `typescript`:
 `/crew:use <crew>` names it in that file, and single roles change on top of it.
 The session-start line `crew roster ...` names every role that differs from the
 default crew; without that line the default crew applies, as above. `/crew:roster` shows the whole crew.
 
-- **A role with other members:** run the commands the line names for that role
-  instead of the default's. A step none of its members has a command for is
+- **A role given to another plugin:** run the commands the line names for that
+  role instead of the default's. A step its member has no command for is
   skipped, as if the role were off. When the line says a member **moves no
   cards**, make the default role's moves yourself on its verdict, with the
   `ticket-management` skill, one column at a time: approve to In approval (QA
@@ -231,25 +228,6 @@ default crew; without that line the default crew applies, as above. `/crew:roste
   fourth round still has findings, stop as step 8 does: move the card to Ready,
   @mention the Captain on the PR with a summary of the rounds and what is still
   open, and stop.
-- **Two reviewers on the crew:** before each review, after `git fetch`, run
-  `python scripts/roster.py for --changed origin/<default branch>
-  --head origin/<PR branch> --role code-reviewer --step review`.
-  - The round `R` is yours to count while the crew has two reviewers: 1 plus the
-    rounds that asked for changes since the last round in which every reviewer
-    who ran approved, or the last stop. A round is one review of a commit, by
-    one reviewer or both.
-  - One command: run it as printed, with `--round <R>`. Each reviewer moves
-    the card on its own verdict.
-  - Two: the PR touches the code of both. Both review the same commit, one
-    after the other, and neither moves a card:
-    `/code-reviewer:review <PR> --no-move --round <R>`, then the other command
-    as printed, with `--no-move --round <R>` too. Then **the stricter verdict counts**, and you make the one move:
-    a stop, or any finding but a nit in round 4, means step 8's stop (Ready; the
-    code reviewer's stop has already @mentioned the Captain, otherwise do it
-    yourself; email the summary); any request for changes means In progress; two
-    approves mean In approval (QA with `skip_approval`).
-  - When the second reviewer is not installed, run `/code-reviewer:review <PR>`
-    alone, with its own moves, and say so in the report.
 - **A role that is off:** skip its steps, and make its moves as below. Never
   improvise the role's work in its place.
 

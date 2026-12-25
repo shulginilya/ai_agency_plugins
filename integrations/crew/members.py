@@ -18,12 +18,12 @@ would (if not, the session does).
 
 A default member is the role's general one. Another member may have a specialty:
 
-    "specialty": "typescript", "files": ["package.json"], "code": [".ts", ".js"],
-    "on_default_crew": true
+    "specialty": "typescript", "files": ["package.json"], "code": [".ts", ".js"]
 
-"files" are the project files that mark its code, "code" the languages it takes
-(any when left out), and "on_default_crew" puts it on the role in every repository
-that does not say otherwise. One role holds one member per specialty.
+"files" are the project files that mark its code, and "code" the languages it takes
+(any when left out). Every crew role has one member: another member takes the role
+in place of the default one, on a named crew or a repository's crew.json, never
+beside it ("on_default_crew" is refused).
 
 The crew's default members must be exactly the keys of "crew" in team.json
 (besides "crew", the workflow, which is no role). The named crews are written by hand
@@ -155,13 +155,9 @@ def build(plugins: Path = PLUGINS, team: Path = TEAM) -> Tuple[Dict[str, Any], L
         if not good or problems:
             continue
         if crew.get("on_default_crew"):
-            held = {GENERAL: role}
-            held.update({replacements[n]["specialty"]: n for n in roles[role]["specialists"]})
-            if special["specialty"] in held:
-                errors.append("%s: the default crew's %s role already has a %s member, %s"
-                              % (name, role, special["specialty"], held[special["specialty"]]))
-                continue
-            roles[role]["specialists"].append(name)
+            errors.append("%s: every crew role has one member, so it can't be on the default crew beside %s"
+                          % (name, role))
+            continue
         replacements[name] = dict({"role": role, "steps": dict(steps),
                                    "moves_cards": bool(crew.get("moves_cards", False))}, **special)
     return {"_comment": COMMENT, "roles": roles, "plugins": replacements}, errors
@@ -191,8 +187,8 @@ def crew_problems(data: Dict[str, Any], crews: Any) -> List[str]:
                 not isinstance(n, str) or data["plugins"].get(n, {}).get("role") != role)]
             if unfit or value == []:
                 errors.append("crews.json: crew %s: %s can't fill %s" % (crew, unfit or "no member", role))
-            elif len({GENERAL if n == general else data["plugins"][n]["specialty"] for n in names}) < len(names):
-                errors.append("crews.json: crew %s: %s has two members with the same specialty" % (crew, role))
+            elif len(names) > 1:
+                errors.append("crews.json: crew %s: %s takes one member" % (crew, role))
     return errors
 
 

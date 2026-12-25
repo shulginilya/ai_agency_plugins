@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import re
 import os
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,7 +23,7 @@ sys.path.insert(0, str(SCRIPTS))
 import roster  # noqa: E402
 
 ROLES = ["developer", "designer", "scrum-master", "qa", "devops", "code-reviewer"]
-DEFAULT = {**{r: [r] for r in ROLES}, "developer": ["developer", "typescript-developer"]}
+DEFAULT = {r: [r] for r in ROLES}
 
 
 class RepoCase(unittest.TestCase):
@@ -48,8 +51,6 @@ class RosterTest(RepoCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for role in ROLES:
             self.assertIn([role, role, "general"], [row.split()[:3] for row in self.table(result.stdout)[2]])
-        self.assertIn(["developer", "typescript-developer", "typescript"],
-                      [row.split()[:3] for row in self.table(result.stdout)[2]])
         self.assertIsNone(roster.roster_line(self.repo))
         self.assertFalse(self.config.exists())
 
@@ -94,8 +95,8 @@ class RosterTest(RepoCase):
         self.assertNotIn("developer (developer):", out, "no separate list under the table")
 
     def test_show_stays_narrow_and_aligned_on_a_changed_crew(self):
-        for setup in (("use", "typescript"), ("add", "typescript-code-reviewer"), ("remove", "designer"),
-                      ("add", "typescript-code-reviewer", "--only")):
+        for setup in (("use", "typescript"), ("use", "default"), ("add", "typescript-code-reviewer"),
+                      ("remove", "designer")):
             with self.subTest(setup):
                 self.assertEqual(self.cli(*setup).returncode, 0)
                 for args in (("show",), ("show", "--brief")):
@@ -124,11 +125,49 @@ class RosterTest(RepoCase):
         out = self.cli("show", "--brief").stdout
         _, rows = self.assertAligned(out)
         members = roster.load_members()
-        n = len(roster.steps_of(members, "developer", "typescript-developer"))
-        self.assertIn(["developer", "typescript-developer", "typescript", "/typescript-developer:*", "(%d)" % n],
-                      [row.split() for row in rows])
+        n = len(roster.steps_of(members, "developer", "developer"))
+        self.assertIn(["developer", "developer", "general", "/developer:*", "(%d)" % n], [row.split() for row in rows])
         self.assertNotIn("/developer:implement", out)
         self.assertEqual(len(rows), sum(max(len(p), 1) for p in roster.effective(members, {}).values()))
+
+    def test_every_role_has_one_member_on_every_crew(self):
+        for setup in ((), ("use", "typescript"), ("use", "default")):
+            with self.subTest(setup):
+                if setup:
+                    self.assertEqual(self.cli(*setup).returncode, 0)
+                found = roster.effective(roster.load_members(), roster.read_config(self.repo)[0])
+                self.assertTrue(all(len(names) == 1 for names in found.values()), found)
+                _, _, rows = self.table(self.cli("show").stdout)
+                firsts = [r.split()[0] for r in rows if not r.startswith(" ")]
+                self.assertEqual(sorted(firsts), sorted(ROLES), "one member row per role")
+        self.assertEqual(found["developer"], ["developer"])
+        self.cli("use", "typescript")
+        found = roster.effective(roster.load_members(), roster.read_config(self.repo)[0])
+        self.assertEqual((found["developer"], found["code-reviewer"]),
+                         (["typescript-developer"], ["typescript-code-reviewer"]))
+
+    def test_adding_a_member_replaces_the_one_there(self):
+        for plugin, role, old in (("typescript-code-reviewer", "code-reviewer", "code-reviewer"),
+                                  ("typescript-developer", "developer", "developer"),
+                                  ("developer", "developer", "typescript-developer")):
+            with self.subTest(plugin):
+                result = self.cli("add", plugin)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("%s replaces %s" % (plugin, old), result.stdout)
+                found = roster.effective(roster.load_members(), roster.read_config(self.repo)[0])
+                self.assertEqual(found[role], [plugin])
+
+    def test_a_crew_json_role_with_two_members_gives_one(self):
+        self.config.parent.mkdir(exist_ok=True)
+        self.config.write_text(json.dumps({"roles": {"code-reviewer": ["code-reviewer", "typescript-code-reviewer"]}}),
+                               encoding="utf-8")
+        found = roster.effective(roster.load_members(), roster.read_config(self.repo)[0])
+        self.assertEqual(found["code-reviewer"], ["code-reviewer"])
+        self.assertIn("names code-reviewer and typescript-code-reviewer, but a role takes one member",
+                      roster.roster_line(self.repo))
+
+    def test_only_is_gone(self):
+        self.assertEqual(self.cli("add", "typescript-code-reviewer", "--only").returncode, 2)
 
     def test_steps_is_gone(self):
         self.assertEqual(self.cli("show", "--steps").returncode, 2)
@@ -163,8 +202,8 @@ class RosterTest(RepoCase):
             self.assertEqual(self.cli("remove", role).returncode, 0, role)
         self.assertEqual(self.saved()["roles"], {r: "off" for r in ROLES})
 
-    def test_add_member_only_replaces_a_role_and_names_its_commands(self):
-        result = self.cli("add", "typescript-code-reviewer", "--only")
+    def test_add_member_replaces_a_role_and_names_its_commands(self):
+        result = self.cli("add", "typescript-code-reviewer")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.saved(), {"roles": {"code-reviewer": "typescript-code-reviewer"}})
         line = roster.roster_line(self.repo)
@@ -174,8 +213,8 @@ class RosterTest(RepoCase):
 
     def test_adding_the_default_back_drops_the_role_from_the_config(self):
         self.cli("remove", "designer")
-        self.cli("add", "typescript-code-reviewer", "--only")
-        self.assertEqual(self.cli("add", "code-reviewer", "--only").returncode, 0)
+        self.cli("add", "typescript-code-reviewer")
+        self.assertEqual(self.cli("add", "code-reviewer").returncode, 0)
         self.assertEqual(self.saved(), {"roles": {"designer": "off"}})
         self.assertEqual(self.cli("add", "designer", "--role", "designer").returncode, 0)
         self.assertEqual(self.saved(), {"roles": {}})
@@ -222,33 +261,16 @@ class RosterTest(RepoCase):
         self.assertEqual(roster.step_command(members, ts, "code-reviewer", "review"),
                          "/typescript-code-reviewer:review <PR> --post")
 
-    def test_a_second_member_joins_and_leaves_a_role(self):
-        result = self.cli("add", "typescript-code-reviewer")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        both = ["code-reviewer", "typescript-code-reviewer"]
-        self.assertEqual(self.saved(), {"roles": {"code-reviewer": both}})
-        line = roster.roster_line(self.repo)
-        self.assertIn("code-reviewer is code-reviewer", line)
-        self.assertIn("and typescript-code-reviewer", line)
-        self.assertIn(["code-reviewer", "typescript-code-reviewer", "typescript"],
-                      [r.split()[:3] for r in self.table(self.cli("show").stdout)[2]])
-        self.assertEqual(self.cli("remove", "typescript-code-reviewer").returncode, 0)
-        self.assertEqual(self.saved(), {"roles": {}})
-
-    def test_a_replaced_role_takes_its_general_member_back_beside_the_replacement(self):
-        self.cli("add", "typescript-code-reviewer", "--only")
+    def test_adding_the_default_member_back_replaces_the_other(self):
+        self.cli("add", "typescript-code-reviewer")
         self.assertEqual(self.cli("add", "code-reviewer").returncode, 0)
-        self.assertEqual(self.saved()["roles"]["code-reviewer"], ["code-reviewer", "typescript-code-reviewer"])
-
-    def test_a_repository_can_turn_the_typescript_developer_off(self):
-        self.assertEqual(self.cli("remove", "typescript-developer").returncode, 0)
-        self.assertEqual(self.saved(), {"roles": {"developer": ["developer"]}})
-        members = roster.load_members()
-        config, _ = roster.read_config(self.repo)
-        self.assertEqual(roster.effective(members, config)["developer"], ["developer"])
-        self.assertIn("developer is developer (", roster.roster_line(self.repo))
-        self.assertEqual(self.cli("add", "typescript-developer").returncode, 0)
         self.assertEqual(self.saved(), {"roles": {}})
+
+    def test_removing_a_plugin_not_on_the_crew_is_refused(self):
+        result = self.cli("remove", "typescript-developer")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("typescript-developer is not on this crew", result.stderr)
+        self.assertFalse(self.config.exists())
 
     def test_an_off_role_gets_only_the_member_added_or_its_default_crew_back(self):
         self.cli("remove", "developer")
@@ -259,7 +281,7 @@ class RosterTest(RepoCase):
         self.assertEqual(self.saved(), {"roles": {}})
 
     def test_removing_the_last_member_turns_the_role_off(self):
-        self.cli("add", "typescript-code-reviewer", "--only")
+        self.cli("add", "typescript-code-reviewer")
         self.assertEqual(self.cli("remove", "typescript-code-reviewer").returncode, 0)
         self.assertEqual(self.saved(), {"roles": {"code-reviewer": "off"}})
 
@@ -272,7 +294,7 @@ class RosterTest(RepoCase):
     def test_removing_a_role_named_like_its_member_says_how_to_remove_only_the_member(self):
         result = self.cli("remove", "developer")
         self.assertIn("developer is off", result.stdout)
-        self.assertIn("add typescript-developer --only", result.stdout)
+        self.assertNotIn("--only", result.stdout)
 
     def _config(self, value):
         self.config.parent.mkdir(exist_ok=True)
@@ -302,20 +324,16 @@ class RosterTest(RepoCase):
 
     def test_the_line_says_why_an_entry_cannot_stand_and_who_moves_cards(self):
         self._config({"developer": ["developer", "developer"]})
-        self.assertIn("two members with the same specialty", roster.roster_line(self.repo))
+        self.assertIn("but a role takes one member", roster.roster_line(self.repo))
         self._config({"developer": ["developer", "notes"]})
         self.assertIn("which can't fill it", roster.roster_line(self.repo))
         self._config({"developer": "typescript-developer"})
         self.assertIn("moves its cards", roster.roster_line(self.repo))
-        self._config({"code-reviewer": ["code-reviewer", "typescript-code-reviewer"]})
-        general, ts = roster.roster_line(self.repo).split(" and typescript-code-reviewer")
-        self.assertIn("moves its cards", general)
-        self.assertIn("moves its cards", ts)
+        self._config({"code-reviewer": "typescript-code-reviewer"})
+        self.assertIn("moves its cards", roster.roster_line(self.repo))
         members = roster.load_members()
         members["plugins"]["typescript-code-reviewer"]["moves_cards"] = False  # a member that leaves the moves to the session
-        general, ts = roster.roster_line(self.repo, members).split(" and typescript-code-reviewer")
-        self.assertIn("moves its cards", general)
-        self.assertIn("moves no cards", ts)
+        self.assertIn("moves no cards", roster.roster_line(self.repo, members))
 
     def test_adding_a_default_member_repairs_an_entry_that_cannot_stand(self):
         for value in ("notes", [], ["qa", "notes"]):
@@ -324,17 +342,15 @@ class RosterTest(RepoCase):
                 self.assertEqual(self.cli("add", "qa").returncode, 0)
                 self.assertEqual(self.saved(), {"roles": {}})
 
-    def test_two_members_with_one_specialty_are_refused(self):
+    def test_with_member_replaces_the_roles_member(self):
         members = roster.load_members()
-        members["plugins"]["other-ts"] = dict(members["plugins"]["typescript-developer"])
-        config, error = roster.with_member(members, {}, "developer", "other-ts")
-        self.assertIsNone(config)
-        self.assertIn("typescript-developer", error)
-        self.assertIn("typescript", error)
-        config, error = roster.with_member(members, {}, "developer", "other-ts", only=True)
-        self.assertEqual((config, error), ({"developer": "other-ts"}, None))
-        bad = {"developer": ["typescript-developer", "other-ts"]}
-        self.assertEqual(roster.effective(members, bad)["developer"], DEFAULT["developer"])
+        self.assertEqual(roster.with_member(members, {}, "developer", "typescript-developer"),
+                         {"developer": "typescript-developer"})
+        self.assertEqual(roster.with_member(members, {"developer": "typescript-developer"}, "developer", "developer"), {})
+        self.assertEqual(roster.with_member(members, {}, "developer", "developer"), {})
+        bad = {"developer": ["developer", "typescript-developer"]}
+        self.assertEqual(roster.effective(members, bad)["developer"], ["developer"])
+        self.assertEqual(roster.with_member(members, bad, "developer", "developer"), {}, "an entry that can't stand goes")
 
     def test_step_command_prefers_the_general_member(self):
         members = roster.load_members()
@@ -407,9 +423,9 @@ class CrewsTest(RepoCase):
         # a role back at the default crew's members differs from this crew's, so the file says so
         self.assertEqual(self.cli("add", "developer").returncode, 0)
         self.assertEqual(self.saved(), {"crew": "typescript", "roles": {"developer": "developer", "designer": "off"}})
-        self.assertEqual(self.crew()["developer"], ["developer", "typescript-developer"])
+        self.assertEqual(self.crew()["developer"], ["developer"])
         # and a role back at this crew's own leaves the file
-        self.assertEqual(self.cli("add", "typescript-developer", "--only").returncode, 0)
+        self.assertEqual(self.cli("add", "typescript-developer").returncode, 0)
         self.assertEqual(self.cli("add", "designer").returncode, 0)
         self.assertEqual(self.saved(), {"crew": "typescript", "roles": {}})
 
@@ -490,6 +506,17 @@ class CrewsTest(RepoCase):
         self.assertIn("Check that these plugins are installed: typescript-developer, designer", out)
 
 
+LOAD_MEMBERS = roster.load_members
+
+
+def two_members():
+    """members.json as it was when a role could have two members: the TypeScript ones beside the general ones."""
+    members = LOAD_MEMBERS()
+    members["roles"]["developer"]["specialists"] = ["typescript-developer"]
+    members["roles"]["code-reviewer"]["specialists"] = ["typescript-code-reviewer"]
+    return members
+
+
 class WhoTest(unittest.TestCase):
     """roster.py for: which member takes a path (#281)."""
 
@@ -506,9 +533,17 @@ class WhoTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def who(self, *paths, role="developer", step="implement", more=()):
-        return subprocess.run([sys.executable, str(ROSTER), "for", *paths, "--role", role, "--step", step,
-                               "--repo", str(self.repo), *more], capture_output=True, text=True, check=False)
+    def who(self, *paths, role="developer", step="implement", more=(), real=False):
+        """roster.py for, run in this process on two_members() (`real`: members.json as it is). A crew role has
+        one member, so routing between two is reached only through members that still give a role two."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(roster, "load_members", LOAD_MEMBERS if real else two_members), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = roster.main(["for", *paths, "--role", role, "--step", step, "--repo", str(self.repo), *more])
+            except SystemExit as exc:
+                code = exc.code
+        return types.SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr=err.getvalue())
 
     def commands(self, *paths, **kw):
         result = self.who(*paths, **kw)
@@ -579,7 +614,7 @@ class WhoTest(unittest.TestCase):
             yield from real(top, *args, **kwargs)
 
         with mock.patch.object(roster.os, "walk", walk):
-            found = roster.who(self.repo, roster.load_members(), {}, "developer", "fix", ["svc"])
+            found = roster.who(self.repo, two_members(), {}, "developer", "fix", ["svc"])
         self.assertEqual([f[0] for f in found], ["/developer:fix"])
 
     def test_a_package_that_is_still_to_be_made(self):
@@ -644,12 +679,13 @@ class WhoTest(unittest.TestCase):
             self.assertEqual(self.commands(step=step), ["/developer:%s" % step])
 
     def test_a_role_with_one_member_gives_that_member(self):
-        self.assertEqual(self.commands("web", role="code-reviewer", step="review"), ["/code-reviewer:review"])
+        self.assertEqual(self.commands("web", role="code-reviewer", step="review", real=True), ["/code-reviewer:review"])
+        self.assertEqual(self.commands("web", real=True), ["/developer:implement"], "the default crew's one developer")
         (self.repo / ".claude").mkdir()
         (self.repo / ".claude" / "crew.json").write_text('{"roles": {"developer": "typescript-developer"}}',
                                                          encoding="utf-8")
-        self.assertEqual(self.commands("api"), ["/typescript-developer:implement"])
-        self.assertEqual(self.commands(step="ship"), ["/typescript-developer:ship"])
+        self.assertEqual(self.commands("api", real=True), ["/typescript-developer:implement"])
+        self.assertEqual(self.commands(step="ship", real=True), ["/typescript-developer:ship"])
 
     def test_two_reviewers_split_a_pull_request(self):
         (self.repo / ".claude").mkdir()

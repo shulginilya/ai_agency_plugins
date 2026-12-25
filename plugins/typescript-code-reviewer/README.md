@@ -6,9 +6,9 @@ already green, so it looks for where the types and the run-time values part
 ways, and for the React and Node.js defects no compiler checks. Every finding
 carries a concrete failure scenario, and the verdict follows fixed rules.
 
-The crew's `code-reviewer` is the reviewer in the ticket flow. A repository can add
-this one beside it for TypeScript code (`/crew:add-member
-typescript-code-reviewer`), or in its place (`--only`). There, `--post` keeps the crew's
+The crew's `code-reviewer` is the reviewer in the ticket flow. Every crew role has one
+member, so a repository can make this one its reviewer in that one's place (`/crew:add-member
+typescript-code-reviewer`, or `/crew:use typescript`). There, `--post` keeps the crew's
 review rules as the general reviewer does: no PR off the default branch, a round count with a
 stop on the fourth round with issues left, and the closing tickets' card moves (approve to In
 approval, or QA when labelled `skip_approval`; request changes to In progress; a stop to Ready
