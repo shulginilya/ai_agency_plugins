@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -46,22 +47,53 @@ class RosterTest(RepoCase):
         result = self.cli("show")
         self.assertEqual(result.returncode, 0, result.stderr)
         for role in ROLES:
-            self.assertIn("| %s | %s | general |" % (role, role), result.stdout)
-        self.assertIn("| developer | typescript-developer | typescript |", result.stdout)
+            self.assertIn([role, role, "general"], [row.split()[:3] for row in self.table(result.stdout)[2]])
+        self.assertIn(["developer", "typescript-developer", "typescript"],
+                      [row.split()[:3] for row in self.table(result.stdout)[2]])
         self.assertIsNone(roster.roster_line(self.repo))
         self.assertFalse(self.config.exists())
 
-    def test_show_is_a_narrow_table_with_each_members_commands_counted(self):
-        out = self.cli("show").stdout
-        self.assertLessEqual(max(len(line) for line in out.splitlines()), 100, out)
-        self.assertIn("| Role | Member | Specialty | Commands |", out)
-        members = roster.load_members()
-        n = len(roster.steps_of(members, "developer", "typescript-developer"))
-        self.assertIn("| developer | typescript-developer | typescript | /typescript-developer:* (%d) |" % n, out)
-        self.assertIn("| code-reviewer | code-reviewer | general | /code-reviewer:* (1) |", out)
-        self.assertNotIn("/developer:implement", self.cli("show", "--brief").stdout, "--brief leaves the list out")
+    def table(self, out):
+        """The table's header and rows (blank lines between members left out), up to the note."""
+        lines = out.split("\n\nChanged from")[0].splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("Role "))
+        return lines[start], lines[start + 1], [line for line in lines[start + 2:] if line.strip()]
 
-    def test_show_stays_narrow_on_a_changed_crew(self):
+    def assertAligned(self, out):
+        header, rule, rows = self.table(out)
+        starts = [header.index(name) for name in ("Role", "Member", "Specialty", "Command")]
+        self.assertEqual(set(rule), {"-", " "}, rule)
+        for row in [rule] + rows:
+            for start in starts[1:]:
+                self.assertEqual(row[start - 2:start], "  ", "%r: a column runs into the next" % row)
+            cells = [row[a:b].strip() for a, b in zip(starts, starts[1:] + [None])]
+            for cell, (a, b) in zip(cells, zip(starts, starts[1:] + [None])):
+                if cell:
+                    self.assertNotEqual(row[a], " ", "%r: a cell does not start at its column" % row)
+        return starts, rows
+
+    def test_show_is_one_aligned_table_without_markdown(self):
+        out = self.cli("show").stdout
+        self.assertNotIn("|", out)
+        self.assertRegex(self.table(out)[1], r"^-+(  -+)*$")
+        self.assertLessEqual(max(len(line) for line in out.splitlines()), 100, out)
+        starts, rows = self.assertAligned(out)
+        self.assertEqual(rows[0].split(), ["developer", "developer", "general", "/developer:address-review"])
+        self.assertEqual(rows[1].split(), ["/developer:bisect"], "role, member and specialty only on the first row")
+        self.assertEqual(rows[1].index("/developer:bisect"), starts[3])
+
+    def test_every_command_is_a_row_of_the_table(self):
+        out = self.cli("show").stdout
+        _, rows = self.assertAligned(out)
+        commands = [row.split(None, 3)[-1] if not row.startswith(" ") else row.strip() for row in rows]
+        members = roster.load_members()
+        for role, plugins in roster.effective(members, {}).items():
+            for plugin in plugins:
+                for command in roster.steps_of(members, role, plugin).values():
+                    self.assertIn(command, commands)
+        self.assertNotIn("developer (developer):", out, "no separate list under the table")
+
+    def test_show_stays_narrow_and_aligned_on_a_changed_crew(self):
         for setup in (("use", "typescript"), ("add", "typescript-code-reviewer"), ("remove", "designer"),
                       ("add", "typescript-code-reviewer", "--only")):
             with self.subTest(setup):
@@ -69,43 +101,48 @@ class RosterTest(RepoCase):
                 for args in (("show",), ("show", "--brief")):
                     out = self.cli(*args).stdout
                     self.assertLessEqual(max(len(line) for line in out.splitlines()), 100, out)
+                    self.assertAligned(out)
+                    self.assertNotIn("|", out)
         out = self.cli("show").stdout
         self.assertIn("- code-reviewer is typescript-code-reviewer (moves its cards)", out)
         self.assertIn("- designer is off", out)
         self.assertIn("Changed from the default crew (.claude/crew.json):", out)
-        self.assertNotIn("review: /typescript-code-reviewer", out, "the note leaves the commands to the table")
         self.assertIn("review: /typescript-code-reviewer", roster.roster_line(self.repo), "the session line keeps them")
 
-    def test_show_lists_every_members_commands_by_default(self):
-        out = self.cli("show").stdout
-        self.assertIn("| Role | Member | Specialty | Commands |", out)
-        members = roster.load_members()
-        for role, plugins in roster.effective(members, {}).items():
-            for plugin in plugins:
-                for command in roster.steps_of(members, role, plugin).values():
-                    self.assertIn(command, out)
-
-    def test_an_off_role_is_shown_skipped(self):
+    def test_an_off_role_is_one_skipped_row(self):
         self.cli("remove", "designer")
-        self.assertIn("| designer | off | - | skipped |", self.cli("show").stdout)
-        self.assertIn("| designer | off | - | skipped |", self.cli("show", "--brief").stdout)
+        for args in (("show",), ("show", "--brief")):
+            _, _, rows = self.table(self.cli(*args).stdout)
+            self.assertIn(["designer", "off", "-", "skipped"], [row.split() for row in rows])
 
-    def test_the_note_comes_under_the_table_before_the_command_list(self):
+    def test_the_note_comes_under_the_table(self):
         self.cli("remove", "designer")
         out = self.cli("show").stdout
-        self.assertLess(out.index("| code-reviewer | code-reviewer |"), out.index("Changed from the default crew"))
-        self.assertLess(out.index("Changed from the default crew"), out.index("developer (developer):"))
-        self.assertNotIn("Changed from the default crew", self.cli("show").stdout.split("developer (developer):")[1])
+        self.assertLess(out.index("/code-reviewer:review"), out.index("Changed from the default crew"))
 
-    def test_brief_is_the_table_and_note_without_the_list(self):
-        self.cli("remove", "designer")
+    def test_brief_is_one_row_per_member_with_its_count(self):
         out = self.cli("show", "--brief").stdout
-        self.assertIn("| Role | Member | Specialty | Commands |", out)
-        self.assertIn("- designer is off", out)
-        self.assertNotIn("developer (developer):", out)
+        _, rows = self.assertAligned(out)
+        members = roster.load_members()
+        n = len(roster.steps_of(members, "developer", "typescript-developer"))
+        self.assertIn(["developer", "typescript-developer", "typescript", "/typescript-developer:*", "(%d)" % n],
+                      [row.split() for row in rows])
+        self.assertNotIn("/developer:implement", out)
+        self.assertEqual(len(rows), sum(max(len(p), 1) for p in roster.effective(members, {}).values()))
 
     def test_steps_is_gone(self):
         self.assertEqual(self.cli("show", "--steps").returncode, 2)
+
+    def test_every_command_that_runs_show_puts_its_output_in_a_code_block(self):
+        commands = Path(__file__).resolve().parent.parent / "commands"
+        runs = 0
+        for md in sorted(commands.glob("*.md")):
+            body = " ".join(md.read_text(encoding="utf-8").split())
+            for step in re.split(r" \d\. ", body)[1:]:
+                if "roster.py show`" in step:
+                    runs += 1
+                    self.assertIn("in a code block, exactly as it printed", step, "%s: %s" % (md.name, step[:120]))
+        self.assertGreaterEqual(runs, 7, "roster, use, add-member and remove-member all run show")
 
     def test_the_roster_command_shows_the_output_whole(self):
         body = " ".join((Path(__file__).resolve().parent.parent / "commands" / "roster.md").read_text(encoding="utf-8").split())
@@ -118,7 +155,7 @@ class RosterTest(RepoCase):
         result = self.cli("remove", "designer")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.saved(), {"roles": {"designer": "off"}})
-        self.assertIn("| designer | off | - |", self.cli("show").stdout)
+        self.assertIn(["designer", "off", "-", "skipped"], [r.split() for r in self.table(self.cli("show").stdout)[2]])
         self.assertIn("designer is off", roster.roster_line(self.repo))
 
     def test_any_role_can_be_removed_including_developer(self):
@@ -193,7 +230,8 @@ class RosterTest(RepoCase):
         line = roster.roster_line(self.repo)
         self.assertIn("code-reviewer is code-reviewer", line)
         self.assertIn("and typescript-code-reviewer", line)
-        self.assertIn("| code-reviewer | typescript-code-reviewer | typescript |", self.cli("show").stdout)
+        self.assertIn(["code-reviewer", "typescript-code-reviewer", "typescript"],
+                      [r.split()[:3] for r in self.table(self.cli("show").stdout)[2]])
         self.assertEqual(self.cli("remove", "typescript-code-reviewer").returncode, 0)
         self.assertEqual(self.saved(), {"roles": {}})
 
