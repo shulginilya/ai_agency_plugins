@@ -18,6 +18,4 @@ Follow the `crew-workflow` skill's Roster section:
    available in this session, and name those that are not.
    Exit 1: there is no such crew; say which exist, in its words, and stop. Exit 2: say why and stop;
    never rewrite an unreadable `.claude/crew.json` yourself.
-3. Run `python {{PLUGIN_ROOT}}/skills/crew-workflow/scripts/roster.py show` and report the crew: the Captain does not see what a script prints, so show its output to them whole, in a code block, exactly as it printed. Unless nothing changed, say that
-   `.claude/crew.json` changed and is not committed: commit it with the repository's next change, or on
-   its own. Never push it yourself.
+3. Run `python {{PLUGIN_ROOT}}/skills/crew-workflow/scripts/roster.py show` and report the crew: the Captain does not see what a script prints, so show its output to them whole, in a code block, exactly as it printed. Unless nothing changed, say: The change applies now, here and in this repository's ticket worktrees; git does not list `.claude/crew.json`, so there is nothing to commit.

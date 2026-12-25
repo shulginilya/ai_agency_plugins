@@ -821,5 +821,109 @@ class WhoTest(unittest.TestCase):
         self.assertIn("outside the repository", result.stderr)
 
 
+def git(cwd, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false",
+                           *args], cwd=str(cwd), capture_output=True, text=True, check=True).stdout
+
+
+class GitKeepingTest(unittest.TestCase):
+    """A crew change applies at once: git never lists the file, and ticket worktrees use it (#313)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name).resolve() / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q")
+        (self.repo / "README.md").write_text("x\n", encoding="utf-8")
+        git(self.repo, "add", "README.md")
+        git(self.repo, "commit", "-q", "-m", "start")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def cli(self, *args, where=None):
+        return subprocess.run([sys.executable, str(ROSTER), *args], cwd=str(where or self.repo),
+                              capture_output=True, text=True, check=False)
+
+    def exclude(self):
+        path = self.repo / ".git" / "info" / "exclude"
+        return path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+
+    def test_a_crew_change_leaves_nothing_for_git_to_list(self):
+        for args in (("add", "typescript-developer"), ("remove", "designer"), ("use", "typescript"),
+                     ("add", "developer")):
+            result = self.cli(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(git(self.repo, "status", "--porcelain"), "", args)
+        self.assertEqual(self.exclude().count("/.claude/crew.json"), 1, self.exclude())
+        self.assertEqual(json.loads((self.repo / ".claude/crew.json").read_text())["crew"], "typescript")
+
+    def test_a_crew_file_the_repository_tracks_stays_tracked(self):
+        self.cli("add", "typescript-developer")
+        git(self.repo, "add", "-f", ".claude/crew.json")
+        git(self.repo, "commit", "-q", "-m", "crew")
+        (self.repo / ".git/info/exclude").write_text("", encoding="utf-8")
+        self.assertEqual(self.cli("remove", "designer").returncode, 0)
+        self.assertNotIn("/.claude/crew.json", self.exclude())
+        self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "M .claude/crew.json")
+
+    def test_a_crew_committed_over_a_local_one_is_said(self):
+        self.cli("add", "typescript-developer")
+        self.assertNotIn("committed", self.cli("show").stdout)
+        (self.repo / ".claude/crew.json").write_text('{"crew": "typescript"}\n', encoding="utf-8")
+        git(self.repo, "add", "-f", ".claude/crew.json")
+        git(self.repo, "commit", "-q", "-m", "a team's crew, as a pull brings it")
+        shown = self.cli("show")
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn(".claude/crew.json is committed in this repository", shown.stdout)
+        self.assertIn(".git/info/exclude", shown.stdout)
+        self.assertIn("pull", " ".join((PLUGIN / "README.md").read_text(encoding="utf-8").split()))
+
+    def test_a_git_file_that_is_not_text_still_shows_the_crew(self):
+        tree = self.repo.parent / "odd"
+        tree.mkdir()
+        (tree / ".git").write_bytes(b"gitdir: \xff\xfe/x\n")
+        shown = self.cli("show", where=tree)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn("Crew: default", shown.stdout)
+        self.assertEqual(roster.main_root(tree), tree)
+
+    def worktree(self, branch="313-x"):
+        tree = self.repo.parent / "tree"
+        git(self.repo, "worktree", "add", "-q", "-b", branch, str(tree))
+        return tree
+
+    def test_a_ticket_worktree_uses_and_changes_the_main_folder_s_crew(self):
+        self.cli("add", "typescript-developer")
+        tree = self.worktree()
+        shown = self.cli("show", where=tree)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn("typescript-developer", shown.stdout)
+        self.assertEqual(self.cli("add", "typescript-code-reviewer", where=tree).returncode, 0)
+        self.assertFalse((tree / ".claude/crew.json").exists())
+        roles = json.loads((self.repo / ".claude/crew.json").read_text())["roles"]
+        self.assertEqual(roles, {"developer": "typescript-developer", "code-reviewer": "typescript-code-reviewer"})
+        self.assertEqual(git(tree, "status", "--porcelain"), "")
+        sub = tree / "docs"
+        sub.mkdir()
+        self.assertIn("typescript-code-reviewer", self.cli("show", where=sub).stdout)
+
+    def test_a_worktree_s_committed_crew_counts_when_the_main_folder_has_none(self):
+        tree = self.worktree()
+        (tree / ".claude").mkdir()
+        (tree / ".claude/crew.json").write_text('{"crew": "typescript"}\n', encoding="utf-8")
+        git(tree, "add", ".claude/crew.json")
+        git(tree, "commit", "-q", "-m", "crew")
+        self.assertFalse((self.repo / ".claude/crew.json").exists())
+        self.assertIn("Crew: typescript", self.cli("show", where=tree).stdout)
+
+    def test_no_crew_command_says_to_commit_the_crew_file(self):
+        for name in ("use.md", "add-member.md", "remove-member.md", "roster.md"):
+            text = " ".join((PLUGIN / "commands" / name).read_text(encoding="utf-8").split())
+            with self.subTest(command=name):
+                self.assertNotRegex(text, r"(?i)commit it|is not committed|not committed:")
+        self.assertNotIn("checked-in", roster.__doc__)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -8,7 +8,13 @@
     python roster.py add PLUGIN [--role ROLE]         # make a plugin the role's member, in place of the one there
     python roster.py remove ROLE|PLUGIN               # take a role, or one of its members, off this crew
 
-The roster lives in the repository's checked-in .claude/crew.json:
+The roster lives in the repository's .claude/crew.json, in its main folder: a ticket worktree
+(`git worktree add`) reads and changes that one, or its own when the main folder has none. A change
+applies as soon as it is written, with nothing to commit: when git does not track the file, writing
+it adds it to the repository's .git/info/exclude, so git does not list it. A team that wants one
+crew for everyone commits it, and from then on git shows its changes as usual. Git does not keep an
+excluded file from a pull: one that brings a committed crew.json replaces the local crew without a
+word, so `show` says so when the file is committed and still in .git/info/exclude.
 
     {"crew": "typescript", "roles": {"designer": "off"}}
 
@@ -86,6 +92,88 @@ def find_root(start: Optional[Path] = None) -> Optional[Path]:
     return None
 
 
+def _common_dir(root: Path) -> Optional[Path]:
+    """The repository's own .git folder, shared by all its worktrees, or None when it can't be found."""
+    dot = root / ".git"
+    if dot.is_dir():
+        return dot
+    try:
+        found = re.match(r"gitdir:\s*(.+)", dot.read_text(encoding="utf-8").strip())
+        if not found:
+            return None
+        gitdir = (root / found.group(1).strip()).resolve()
+        common = gitdir / "commondir"
+        return (gitdir / common.read_text(encoding="utf-8").strip()).resolve() if common.is_file() else gitdir
+    except (OSError, ValueError):  # unreadable, or not text: no worktree to follow
+        return None
+
+
+def main_root(root: Path) -> Path:
+    """The repository's main folder: `root` itself, or for a linked worktree the folder it was made from."""
+    common = _common_dir(root)
+    if common is not None and common.name == ".git" and common.parent != root and (common.parent / ".git").is_dir():
+        return common.parent
+    return root
+
+
+def config_path(root: Path) -> Path:
+    """The crew.json that counts for `root`: the main folder's, or a worktree's own when the main has none."""
+    main = main_root(root) / CONFIG
+    return root / CONFIG if not main.is_file() and (root / CONFIG).is_file() else main
+
+
+EXCLUDED = "/" + CONFIG.as_posix()  # the line keep_out_of_git puts in .git/info/exclude
+
+
+def _git_ok(root: Path, *args: str) -> bool:
+    try:
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=False).returncode == 0
+    except OSError:
+        return False
+
+
+def _tracked(root: Path) -> bool:
+    return _git_ok(root, "ls-files", "--error-unmatch", "--", CONFIG.as_posix())
+
+
+def _excluded(common: Path) -> bool:
+    try:
+        return EXCLUDED in (common / "info" / "exclude").read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return False
+
+
+def keep_out_of_git(root: Path) -> None:
+    """Have git not list .claude/crew.json, unless the repository tracks it or ignores it already."""
+    common = _common_dir(root)
+    if common is None or _tracked(root) or _git_ok(root, "check-ignore", "-q", "--", CONFIG.as_posix()):
+        return
+    path = common / "info" / "exclude"
+    line = EXCLUDED
+    try:
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        if line in text.splitlines():
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(("" if not text or text.endswith("\n") else "\n") + line + "\n")
+    except OSError:
+        pass  # the crew still changed; git only lists the file
+
+
+def committed_note(root: Path) -> Optional[str]:
+    """What to say when the crew file is committed now, though this folder kept it out of git: a pull or
+    checkout that brought it replaced the crew set here, and git said nothing."""
+    main = main_root(root)
+    common = _common_dir(main)
+    if common is None or not _excluded(common) or not _tracked(main):
+        return None
+    return ("Note: .claude/crew.json is committed in this repository, though .git/info/exclude still keeps it "
+            "out of git here. A pull or checkout that brought it replaced any crew set in this folder before, "
+            "without a warning; this is the committed crew. Its changes now show in git: commit them to share "
+            "them, and remove the /.claude/crew.json line from .git/info/exclude.")
+
+
 def _entry(value: Any) -> bool:
     return isinstance(value, str) or (isinstance(value, list) and all(isinstance(v, str) for v in value))
 
@@ -97,7 +185,7 @@ def load_crews(path: Path = CREWS) -> Dict[str, Config]:
 
 def _read_file(root: Path) -> Tuple[Any, Config, Optional[str]]:
     """(the crew the file names, its roles, None), or the default crew, {} and why it could not be read."""
-    path = root / CONFIG
+    path = config_path(root)
     if not path.is_file():
         return DEFAULT_CREW, {}, None
     try:
@@ -350,13 +438,15 @@ def write_config(root: Path, config: Config, members: Dict[str, Any], crew: str 
     order = list(members["roles"])
     config = own_roles(members, config, crew)
     roles = {r: config[r] for r in sorted(config, key=lambda r: (order.index(r) if r in order else len(order), r))}
-    path = root / CONFIG
+    main = main_root(root)
+    path = main / CONFIG
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".crew.", suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         named = {} if crew == DEFAULT_CREW else {"crew": crew}
         f.write(json.dumps({**named, "roles": roles}, indent=2) + "\n")
     os.replace(tmp, path)
+    keep_out_of_git(main)
 
 
 def changed_roles(members: Dict[str, Any], config: Config, crew: str) -> List[str]:
@@ -574,6 +664,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         note = roster_line(root, members, brief=True)
         if note:
             print("\n" + note)
+        committed = committed_note(root)
+        if committed:
+            print("\n" + committed)
         return 0
 
     default_of = {info["default"]: role for role, info in members["roles"].items()}

@@ -18,5 +18,4 @@ Follow the `crew-workflow` skill's Roster section:
 3. Check the plugin's commands are available in this session. If they are not, tell the
    Captain it is not installed: from the plugins repository,
    `python -m tools.apkit install <plugin> --target claude-code`, then `/reload-plugins`.
-4. Run `python {{PLUGIN_ROOT}}/skills/crew-workflow/scripts/roster.py show` and report the crew: the Captain does not see what a script prints, so show its output to them whole, in a code block, exactly as it printed. Say that `.claude/crew.json` changed and is not
-   committed: commit it with the repository's next change, or on its own. Never push it yourself.
+4. Run `python {{PLUGIN_ROOT}}/skills/crew-workflow/scripts/roster.py show` and report the crew: the Captain does not see what a script prints, so show its output to them whole, in a code block, exactly as it printed. Say: The change applies now, here and in this repository's ticket worktrees; git does not list `.claude/crew.json`, so there is nothing to commit.
