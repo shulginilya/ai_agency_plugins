@@ -120,7 +120,7 @@ only that one.
 | Command | What it does |
 | --- | --- |
 | `/crew:use typescript` | Switches to the TypeScript crew, and names any of its plugins that is not installed |
-| `/crew:roster` | Shows the crew's name, the roles changed on top of it, and the crew with each member's specialty, as `roster.py show` prints it |
+| `/crew:roster` | Shows the crew's name, the roles changed on top of it, and the crew with each member's specialty and commands, in a code block exactly as `roster.py show` prints it (`--steps` lists every command) |
 | `/crew:remove-member designer` | Takes the role off: `"designer": "off"` |
 | `/crew:remove-member typescript-developer` | Takes one member off; the role's others take its work |
 | `/crew:add-member typescript-code-reviewer` | Adds it beside code-reviewer |

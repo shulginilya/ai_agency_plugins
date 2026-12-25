@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """This repository's crew: which plugins fill each crew role, or that the role is off.
 
-    python roster.py show                             # the crew in use, as a table
+    python roster.py show [--steps]                   # the crew in use, as a narrow table; --steps adds every command
     python roster.py use CREW                         # switch to a named crew: default, typescript
     python roster.py for PATH... --role R --step S    # the command to run for those paths, per member
     python roster.py for --changed BASE [--head REF] --role R --step S    # the same, for a branch's changed files
@@ -266,14 +266,19 @@ def who(root: Path, members: Dict[str, Any], config: Config, role: str, step: st
     return [(steps_of(members, role, n)[step], n, taken[n]) for n in doing if n in taken]
 
 
-def _member_text(members: Dict[str, Any], role: str, plugin: str) -> str:
-    steps = ", ".join("%s: %s" % (s, c) for s, c in steps_of(members, role, plugin).items())
+def _member_text(members: Dict[str, Any], role: str, plugin: str, brief: bool = False) -> str:
     moves = plugin == members["roles"][role]["default"] or members["plugins"][plugin]["moves_cards"]
-    return "%s (%s; %s)" % (plugin, steps, "moves its cards" if moves else "moves no cards")
+    moved = "moves its cards" if moves else "moves no cards"
+    if brief:  # the table above it already names the commands
+        return "%s (%s)" % (plugin, moved)
+    steps = ", ".join("%s: %s" % (s, c) for s, c in steps_of(members, role, plugin).items())
+    return "%s (%s; %s)" % (plugin, steps, moved)
 
 
-def roster_line(root: Path, members: Optional[Dict[str, Any]] = None) -> Optional[str]:
-    """The session-start line naming every role that differs from the default crew, or None for that crew."""
+def roster_line(root: Path, members: Optional[Dict[str, Any]] = None, brief: bool = False) -> Optional[str]:
+    """The session-start line naming every role that differs from the default crew, or None for that crew.
+
+    `brief`: the note under `show`'s table instead: one role a line, without the commands the table names."""
     crew, config, error = read_crew(root)
     if error:
         line = "crew roster: %s, so the default crew applies. Tell the Captain; /crew:roster shows it." % error
@@ -296,12 +301,15 @@ def roster_line(root: Path, members: Optional[Dict[str, Any]] = None) -> Optiona
         elif not chosen:
             parts.append("%s is off" % role)
         elif chosen != usual:
-            parts.append("%s is %s" % (role, " and ".join(_member_text(members, role, n) for n in chosen)))
+            parts.append("%s is %s" % (role, " and ".join(_member_text(members, role, n, brief) for n in chosen)))
     if unknown:
         parts.append("%d %s no crew role and %s ignored" % (unknown, "entry names" if unknown == 1 else "entries name",
                                                           "is" if unknown == 1 else "are"))
     if not parts:
         return None
+    if brief:
+        return "\n".join(["Changed from the default crew (.claude/crew.json):"] + ["- %s" % p for p in parts]) \
+            .encode("ascii", "replace").decode("ascii")
     line = ("crew roster (.claude/crew.json): %s%s. Follow the crew-workflow skill's Roster section for these roles."
             % ("" if crew == DEFAULT_CREW else "the %s crew: " % crew, "; ".join(parts)))
     return line.encode("ascii", "replace").decode("ascii")
@@ -406,17 +414,31 @@ def _use(root: Path, members: Dict[str, Any], crew: str) -> int:
     return 0
 
 
-def show(members: Dict[str, Any], config: Config, crew: str = DEFAULT_CREW) -> str:
+def _commands(commands: List[str]) -> str:
+    """A member's commands in a few characters: `/<plugin>:* (N)` when they share one plugin."""
+    if not commands:
+        return "skipped"
+    plugins = {m.group(1) for m in (re.match(r"/([\w-]+):", c) for c in commands) if m}
+    if len(plugins) == 1 and all(c.startswith("/") for c in commands):
+        return "/%s:* (%d)" % (plugins.pop(), len(commands))
+    return "%d commands" % len(commands)
+
+
+def show(members: Dict[str, Any], config: Config, crew: str = DEFAULT_CREW, steps: bool = False) -> str:
+    """The crew as a table narrow enough to show whole; with `steps`, every member's commands under it."""
     changed = changed_roles(members, config, crew)
     lines = ["Crew: %s%s" % (crew, ", changed here: %s" % ", ".join(changed) if changed else ""), "",
-             "| Role | Member | Specialty | Steps |", "| --- | --- | --- | --- |"]
+             "| Role | Member | Specialty | Commands |", "| --- | --- | --- | --- |"]
+    listed: List[str] = []
     for role, plugins in effective(members, config).items():
         for plugin in plugins:
-            lines.append("| %s | %s | %s | %s |" % (role, plugin, specialty(members, role, plugin),
-                                                    ", ".join(steps_of(members, role, plugin).values()) or "skipped"))
+            commands = list(steps_of(members, role, plugin).values())
+            lines.append("| %s | %s | %s | %s |" % (role, plugin, specialty(members, role, plugin), _commands(commands)))
+            if commands:
+                listed += ["", "%s (%s):" % (plugin, role)] + ["  %s" % c for c in commands]
         if not plugins:
             lines.append("| %s | %s | - | skipped |" % (role, OFF))
-    return "\n".join(lines)
+    return "\n".join(lines + (listed if steps else []))
 
 
 def _git_files(root: Path, *args: str) -> Optional[List[str]]:
@@ -512,6 +534,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             p.add_argument("plugin")
             p.add_argument("--role")
             p.add_argument("--only", action="store_true", help="replace the role's members instead of joining them")
+        elif name == "show":
+            p.add_argument("--steps", action="store_true", help="also list every member's commands")
         elif name == "use":
             p.add_argument("crew", help="one of the crews in crews.json")
         elif name == "remove":
@@ -545,8 +569,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _for(args, root, members, config)
 
     if args.cmd == "show":
-        print(show(members, config, crew))
-        note = roster_line(root, members)
+        print(show(members, config, crew, args.steps))
+        note = roster_line(root, members, brief=True)
         if note:
             print("\n" + note)
         return 0
