@@ -4,7 +4,7 @@ description: The agency's registry of skills, agents, roles, members and crews i
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.5.1"
+  version: "0.6.0"
 ---
 
 # Registry
@@ -21,7 +21,7 @@ python ../postgres-layer/scripts/pgmigrate.py --schema registry --migrations mig
 
 - `skill`, `agent`, `role`, `member`, `crew`: one row per record, keyed by its name. A member is a
   plugin that fills a role, with its specialty.
-- `crew_member`: which members fill each role on a crew; a role may have several.
+- `crew_member`: the member that fills each role on a crew; the seed gives a role one.
 - `member_skill`, `member_agent`: the skills and agents a member works with.
 - `role_skill`, `role_agent`: those of the role's members on the default crew.
 - `crew_role` is no longer used; a migration never drops a table, so it stays.

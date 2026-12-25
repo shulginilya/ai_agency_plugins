@@ -1409,14 +1409,10 @@ class SpecialtyRoutingTest(unittest.TestCase):
         self.assertIn("the step you are about to run", self.routing)
         self.assertIn("not installed in this session, use the `/developer:` command of the same name", self.routing)
 
-    def test_two_reviewers_review_one_commit_and_the_stricter_verdict_counts(self):
-        self.assertIn("scripts/roster.py for --changed origin/<default branch> --head origin/<PR branch> "
-                      "--role code-reviewer --step review", self.roster)
-        self.assertIn("/code-reviewer:review <PR> --no-move --round <R>", self.roster)
-        self.assertIn("the stricter verdict counts", self.roster)
-        self.assertIn("same commit", self.roster)
-        self.assertIn("since the last round in which every reviewer who ran approved, or the last stop", self.roster)
-        self.assertIn("When the second reviewer is not installed, run `/code-reviewer:review <PR>` alone", self.roster)
+    def test_every_role_has_one_member(self):
+        self.assertIn("Every crew role has one member", self.roster)
+        for gone in ("Two reviewers", "second reviewer", "several members", "specialists", "When it prints two"):
+            self.assertNotIn(gone, self.roster + self.routing)
 
     def test_the_command_the_skill_gives_runs(self):
         roster = CREW_SKILL.parent / "scripts" / "roster.py"
@@ -1426,7 +1422,8 @@ class SpecialtyRoutingTest(unittest.TestCase):
             result = run([sys.executable, str(roster), "for", "src/a.ts", "--role", "developer", "--step",
                           "implement"], cwd=tmp)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(result.stdout.startswith("/typescript-developer:implement"), result.stdout)
+        self.assertTrue(result.stdout.startswith("/developer:implement"), "the default crew's one developer: "
+                        + result.stdout)
 
     def test_the_code_reviewer_can_leave_the_cards_to_the_session(self):
         command = " ".join((PLUGINS / "code-reviewer" / "commands" / "review.md").read_text(encoding="utf-8").split())

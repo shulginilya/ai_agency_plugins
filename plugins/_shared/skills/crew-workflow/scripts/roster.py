@@ -5,7 +5,7 @@
     python roster.py use CREW                         # switch to a named crew: default, typescript
     python roster.py for PATH... --role R --step S    # the command to run for those paths, per member
     python roster.py for --changed BASE [--head REF] --role R --step S    # the same, for a branch's changed files
-    python roster.py add PLUGIN [--role ROLE] [--only]    # put a member on a role, or make it the only one
+    python roster.py add PLUGIN [--role ROLE]         # make a plugin the role's member, in place of the one there
     python roster.py remove ROLE|PLUGIN               # take a role, or one of its members, off this crew
 
 The roster lives in the repository's checked-in .claude/crew.json:
@@ -13,10 +13,10 @@ The roster lives in the repository's checked-in .claude/crew.json:
     {"crew": "typescript", "roles": {"designer": "off"}}
 
 "crew" is one of the crews in crews.json beside this script; without it, default. "roles"
-changes single roles on top of it. A role takes "off", one member, or a list of members with different specialties.
+changes single roles on top of it. A role takes "off" or one member: every crew role has one member.
 A role neither names keeps its default members, so no file means the full
 default crew. A role's own name ("developer": "developer") means its default
-members too; a list is taken as written. Which plugins can fill which role, with
+member too; a list of one is taken as written, a list of more does not count. Which plugins can fill which role, with
 which specialty and commands, is members.json beside this script (compiled from
 each plugin's "crew" declaration).
 
@@ -25,8 +25,8 @@ specialist's file there (package.json) gives the specialist, anything else the
 general member. Code in a language that is not the specialist's is not its work, nor is a
 folder inside its project that is mostly in one. A folder with both kinds of project file goes
 by its code, and so does everything in it that is not code.
-A step for the whole change (ship, verify, ...) goes to the general member, and a
-role with one member gives that member. Paths are relative to the repository's root.
+A step for the whole change (ship, verify, ...) goes to the general member. Every crew
+role has one member, so the role's member is the one `for` gives. Paths are relative to the repository's root.
 
 Exit 0 done, 1 a request that names no crew member, role, step or path of this
 repository (nothing written), 2 not in a repository, a .claude/crew.json that can't
@@ -150,7 +150,7 @@ def _chosen(members: Dict[str, Any], role: str, value: Union[str, List[str]]) ->
     if value == members["roles"][role]["default"]:
         return defaults(members, role)
     names = [value] if isinstance(value, str) else value
-    if not names or not all(fills(members, role, n) for n in names):
+    if not names or len(names) > 1 or not all(fills(members, role, n) for n in names):
         return None
     if len({specialty(members, role, n) for n in names}) < len(names):
         return None
@@ -293,7 +293,7 @@ def roster_line(root: Path, members: Optional[Dict[str, Any]] = None, brief: boo
         chosen, usual = _chosen(members, role, value), defaults(members, role)
         if chosen is None:
             names = [value] if isinstance(value, str) else value
-            why = "two members with the same specialty" if names and all(fills(members, role, n) for n in names) \
+            why = "but a role takes one member" if len(names) > 1 and all(fills(members, role, n) for n in names) \
                 else "which can't fill it"
             parts.append("%s names %s, %s, so its default %s %s"
                          % (role, " and ".join(shown(n) for n in names[:SHOWN_PATHS]) or "no member", why,
@@ -330,23 +330,12 @@ def _with(members: Dict[str, Any], config: Config, role: str, names: List[str]) 
     return out
 
 
-def with_member(members: Dict[str, Any], config: Config, role: str, plugin: str,
-                only: bool = False) -> Tuple[Optional[Config], Optional[str]]:
-    """(the config with `plugin` on the role, None), or (None, why it can't join)."""
-    if only:
-        return _with(members, config, role, [plugin]), None
-    now = effective(members, config)[role]
-    if not now and plugin == members["roles"][role]["default"]:
-        return _with(members, config, role, defaults(members, role)), None
-    if plugin in now:  # an entry that can't stand is rewritten: the file then says what applies
-        broken = role in config and _chosen(members, role, config[role]) is None
-        return _with(members, config, role, now) if broken else dict(config), None
-    mine = specialty(members, role, plugin)
-    for other in now:
-        if specialty(members, role, other) == mine:
-            return None, ("the %s role already has a member with the specialty %s: %s. Add %s with --only to make "
-                          "it the role's only member, or remove %s first" % (role, mine, other, plugin, other))
-    return _with(members, config, role, now + [plugin]), None
+def with_member(members: Dict[str, Any], config: Config, role: str, plugin: str) -> Config:
+    """The config with `plugin` as the role's one member, in place of the one there."""
+    if effective(members, config)[role] == [plugin] and (role not in config or
+                                                         _chosen(members, role, config[role]) is not None):
+        return dict(config)
+    return _with(members, config, role, [plugin])
 
 
 def own_roles(members: Dict[str, Any], config: Config, crew: str) -> Config:
@@ -546,7 +535,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         if name == "add":
             p.add_argument("plugin")
             p.add_argument("--role")
-            p.add_argument("--only", action="store_true", help="replace the role's members instead of joining them")
         elif name == "show":
             p.add_argument("--brief", action="store_true", help="one row per member, its commands counted")
         elif name == "use":
@@ -592,13 +580,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.cmd == "remove":
         target = args.target
         if target in members["roles"]:
-            others = [n for n in effective(members, config)[target] if n != target]
             write_config(root, _with(members, config, target, []), members, crew)
             print("%s is off for this repository (%s). Its steps are skipped; see the crew-workflow skill's "
                   "Roster section." % (target, CONFIG.as_posix()))
-            if others:
-                print("That took %s off too. To take off only the plugin %s: add %s --only."
-                      % (" and ".join(others), target, others[0]))
             return 0
         role = members["plugins"].get(target, {}).get("role")
         if role is None:
@@ -624,10 +608,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.role and args.role != role:
         print("%s fills %s, not %s" % (plugin, role, args.role), file=sys.stderr)
         return 1
-    changed, refused = with_member(members, config, role, plugin, args.only)
-    if changed is None:
-        print(refused, file=sys.stderr)
-        return 1
+    before = effective(members, config)[role]
+    changed = with_member(members, config, role, plugin)
     if changed == config:
         print("%s is already on this repository's crew; nothing changed." % plugin)
         return 0
@@ -635,6 +617,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     print("The %s role of this repository is now %s (%s)."
           % (role, " and ".join("%s, %s" % (n, specialty(members, role, n))
                                 for n in effective(members, changed)[role]), CONFIG.as_posix()))
+    gone = [n for n in before if n != plugin]
+    if gone:
+        print("A crew role has one member: %s replaces %s." % (plugin, " and ".join(gone)))
     return 0
 
 

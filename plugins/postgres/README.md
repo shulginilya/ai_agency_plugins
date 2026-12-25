@@ -30,7 +30,7 @@ and where no ai_agency_plugins folder is known, the string setup saved in
 Setup also creates the Postgres schema `registry` (on a first run that stops to ask for the
 connection string, run `/postgres:setup` again once the string is saved): tables for skills, agents, roles, members and crews,
 and the links between them, all with foreign keys. A **member** is a plugin that fills a role, with its
-specialty and its own skills and agents; a role on a crew may have several.
+specialty and its own skills and agents; a role on a crew has one.
 After an update that brings a new migration, run `/postgres:setup` again: what is stored is kept.
 Each kind has a draft 2020-12 JSON Schema in `skills/registry/schemas/`, and
 `python skills/registry/scripts/registry.py check <kind> <file.json>` names every field a record
@@ -77,9 +77,8 @@ Both give the same JSON. `<type>` is `skill`, `agent`, `role`, `member` or `crew
 - `list` gives `items`, by name; `[]` when there are none. `get` gives one `item`.
 - `get crew` adds the full records of the `roles` and `members` on it and of their `skills` and `agents`.
   No other type has these four.
-- A crew's own `roles` has one entry per member, so a role can appear once for each of its members: a
-  role with two members is there twice. Version 1 never said a role appears only once, so reading it
-  this way needs no new `api_version`.
+- A crew's own `roles` has one entry per member. A crew role has one member, so the seed writes each
+  role once; version 1 allows a role more than once, so a reader should not rely on that.
 - Every record matches its schema in `skills/registry/schemas/`. A field with no value is left out.
 - **Failures:** the script exits 1 with the reason on stderr and nothing on stdout; the tool returns
   an error. An unknown type or name is always a failure, never an empty answer.

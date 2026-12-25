@@ -48,8 +48,9 @@ to its own commands (a step no member maps is skipped where it is on the crew)
 and says whether it moves the board cards the default would; when it doesn't,
 the session makes those moves on its verdict. `specialty` (`general` when left out)
 says which work it takes: code whose nearest project file is one of `files`, in the
-languages of `code` (any when left out). `"on_default_crew": true` puts it on the
-role in every repository that doesn't say otherwise. Then run
+languages of `code` (any when left out). Every crew role has one member, so
+it takes the role in place of the default member, on a named crew or a repository's
+`.claude/crew.json`; `"on_default_crew"` is refused. Then run
 `python integrations/crew/members.py`, which compiles every declaration into
 `plugins/_shared/skills/crew-workflow/scripts/members.json`, the catalogue the
 crew plugin's `/crew:add-member` reads. `tests/test_crew_members.py` fails when
@@ -87,6 +88,6 @@ done
 
 Install Captain-only plugins (every other plugin under `plugins/`) the same way when
 you want them in your own sessions. They are not part of the crew, and the
-crew-workflow skill routes no ticket work to them, with one exception:
-`typescript-developer` shares the developer role on the default crew, so where it is
-installed it takes TypeScript and JavaScript code.
+crew-workflow skill routes no ticket work to them. A crew role has one member, so
+`typescript-developer` takes ticket work only in place of `developer`: on the
+`typescript` crew (`/crew:use typescript`) or after `/crew:add-member typescript-developer`.

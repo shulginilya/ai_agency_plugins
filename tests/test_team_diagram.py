@@ -99,21 +99,21 @@ class RoutingTest(unittest.TestCase):
 
 
 class SpecialistTest(unittest.TestCase):
-    """A specialist on the default crew shares its role with the general member (typescript-developer, #281)."""
+    """Every crew role has one member, so the default crew has no specialist beside it (#311)."""
 
     def setUp(self):
         td.warnings.clear()
 
-    def test_the_model_marks_the_specialists_of_the_default_crew(self):
+    def test_the_default_crew_has_no_specialists(self):
         model = td.load(CREW / "team.json")
         self.assertIn("typescript-developer", model["captain_only"])
-        self.assertEqual(model["specialists"], {"typescript-developer": "Developer, typescript"})
+        self.assertEqual(model["specialists"], {})
         self.assertEqual(td.warnings, [])
 
-    def test_the_diagram_names_them_with_their_role(self):
+    def test_the_diagram_shares_no_role(self):
         result, drawio = generate("--strict")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("typescript-developer (when installed: Developer, typescript)", drawio)
+        self.assertNotIn("when installed:", drawio)
 
     def test_a_routed_command_a_plugin_outside_the_crew_lacks_is_drift(self):
         with tempfile.TemporaryDirectory() as tmp:

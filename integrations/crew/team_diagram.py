@@ -387,8 +387,8 @@ def page_team(m: Dict) -> Tuple[str, List, float, float]:
     # bottom row: captain-only plugins + gaps
     by = cy + crew_h + 40
     cap_lines = [Line("Captain-only plugins", 13, True),
-                 Line("Installed for your own sessions. Only those marked take ticket work: they share a crew "
-                      "role, for the code of their specialty, when they are installed.", 10, color="#555555")]
+                 Line("Installed for your own sessions. One takes ticket work only in place of a crew role's "
+                      "member: /crew:use or /crew:add-member.", 10, color="#555555")]
     routed = m["specialists"]
     cap_lines += section("Plugins", [f"{n} (when installed: {routed[n]})" if n in routed else n
                                      for n in m["captain_only"]], mono=True)

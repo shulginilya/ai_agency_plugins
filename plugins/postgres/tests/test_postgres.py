@@ -385,7 +385,7 @@ class SeedTests(unittest.TestCase):
                                    "ORDER BY 1, 2"),
                          [("developer", "building"), ("developer", "tickets"), ("ts-developer", "typing")])
         self.assertEqual(self.rows("SELECT crew, member FROM registry.crew_member WHERE role = 'developer' ORDER BY 1, 2"),
-                         [("default", "developer"), ("default", "ts-developer"), ("typescript", "ts-developer")])
+                         [("default", "developer"), ("typescript", "ts-developer")])
         self.assertIn("Registry: 0 inserted, 0 updated", self.seeded())
 
     def test_this_repo_loads_and_a_second_run_changes_nothing(self):

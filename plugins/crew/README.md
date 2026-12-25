@@ -19,7 +19,7 @@ to other plugins without uninstalling anything (see
 | Command | `/create-board` | Create the board a new project's tickets go on |
 | Command | `/use` | Switch this repository to a named crew: `typescript` or `default` |
 | Command | `/roster` | Show this repository's crew: its name, what is changed on top of it, each role's members and their specialties, or off, and the commands their steps run |
-| Command | `/add-member` | Put a plugin on a role of this repository's crew, beside its other members or (`--only`) in their place |
+| Command | `/add-member` | Put a plugin on a role of this repository's crew, as the role's one member, in place of the one there |
 | Command | `/remove-member` | Take a role, or one of its members, off this repository's crew |
 | Command | `/release` | Free a ticket's claim left behind by a session that is gone |
 | Command | `/status` | Who works on which ticket: each claim's title, column, folder, branch and last seen, stale ones marked, and ticket worktrees no claim holds. Changes nothing |
@@ -98,14 +98,14 @@ harm.
 
 ## This repository's crew
 
-Every role (developer, designer, scrum-master, qa, devops, code-reviewer) can be
-taken off a repository's crew, given to another plugin, or given several members
-with different specialties. The roster is the repository's checked-in
-`.claude/crew.json`; a role it doesn't name keeps its default members, so
+Every role (developer, designer, scrum-master, qa, devops, code-reviewer) has one
+member on any crew. A repository can take a role off its crew, or give it to
+another plugin in place of its member. The roster is the repository's checked-in
+`.claude/crew.json`; a role it doesn't name keeps its default member, so
 without the file the whole default crew applies.
 
 ```json
-{"roles": {"designer": "off", "code-reviewer": ["code-reviewer", "typescript-code-reviewer"]}}
+{"roles": {"designer": "off", "code-reviewer": "typescript-code-reviewer"}}
 ```
 
 **A whole crew at once:** `/crew:use typescript` gives the repository the TypeScript developer and code
@@ -113,41 +113,24 @@ reviewer, with the other roles as usual; `/crew:use default` goes back. The file
 `{"crew": "typescript", "roles": {}}`, and `roles` changes single roles on top of it. Switching drops
 those changes and names them. The crews are in the `crew-workflow` skill's `scripts/crews.json`.
 
-A role takes `"off"`, one member, or a list. `"developer": "developer"` means the
-role's default members, `typescript-developer` included; `["developer"]` means
-only that one.
+A role takes `"off"` or one member. An entry that names two does not count: the
+crew's member applies, and `/crew:roster` says so under the table.
 
 | Command | What it does |
 | --- | --- |
 | `/crew:use typescript` | Switches to the TypeScript crew, and names any of its plugins that is not installed |
 | `/crew:roster` | Shows the crew's name, the roles changed on top of it, and the crew as one aligned table with a row for each command, in a code block exactly as `roster.py show` prints it (`--brief`: a row per member) |
 | `/crew:remove-member designer` | Takes the role off: `"designer": "off"` |
-| `/crew:remove-member typescript-developer` | Takes one member off; the role's others take its work |
-| `/crew:add-member typescript-code-reviewer` | Adds it beside code-reviewer |
-| `/crew:add-member typescript-code-reviewer --only` | Makes it the role's only member |
-| `/crew:add-member developer` | Puts the role's general member back; a role back at what the crew gives it leaves the file |
-
-A role holds one member per specialty: a second one with the same specialty is
-refused.
+| `/crew:remove-member typescript-code-reviewer` | Takes the member off, so its role is off |
+| `/crew:add-member typescript-code-reviewer` | Makes it the code reviewer, in place of code-reviewer |
+| `/crew:add-member developer` | Puts the role's default member back; a role back at what the crew gives it leaves the file |
 
 ### Who takes a change
 
 `roster.py for <paths> --role developer --step <step>` names the command that runs
-the step for each path:
-
-| The path | Goes to |
-| --- | --- |
-| Its nearest project file is a `package.json` | the `typescript` member |
-| A folder with both a `package.json` and another project file, and any file in it that is not code | the one most of the folder's code is for |
-| Its nearest project file is another one (`pyproject.toml`, `go.mod`, ...), or there is none | the general member |
-| Code in another language (`.py`, `.go`, ...), or a folder mostly of it, even inside a project with a `package.json` | the general member |
-| Any, for a step that covers the whole change (`tdd`, `verify`, `bisect`, `ship`, `resolve-conflicts`) | the general member |
-| Any, when the role has one member | that member |
-
-`typescript-developer` is on the default crew and is used where it is installed;
-`typescript-code-reviewer` joins only where a repository adds it. With both
-reviewers on the crew, a pull request that touches both kinds of code is
-reviewed by both, and the stricter verdict counts.
+the step: the role's one member's. `typescript-developer` and `typescript-code-reviewer`
+take their roles only where a repository gives them those roles (`/crew:add-member`, or
+`/crew:use typescript`).
 
 The commands change only `.claude/crew.json` and leave it uncommitted; no plugin
 is installed or uninstalled. On a crew board, the session-start line names every
