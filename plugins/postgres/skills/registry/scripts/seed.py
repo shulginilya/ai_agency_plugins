@@ -297,7 +297,7 @@ class _Source:
         return found if isinstance(found, dict) else {}
 
     def roles(self) -> Dict[str, List[str]]:
-        """{role: its default members, the general one first}, each title checked."""
+        """{role: [its one default member]}, each title checked: a role takes one member."""
         path = self.root / MEMBERS
         data = self.json(path)
         if data is None:
@@ -317,13 +317,11 @@ class _Source:
                 self.problem(path, at + "/default: no such plugin")
             elif not isinstance(more, list):
                 self.problem(path, at + "/specialists: expected an array")
+            elif more:
+                self.problem(path, at + "/specialists: a role takes one member")
             elif self.valid("role", {k: v for k, v in (("name", role), ("title", info.get("title"))) if v is not None},
                             path, at) and self.member(role, info["default"], path, at + "/default"):
-                wrong = [n for n, name in enumerate(more) if self.declared(name).get("role") != role]
-                for n in wrong:
-                    self.problem(path, "%s/specialists/%d: not a plugin that fills this role" % (at, n))
-                if not wrong:
-                    out[role] = [info["default"]] + more
+                out[role] = [info["default"]]
         self.titles = {role: roles[role]["title"] for role in out}
         return out
 
@@ -331,7 +329,7 @@ class _Source:
         return GENERAL if plugin == self.defaults[role][0] else self.declared(plugin).get("specialty", GENERAL)
 
     def chosen(self, given: Any, crew: Dict[str, List[str]], path: Path, at: str) -> Dict[str, List[str]]:
-        """{role: the plugins filling it, none when it is off}: the crew, as a file's "roles" change it."""
+        """{role: [the plugin filling it], none when it is off}: the crew, as a file's "roles" change it."""
         crew = dict(crew)
         if not isinstance(given, dict):
             self.problem(path, at + ": expected an object")
@@ -343,13 +341,13 @@ class _Source:
                 self.problem(path, here + ": no such role")
             elif value == OFF:
                 crew[role] = []
-            elif value == self.defaults[role][0]:  # a role's own name means its default members
+            elif value == self.defaults[role][0]:  # a role's own name means its default member
                 crew[role] = self.defaults[role]
             elif not names or not all(isinstance(name, str) and (
                     name == self.defaults[role][0] or self.declared(name).get("role") == role) for name in names):
                 self.problem(path, here + ": not a plugin that fills this role, nor a list of them, nor \"off\"")
-            elif len({json.dumps(self.specialty(role, name)) for name in names}) < len(names):
-                self.problem(path, here + ": two members with the same specialty")
+            elif len(names) > 1:
+                self.problem(path, here + ": a role takes one member")
             elif all(self.member(role, name, path, here) for name in names):
                 crew[role] = names
         return crew
@@ -382,7 +380,7 @@ class _Source:
         crews = self.crews()
         for role, usual in self.defaults.items():
             names = crews[CREW]["roles"][role] or usual  # a role that is off is still a role
-            first = min(names, key=lambda name: self.specialty(role, name) != GENERAL)
+            first = names[0]
             self.add("role", {"name": role, "title": self.titles[role],
                               "description": self.manifests[first].get("description"),
                               "skills": sorted({skill for name in names for skill in self.skills[name]}),

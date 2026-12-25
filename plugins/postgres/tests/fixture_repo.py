@@ -45,13 +45,10 @@ def crews(root: Path, data) -> Path:
 
 
 def specialist(root: Path) -> None:
-    """A second developer, on the default crew, and a crew where it is the only one."""
+    """A second developer, off the default crew, and a crew where it takes the role."""
     manifest(root, "ts-developer", crew={"role": "developer", "specialty": "typescript"})
     skill(root, "ts-developer", "typing")
     agent(root, "ts-developer", "typist")
-    data = json.loads(json.dumps(MEMBERS))
-    data["roles"]["developer"]["specialists"] = ["ts-developer"]
-    members(root, data)
     crews(root, {"default": {"description": "Everyone.", "roles": {}},
                  "typescript": {"description": "For TypeScript.", "roles": {"developer": "ts-developer"}}})
 

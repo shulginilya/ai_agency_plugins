@@ -7,13 +7,13 @@ apply, builds each behaviour test-first, diagnoses bugs against the stack's own
 bug classes before fixing them test-first, refactors in compiler-checked steps,
 verifies with the repository's own checks and flags suppressions an edit adds.
 
-It is the counterpart of the TypeScript Code Reviewer. On a crew it shares the
-developer role with `developer`, with the specialty `typescript`: where it is
-installed, it takes implement, diagnose, fix and refactor for code whose nearest
-project file is a `package.json`, and `developer` keeps the rest, with tdd,
-start, verify, bisect, ship, address-review and resolve-conflicts for the whole
-change. This plugin has those seven too, so it also works without `developer`, as the role's only member.
-`/crew:remove-member typescript-developer` takes it off one repository's crew. Only `start`, `ship`, `address-review` and `resolve-conflicts` write to GitHub: the building
+It is the counterpart of the TypeScript Code Reviewer. A crew role has one
+member, so installing it does not put it on a crew: it takes the developer role
+in place of `developer` on the `typescript` crew (`/crew:use typescript`), or
+after `/crew:add-member typescript-developer`. It has every developer command
+(start, tdd, verify, bisect, ship, address-review and resolve-conflicts with
+implement, diagnose, fix and refactor), so it does the whole role alone.
+`/crew:add-member developer` gives the role back to `developer`. Only `start`, `ship`, `address-review` and `resolve-conflicts` write to GitHub: the building
 commands never push, open pull requests, file tickets or move board cards.
 
 ## What it does

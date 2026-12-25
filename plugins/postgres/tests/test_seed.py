@@ -80,14 +80,14 @@ class SourceTests(unittest.TestCase):
             "name": "ts-developer", "role": "developer", "specialty": "typescript",
             "description": "The ts-developer plugin.", "skills": ["typing"], "agents": ["typist"]})
         self.assertEqual(found["member"]["other-qa"]["specialty"], "general")
-        # the role has what its members on the default crew use, and its general member's description
-        self.assertEqual(found["role"]["developer"]["skills"], ["building", "tickets", "typing"])
-        self.assertEqual(found["role"]["developer"]["agents"], ["implementer", "typist"])
+        # the role has what its member on the default crew uses, and that member's description
+        self.assertEqual(found["role"]["developer"]["skills"], ["building", "tickets"])
+        self.assertEqual(found["role"]["developer"]["agents"], ["implementer"])
         self.assertEqual(found["role"]["developer"]["description"], "The developer plugin.")
 
     def test_every_named_crew_is_read(self):
         fixture.specialist(self.root)
-        self.assertEqual(self.filled(), {"developer": ["developer", "ts-developer"], "qa": ["qa"]})
+        self.assertEqual(self.filled(), {"developer": ["developer"], "qa": ["qa"]})
         self.assertEqual(self.filled("typescript"), {"developer": ["ts-developer"], "qa": ["qa"]})
         self.assertEqual({name: crew["description"] for name, crew in seed.collect(self.root)["crew"].items()},
                          {"default": "Everyone.", "typescript": "For TypeScript."})
@@ -95,31 +95,32 @@ class SourceTests(unittest.TestCase):
     def test_the_repos_roster_changes_only_the_crew_it_names(self):
         fixture.specialist(self.root)
         fixture.roster(self.root, {"qa": "other-qa"}, crew="typescript")
-        self.assertEqual(self.filled(), {"developer": ["developer", "ts-developer"], "qa": ["qa"]})
+        self.assertEqual(self.filled(), {"developer": ["developer"], "qa": ["qa"]})
         self.assertEqual(self.filled("typescript"), {"developer": ["ts-developer"], "qa": ["other-qa"]})
         self.assertEqual(seed.collect(self.root)["role"]["qa"]["skills"], ["testing", "tickets"])
         fixture.write(self.root / ".claude/crew.json", '{"crew": "typescript"}')
         self.assertEqual(self.filled("typescript")["qa"], ["qa"])
 
-    def test_a_roster_takes_a_list_of_members(self):
+    def test_a_roster_names_a_role_s_one_member(self):
         fixture.specialist(self.root)
-        for value, names in ((["developer"], ["developer"]), ("developer", ["developer", "ts-developer"]),
-                             (["ts-developer", "developer"], ["developer", "ts-developer"]),
-                             ("ts-developer", ["ts-developer"])):
+        for value, names in ((["developer"], ["developer"]), ("developer", ["developer"]),
+                             (["ts-developer"], ["ts-developer"]), ("ts-developer", ["ts-developer"])):
             with self.subTest(value=value):
                 fixture.roster(self.root, {"developer": value})
                 self.assertEqual(self.filled()["developer"], names)
-        fixture.roster(self.root, {"developer": ["ts-developer", "developer"]})
-        self.assertEqual(seed.collect(self.root)["role"]["developer"]["description"], "The developer plugin.")
+        fixture.roster(self.root, {"developer": "ts-developer"})
+        self.assertEqual(seed.collect(self.root)["role"]["developer"]["description"], "The ts-developer plugin.")
 
     def test_a_crew_that_cannot_stand_is_refused_naming_its_place(self):
         fixture.specialist(self.root)
-        for value, why in ((["qa", "other-qa"], "two members with the same specialty"), ([], "not a plugin"),
-                           (["qa", "developer"], "not a plugin"), (["qa", 5], "not a plugin"), ("nobody", "not a plugin"),
-                           (["qa", "off"], "not a plugin")):
+        for role, value, why in (("qa", ["qa", "other-qa"], "a role takes one member"),
+                                 ("developer", ["developer", "ts-developer"], "a role takes one member"),
+                                 ("qa", [], "not a plugin"), ("qa", ["qa", "developer"], "not a plugin"),
+                                 ("qa", ["qa", 5], "not a plugin"), ("qa", "nobody", "not a plugin"),
+                                 ("qa", ["qa", "off"], "not a plugin")):
             with self.subTest(value=value):
-                fixture.roster(self.root, {"qa": value})
-                self.refused(".claude/crew.json: /roles/qa: " + why)
+                fixture.roster(self.root, {role: value})
+                self.refused(".claude/crew.json: /roles/%s: %s" % (role, why))
         for name in ("rust", 5, None, ["default"]):
             fixture.roster(self.root, {}, crew=name)
             self.refused(".claude/crew.json: /crew: no such crew")
@@ -138,8 +139,8 @@ class SourceTests(unittest.TestCase):
         fixture.manifest(self.root, "ts-developer", crew={"role": "developer", "specialty": "Type Script"})
         self.refused("plugins/ts-developer/plugin.json: /specialty: ")
         fixture.specialist(self.root)
-        for more, place in (("ts-developer", "/specialists: expected"), (["qa"], "/specialists/0: not a plugin"),
-                            ([["x"]], "/specialists/0: not a plugin")):
+        for more, place in (("ts-developer", "/specialists: expected"), (["qa"], "/specialists: a role takes one member"),
+                            (["ts-developer"], "/specialists: a role takes one member")):
             with self.subTest(more=more):
                 data = json.loads(json.dumps(fixture.MEMBERS))
                 data["roles"]["developer"]["specialists"] = more

@@ -88,6 +88,6 @@ done
 
 Install Captain-only plugins (every other plugin under `plugins/`) the same way when
 you want them in your own sessions. They are not part of the crew, and the
-crew-workflow skill routes no ticket work to them, with one exception:
-`typescript-developer` shares the developer role on the default crew, so where it is
-installed it takes TypeScript and JavaScript code.
+crew-workflow skill routes no ticket work to them. A crew role has one member, so
+`typescript-developer` takes ticket work only in place of `developer`: on the
+`typescript` crew (`/crew:use typescript`) or after `/crew:add-member typescript-developer`.
