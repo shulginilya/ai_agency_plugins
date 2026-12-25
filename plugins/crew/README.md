@@ -132,8 +132,10 @@ the step: the role's one member's. `typescript-developer` and `typescript-code-r
 take their roles only where a repository gives them those roles (`/crew:add-member`, or
 `/crew:use typescript`).
 
-The commands change only `.claude/crew.json` and leave it uncommitted; no plugin
-is installed or uninstalled. On a crew board, the session-start line names every
+The commands change only `.claude/crew.json`, and the change applies at once, with
+nothing to commit: git does not list the file (it goes in `.git/info/exclude`), and a ticket
+worktree uses the main folder's crew. A team that wants one crew for everyone commits the file;
+git then shows its changes as usual. No plugin is installed or uninstalled. On a crew board, the session-start line names every
 role that differs from the default crew, with its members' commands, and the
 `crew-workflow` skill's Roster section says what happens to each step. With QA
 off the hook starts no `/qa:verify`. A file that can't be read is reported, and

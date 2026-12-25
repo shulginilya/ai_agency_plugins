@@ -8,7 +8,11 @@
     python roster.py add PLUGIN [--role ROLE]         # make a plugin the role's member, in place of the one there
     python roster.py remove ROLE|PLUGIN               # take a role, or one of its members, off this crew
 
-The roster lives in the repository's checked-in .claude/crew.json:
+The roster lives in the repository's .claude/crew.json, in its main folder: a ticket worktree
+(`git worktree add`) reads and changes that one, or its own when the main folder has none. A change
+applies as soon as it is written, with nothing to commit: when git does not track the file, writing
+it adds it to the repository's .git/info/exclude, so git does not list it. A team that wants one
+crew for everyone commits it, and from then on git shows its changes as usual.
 
     {"crew": "typescript", "roles": {"designer": "off"}}
 
@@ -86,6 +90,62 @@ def find_root(start: Optional[Path] = None) -> Optional[Path]:
     return None
 
 
+def _common_dir(root: Path) -> Optional[Path]:
+    """The repository's own .git folder, shared by all its worktrees, or None when it can't be found."""
+    dot = root / ".git"
+    if dot.is_dir():
+        return dot
+    try:
+        found = re.match(r"gitdir:\s*(.+)", dot.read_text(encoding="utf-8").strip())
+        if not found:
+            return None
+        gitdir = (root / found.group(1).strip()).resolve()
+        common = gitdir / "commondir"
+        return (gitdir / common.read_text(encoding="utf-8").strip()).resolve() if common.is_file() else gitdir
+    except OSError:
+        return None
+
+
+def main_root(root: Path) -> Path:
+    """The repository's main folder: `root` itself, or for a linked worktree the folder it was made from."""
+    common = _common_dir(root)
+    if common is not None and common.name == ".git" and common.parent != root and (common.parent / ".git").is_dir():
+        return common.parent
+    return root
+
+
+def config_path(root: Path) -> Path:
+    """The crew.json that counts for `root`: the main folder's, or a worktree's own when the main has none."""
+    main = main_root(root) / CONFIG
+    return root / CONFIG if not main.is_file() and (root / CONFIG).is_file() else main
+
+
+def keep_out_of_git(root: Path) -> None:
+    """Have git not list .claude/crew.json, unless the repository tracks it or ignores it already."""
+    common = _common_dir(root)
+    if common is None:
+        return
+    def git(*args: str) -> int:
+        try:
+            return subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=False).returncode
+        except OSError:
+            return 1
+    name = CONFIG.as_posix()
+    if git("ls-files", "--error-unmatch", "--", name) == 0 or git("check-ignore", "-q", "--", name) == 0:
+        return
+    path = common / "info" / "exclude"
+    line = "/" + name
+    try:
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        if line in text.splitlines():
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(("" if not text or text.endswith("\n") else "\n") + line + "\n")
+    except OSError:
+        pass  # the crew still changed; git only lists the file
+
+
 def _entry(value: Any) -> bool:
     return isinstance(value, str) or (isinstance(value, list) and all(isinstance(v, str) for v in value))
 
@@ -97,7 +157,7 @@ def load_crews(path: Path = CREWS) -> Dict[str, Config]:
 
 def _read_file(root: Path) -> Tuple[Any, Config, Optional[str]]:
     """(the crew the file names, its roles, None), or the default crew, {} and why it could not be read."""
-    path = root / CONFIG
+    path = config_path(root)
     if not path.is_file():
         return DEFAULT_CREW, {}, None
     try:
@@ -350,13 +410,15 @@ def write_config(root: Path, config: Config, members: Dict[str, Any], crew: str 
     order = list(members["roles"])
     config = own_roles(members, config, crew)
     roles = {r: config[r] for r in sorted(config, key=lambda r: (order.index(r) if r in order else len(order), r))}
-    path = root / CONFIG
+    main = main_root(root)
+    path = main / CONFIG
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".crew.", suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         named = {} if crew == DEFAULT_CREW else {"crew": crew}
         f.write(json.dumps({**named, "roles": roles}, indent=2) + "\n")
     os.replace(tmp, path)
+    keep_out_of_git(main)
 
 
 def changed_roles(members: Dict[str, Any], config: Config, crew: str) -> List[str]:
