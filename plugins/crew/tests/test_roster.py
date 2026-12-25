@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -74,7 +75,7 @@ class RosterTest(RepoCase):
     def test_show_is_one_aligned_table_without_markdown(self):
         out = self.cli("show").stdout
         self.assertNotIn("|", out)
-        self.assertNotIn("---  ", out.split("\n")[0])
+        self.assertRegex(self.table(out)[1], r"^-+(  -+)*$")
         self.assertLessEqual(max(len(line) for line in out.splitlines()), 100, out)
         starts, rows = self.assertAligned(out)
         self.assertEqual(rows[0].split(), ["developer", "developer", "general", "/developer:address-review"])
@@ -131,6 +132,17 @@ class RosterTest(RepoCase):
 
     def test_steps_is_gone(self):
         self.assertEqual(self.cli("show", "--steps").returncode, 2)
+
+    def test_every_command_that_runs_show_puts_its_output_in_a_code_block(self):
+        commands = Path(__file__).resolve().parent.parent / "commands"
+        runs = 0
+        for md in sorted(commands.glob("*.md")):
+            body = " ".join(md.read_text(encoding="utf-8").split())
+            for step in re.split(r" \d\. ", body)[1:]:
+                if "roster.py show`" in step:
+                    runs += 1
+                    self.assertIn("in a code block, exactly as it printed", step, "%s: %s" % (md.name, step[:120]))
+        self.assertGreaterEqual(runs, 7, "roster, use, add-member and remove-member all run show")
 
     def test_the_roster_command_shows_the_output_whole(self):
         body = " ".join((Path(__file__).resolve().parent.parent / "commands" / "roster.md").read_text(encoding="utf-8").split())
