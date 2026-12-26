@@ -31,20 +31,29 @@ marker naming the verdict, the review link and the commit, which
 review_link.py reads to decide whether a later link needs a re-test. An
 accepted ticket moves to Ready for Merge, a rejected one back to In progress.
 
+QA runs without the Captain (#323), so a fix and a reject could loop for ever.
+`--rejects N` gives the reject verdicts since the last accept or stop, as
+review_link.py prints them; the third reject in a row is a stop instead: the
+ticket moves to Ready, the comment opens with an @mention of the Captain
+(`--captain LOGIN`), and the crew stops working on it, like review round 4.
+
 A pass without evidence counts as not run. Standard library only.
-Exit status: 0 accept, 1 reject, 2 bad input.
+Exit status: 0 accept, 1 reject, 3 stop, 2 bad input.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from typing import Any, Dict, List, Optional
 
 STATUSES = ("pass", "fail", "unchecked", "skipped")
 ALIASES = {"blocked": "unchecked"}
-MOVE_TO = {"accept": "Ready for Merge", "reject": "In progress"}
+MOVE_TO = {"accept": "Ready for Merge", "reject": "In progress", "stop": "Ready"}
+MAX_REJECTS = 3  # the third reject in a row stops
+EXIT = {"accept": 0, "reject": 1, "stop": 3}
 KINDS = ("happy", "edge", "boundary", "negative", "regression", "accessibility", "exploratory")
 
 
@@ -71,6 +80,12 @@ def load(data: Any) -> Dict[str, Any]:
             raise ReportError("case %r must have an 'id' and an 'ac' naming a listed criterion" % case)
         if case.get("status") not in STATUSES:
             raise ReportError("case %s: status must be one of %s" % (case["id"], ", ".join(STATUSES)))
+    rejects = data.get("rejects", 0)
+    if isinstance(rejects, bool) or not isinstance(rejects, int) or rejects < 0:
+        raise ReportError("'rejects' must be a whole number of earlier rejects, 0 or more")
+    captain = data.get("captain")
+    if captain is not None and not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", str(captain)):
+        raise ReportError("'captain' must be a GitHub login")
     return data
 
 
@@ -99,18 +114,26 @@ def judge(data: Dict[str, Any]) -> Dict[str, Any]:
             unproven.append(crit["id"])
         rows.append({"id": crit["id"], "text": crit.get("text", ""), "state": state, "cases": cases})
     verdict = "reject" if failed or uncovered or unproven else "accept"
+    rejects = data.get("rejects", 0)
+    if verdict == "reject" and rejects + 1 >= MAX_REJECTS:
+        verdict = "stop"
     suggest_block = [{"ac": row["id"], "why": "; ".join(str(c.get("note") or c["status"]).strip() for c in row["cases"])}
                      for row in rows if row["id"] in unproven]
     return {"ticket": data.get("ticket"), "change": data.get("change"), "verdict": verdict,
             "move_to": MOVE_TO[verdict], "review_link": data.get("review_link"), "commit": data.get("commit"),
             "failed": failed, "uncovered": uncovered, "unproven": unproven, "suggest_block": suggest_block,
-            "criteria": rows}
+            "criteria": rows, "rejects": rejects, "captain": data.get("captain")}
 
 
 def render(result: Dict[str, Any]) -> str:
     head = "QA verdict: **%s**" % result["verdict"].upper()
     subject = " · ".join(x for x in (result.get("ticket"), result.get("change")) if x)
     lines = [head + (" — %s" % subject if subject else ""), ""]
+    if result["verdict"] == "stop":
+        who = "@%s " % result["captain"] if result.get("captain") else ""
+        lines = ["%s**QA stopped after %d rejects**: the ticket goes back to **Ready** and the crew stops working "
+                 "on it; decide whether to fix, change the criteria or split what is listed below."
+                 % (who, result["rejects"] + 1), ""] + lines
     lines.append("Tested on %s, commit `%s`." % (
         "the review link %s" % result["review_link"] if result.get("review_link") else "a local run",
         result.get("commit") or "unknown"))
@@ -151,6 +174,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("results")
     parser.add_argument("--link", help="the review link tested; overrides results.json review_link")
     parser.add_argument("--commit", help="the commit tested; overrides results.json commit")
+    parser.add_argument("--rejects", type=int, help="reject verdicts since the last accept or stop (review_link.py)")
+    parser.add_argument("--captain", help="the Captain's GitHub login, @mentioned on a stop")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
@@ -160,12 +185,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             data["review_link"] = args.link
         if args.commit:
             data["commit"] = args.commit
+        if args.rejects is not None:
+            data["rejects"] = args.rejects
+        if args.captain:
+            data["captain"] = args.captain.lstrip("@")
+        data = load(data)
     except (OSError, ValueError, ReportError) as exc:
         print("qa_report: %s" % exc, file=sys.stderr)
         return 2
     result = judge(data)
     print(json.dumps(result, indent=2, ensure_ascii=False) if args.json else render(result), end="" if not args.json else "\n")
-    return 0 if result["verdict"] == "accept" else 1
+    return EXIT[result["verdict"]]
 
 
 if __name__ == "__main__":

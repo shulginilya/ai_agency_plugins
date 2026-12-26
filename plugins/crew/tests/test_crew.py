@@ -43,7 +43,7 @@ def _board(title, columns, closed=False, owner="acme", board_id=None):
             "field": {"options": [{"name": c} for c in columns]}}
 
 
-CREW_COLUMNS = ["Backlog", "Ready", "In progress", "In review", "In approval", "QA", "Done"]
+CREW_COLUMNS = ["Backlog", "Ready", "In progress", "In review", "QA", "Done"]
 PLAIN_COLUMNS = ["Todo", "In Progress", "Done"]
 
 
@@ -410,12 +410,13 @@ class CrewContextHookTest(unittest.TestCase):
                  "content": {"number": 30, "state": "OPEN", "repository": {"nameWithOwner": "acme/other"}}}
         closed = {"fieldValueByName": {"name": "QA", "updatedAt": "t"},
                   "content": {"number": 31, "state": "CLOSED", "repository": {"nameWithOwner": "acme/shop"}}}
-        approval = {"fieldValueByName": {"name": "In approval", "updatedAt": "t"},
+        approval = {"fieldValueByName": {"name": "In review", "updatedAt": "t"},
                     "content": {"number": 9, "state": "OPEN", "repository": {"nameWithOwner": "acme/shop"}}}
         self.qa_reply = self._qa((12, "t1"), (7, "t2"), other, closed, approval)
         lines = self._session_start().splitlines()
         self.assertEqual(len(lines), 2, lines)
-        self.assertIn("no asking from In Definition to In approval", lines[0])
+        self.assertIn("no asking from In Definition to Ready for Merge", lines[0])
+        self.assertNotIn("In approval", lines[0])
         self.assertIn("moved #7, #12 to QA", lines[1])
         self.assertIn("/qa:verify #N", lines[1])
         self.assertIn("without asking", lines[1])
@@ -890,7 +891,7 @@ class CrewContextHookTest(unittest.TestCase):
 
     def test_a_merged_ticket_moves_to_done_from_any_column(self):
         self._crew_board()
-        self.done_reply = self._done(("#5", "In approval", True), ("#6", "In review", False),
+        self.done_reply = self._done(("#5", "QA", True), ("#6", "In review", False),
                                      ("PR #8", "Ready", True), ("#9", "Ready for Merge", True))
         lines = self._session_start().splitlines()
         self.assertEqual(sorted(self.moves), [("ITEM_5", "FIELD", "OPT_done"), ("ITEM_8", "FIELD", "OPT_done"),
@@ -1191,7 +1192,7 @@ class CrewContextHookTest(unittest.TestCase):
     def test_a_move_that_fails_is_handed_to_the_session_once(self):
         self._crew_board()
         self.move_ok = False
-        self.done_reply = self._done(("#5", "In approval", True))
+        self.done_reply = self._done(("#5", "QA", True))
         out = self._session_start()
         self.assertIn("#5", out)
         self.assertIn("Move it to Done now, without asking", out)
@@ -1270,7 +1271,7 @@ class CrewContextHookTest(unittest.TestCase):
 
     def test_a_prompt_moves_merged_cards_and_says_so(self):
         self._crew_board()
-        self.done_reply = self._done(("#5", "In approval", True))
+        self.done_reply = self._done(("#5", "QA", True))
         out = self._prompt()
         self.assertEqual(self._moved(), ["ITEM_5"])
         self.assertIn("crew: moved #5 to Done", out)
@@ -1295,9 +1296,11 @@ class CrewContextHookTest(unittest.TestCase):
         self.assertEqual(len(self._done_calls()), 1)
 
     def test_remote_and_board_rules(self):
-        self.assertTrue(crew_context.is_crew_board(_board("x", ["in approval", " QA "])))
+        self.assertTrue(crew_context.is_crew_board(_board("x", [" QA "])))
+        self.assertTrue(crew_context.is_crew_board(_board("x", ["In approval", "QA"])), "an older board still counts")
         self.assertFalse(crew_context.is_crew_board(_board("x", CREW_COLUMNS, closed=True)))
         self.assertFalse(crew_context.is_crew_board(_board("x", ["In approval"])))
+        self.assertFalse(crew_context.is_crew_board(_board("x", ["Todo", "In Progress", "Done"])))
         self.assertFalse(crew_context.is_crew_board({"title": "no status field"}))
         for url in ("git@github.com:acme/shop.git", "https://github.com/acme/shop",
                     "https://github.com/acme/shop.git/", "ssh://git@github.com/acme/shop.git"):
@@ -1350,10 +1353,13 @@ class CrewContextHookTest(unittest.TestCase):
         text = CREW_SKILL.read_text(encoding="utf-8")
         description = re.search(r"^description: (.+)$", text, re.M).group(1)
         self.assertLess(len(description.split()), 75, "keep the always-loaded description under ~100 tokens")
-        for rule in ("Stop at In approval", "Stop at Ready for Merge", "Never merge",
-                     "Never ask from In Definition to In approval", "Never skip a column",
-                     "A card the Captain moves to QA starts QA", "crew: the Captain moved #N to QA"):
+        for rule in ("Stop at Ready for Merge", "Never merge",
+                     "Never ask from In Definition to Ready for Merge", "Never skip a column",
+                     "An approve runs QA straight away", "/qa:verify #N", "crew: the Captain moved #N to QA",
+                     "QA stops after three rejects"):
             self.assertIn(rule, text)
+        self.assertNotIn("In approval", text)
+        self.assertNotIn("skip_approval", text)
         self.assertIn("Never stack", text)  # a ticket that needs another's unmerged PR waits, never stacks
         self.assertIn("up-to-date default branch", text)
         self.assertIn("/developer:ship #N board <crew board>", text)  # reuse the ticket, on its board
@@ -1439,10 +1445,10 @@ class SpecialtyRoutingTest(unittest.TestCase):
 class CreateBoardTest(unittest.TestCase):
     def test_default_columns_are_the_team_flow(self):
         self.assertEqual(create_board.parse_columns(None),
-                         ["In Definition", "Backlog", "Ready", "In progress", "In review", "In approval", "QA",
+                         ["In Definition", "Backlog", "Ready", "In progress", "In review", "QA",
                           "Ready for Merge", "Done"])
         self.assertEqual([o["color"] for o in create_board.column_options(create_board.parse_columns(None))],
-                         ["GRAY", "GRAY", "BLUE", "YELLOW", "PURPLE", "PINK", "PURPLE", "ORANGE", "GREEN"])
+                         ["GRAY", "GRAY", "BLUE", "YELLOW", "PURPLE", "PURPLE", "ORANGE", "GREEN"])
 
     def test_github_starting_columns_keep_their_ids_on_the_new_board(self):
         self.assertEqual(create_board.keep_starting(create_board.parse_columns(None)),
@@ -1472,9 +1478,10 @@ class CreateBoardTest(unittest.TestCase):
              mock.patch.object(create_board, "owner_and_repo",
                                return_value={"owner_id": "O", "repo_id": "R", "boards": []}), \
              mock.patch.object(create_board, "graphql", fake_graphql), \
-             mock.patch.object(create_board, "ensure_labels", return_value=["skip_approval"]):
+             mock.patch.object(create_board, "gh", side_effect=AssertionError("no label or other gh call")):
             result = create_board.create("Demo", list(create_board.DEFAULT_COLUMNS), link=False)
-        self.assertEqual(result["labels_created"], ["skip_approval"])
+        self.assertNotIn("labels", result)
+        self.assertNotIn("labels_created", result)
         update = next(q for q in calls if "updateProjectV2Field" in q)
         self.assertIn('{id:"t1",name:"Backlog"', update)
         self.assertIn('{id:"p1",name:"In progress"', update)
@@ -1483,22 +1490,17 @@ class CreateBoardTest(unittest.TestCase):
         self.assertEqual(result["workflows_off"], ["Pull request merged"])
         self.assertIn("Workflows, and enable: Pull request merged", result["to_do"])
 
-    def test_the_skip_approval_label_is_created_only_when_missing(self):
-        calls = []
-
-        def fake_gh(*args):
-            calls.append(args)
-            if args[:2] == ("api", "repos/me/app/labels/skip_approval") and len(args) == 2:
-                raise create_board.BoardError("HTTP 404: Not Found")
-            return "{}"
-
-        with mock.patch.object(create_board, "gh", fake_gh):
-            self.assertEqual(create_board.ensure_labels({"owner": "me", "name": "app"}), ["skip_approval"])
-        self.assertIn("name=skip_approval", calls[-1])
-        self.assertEqual(calls[-1][:4], ("api", "-X", "POST", "repos/me/app/labels"))
-        with mock.patch.object(create_board, "gh", return_value="{}") as found:
-            self.assertEqual(create_board.ensure_labels({"owner": "me", "name": "app"}), [])
-        self.assertEqual(found.call_count, 1)
+    def test_a_board_makes_no_skip_approval_label(self):
+        """#323: the label and the In approval column are gone."""
+        self.assertFalse(hasattr(create_board, "ensure_labels"))
+        self.assertFalse(hasattr(create_board, "LABELS"))
+        self.assertNotIn("in approval", create_board.KNOWN)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(create_board.main(["--title", "Demo", "--dry-run"]), 0)
+        self.assertNotIn("label", out.getvalue())
+        self.assertNotIn("In approval", out.getvalue())
+        self.assertNotIn("approval", create_board.__doc__)
 
     def test_custom_columns_keep_order_and_trim(self):
         self.assertEqual(create_board.parse_columns(" Todo , Doing,Done "), ["Todo", "Doing", "Done"])
@@ -1521,7 +1523,7 @@ class CreateBoardTest(unittest.TestCase):
         result = subprocess.run([sys.executable, str(CREATE_BOARD), "--title", "Demo", "--dry-run"],
                                 capture_output=True, text=True, env={**os.environ, "PATH": ""}, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(json.loads(result.stdout)["columns"]), 9)
+        self.assertEqual(len(json.loads(result.stdout)["columns"]), 8)
 
 
 class WorkflowOwnedByNoRoleTest(unittest.TestCase):

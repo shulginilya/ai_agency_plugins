@@ -15,7 +15,7 @@ things go wrong.
 | Component | Name | Purpose |
 | --- | --- | --- |
 | Skill | `test-planning` | Criteria → cases (happy, edge and boundary, negative, regression, accessibility); flag untestable criteria |
-| Skill | `acceptance-testing` | Gate on the repo's checks, test the PR's head commit locally (re-test on a new commit), run every case with evidence, verdict accept / reject, comment, move the card |
+| Skill | `acceptance-testing` | Gate on the repo's checks, test the PR's head commit locally (re-test on a new commit), run every case with evidence, verdict accept / reject (a third reject in a row stops into Ready), comment, move the card |
 | Skill | `bug-reporting` | Reproducible report: steps, expected vs actual, build, severity, evidence, what was ruled out |
 | Skill (shared) | `ticket-management` | Create and edit GitHub issues; QA's tickets are labelled **QA testing**. Source: `plugins/_shared/skills/` |
 | Skill (shared) | `preview-link` | Reads a PR's preview from the Deployments API. Unused while review links are paused. Source: `plugins/_shared/skills/` |
@@ -28,11 +28,13 @@ It creates and edits tickets, but never closes or deletes them. Every bug it
 files carries the **QA testing** label, and it may append a test plan to a
 ticket. Proposed criterion rewrites go to whoever owns the ticket.
 
-It picks up only tickets in the **QA** column: code review and, unless the
-ticket is labelled `skip_approval`, the Captain have approved them.
+It picks up only tickets in the **QA** column, where a code review approve puts
+them, and verifies them straight away.
 When it's done testing, it comments the verdict on the ticket and moves the
 card: an **accept** to **Ready for Merge**, a **reject** back to **In
-progress**, with the comment saying exactly what fails. If the board has no
+progress**, with the comment saying exactly what fails. The third reject in a
+row on one ticket is a **stop**: the card goes to **Ready** and the comment
+@mentions the Captain, so a fix and a reject never loop for ever. If the board has no
 Ready for Merge column, QA adds it after QA, keeping every other card
 where it was. Then it checks out the repository's default branch (`main`,
 `master` or whatever GitHub says) and fast-forwards it, so the working copy
@@ -75,7 +77,9 @@ Three scripts, all standard-library Python:
   passing case with evidence and nothing failed is it **accept**. Anything
   else is **reject**: a failure, an uncovered criterion, or one that couldn't
   be checked (listed under "Suggest blocking"). A pass without evidence counts
-  as not run. It exits 0 only on accept.
+  as not run. `--rejects K` (the earlier rejects `review_link.py` prints) turns
+  the third reject in a row into a **stop** that moves the ticket to Ready for
+  the Captain. It exits 0 on accept, 1 on reject, 3 on stop.
 
 `references/case-design.md` is the checklist for choosing cases: inputs,
 state, failure, regression, UI and accessibility, and what counts as

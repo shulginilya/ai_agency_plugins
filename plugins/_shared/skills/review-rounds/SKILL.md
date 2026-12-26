@@ -4,7 +4,7 @@ description: Scopes a pull request for a crew code review - refuses a PR whose b
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.1.0"
+  version: "0.2.0"
 ---
 
 # Review rounds
@@ -27,7 +27,7 @@ python scripts/pr_scope.py --pr 43 --json
   reviewer's `review_report.py` (`--round`, `--captain`); on round 4 with any
   blocker, major or minor left it stops and hands the ticket to the Captain.
 - **Moves.** Each closing ticket, its boards and the column an approve moves
-  it to: In approval, or QA when it is labelled `skip_approval`.
+  it to: QA, where QA verifies it straight away.
 
 A verdict is the marker the reviewer's `review_report.py` ends its body with:
 `<!-- code-review:verdict ... -->` or `<!-- typescript-review:verdict ... -->`.

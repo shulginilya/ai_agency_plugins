@@ -4,7 +4,7 @@
 SessionStart and UserPromptSubmit both run it; the event name comes on stdin.
 
 A repository uses a crew board when a GitHub Projects board has the crew's
-Status columns (In approval and QA) and is either linked to the repository or
+Status column (QA) and is either linked to the repository or
 owned by the repository's owner and holding one of its recent issues. A board
 someone else owns is ignored even when it holds the repository's issues:
 anyone can put a public issue on their own board and choose its title.
@@ -25,9 +25,10 @@ run with CREW_UNATTENDED=1, such as a scripted `claude -p`. It still gets the
 crew-board line.
 
 On a crew board it also reports the repository's open tickets whose card was
-moved to QA, so the session runs /qa:verify on them without asking: the Captain
-moving a card from In approval to QA is what starts QA, and GitHub sends no
-event for it. The cards are read from the crew board itself, by its node ID (a
+moved to QA, so the session runs /qa:verify on them without asking. A code
+review approve moves the card to QA and runs QA in the same session; this is
+the fallback for a card someone else moved to QA by hand, which GitHub sends no
+event for, and a card QA already verdicted on its head commit is up-to-date. The cards are read from the crew board itself, by its node ID (a
 board with the same title is not the crew board), filtered to QA on GitHub's
 side. Each card is reported once per move: it is keyed on when its Status was
 last set, so a card that leaves QA and comes back is reported again, even when
@@ -115,7 +116,7 @@ UNATTENDED_VARS = ("CREW_UNATTENDED",)
 def unattended() -> bool:
     """A session no one is watching: a run that says so with CREW_UNATTENDED."""
     return any(os.environ.get(name, "").strip() not in ("", "0") for name in UNATTENDED_VARS)
-CREW_COLUMNS = ("in approval", "qa")
+CREW_COLUMNS = ("qa",)
 RECENT_ISSUES = 20
 TITLE_MAX = 80
 
@@ -976,8 +977,8 @@ def message(board: str, repo: str) -> str:
     return (
         'crew board "%s" is used by %s. For ticket work ("do ticket #N", "pick up the next issue"), '
         "follow the crew-workflow skill: every step through its crew command, no asking from In "
-        "Definition to In approval, stop at In approval, a card the Captain moves to QA starts /qa:verify, "
-        "stop at Ready for Merge. A change request without a ticket number gets a ticket first, then the "
+        "Definition to Ready for Merge, a code review approve moves the card to QA and runs /qa:verify "
+        "straight away, stop at Ready for Merge. A change request without a ticket number gets a ticket first, then the "
         "same flow." % (clean_title(board), repo)
     )
 

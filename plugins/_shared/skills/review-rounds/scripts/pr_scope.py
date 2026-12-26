@@ -5,8 +5,7 @@
 
 Reads the PR through `gh`: its head commit, base branch, changed files with
 added and removed line counts, the tickets it closes with their labels, the
-boards they are on and the column an approve moves each one to (In approval,
-or QA when it is labelled skip_approval), and every earlier review. A review counts as a verdict when its body
+boards they are on and the column an approve moves each one to (QA), and every earlier review. A review counts as a verdict when its body
 carries the reviewer's marker, `<!-- code-review:verdict ... -->` from code-reviewer's
 review_report.py, or `<!-- typescript-review:verdict ... -->` with `--marker typescript-review`
 from typescript-code-reviewer's. Each reviewer counts only its own verdicts, so a second
@@ -45,16 +44,13 @@ import sys
 from typing import Any, Dict, List, Optional
 
 MAX_ROUNDS = 4  # the round the review_report.py scripts stop on with issues left
-SKIP_APPROVAL = "skip_approval"
 MARKERS = ("code-review", "typescript-review")
 ATTR_RE = re.compile(r'(\w+)=("[^"]*"|\S+)')
 
 
 def move_to(verdict: str, labels: Optional[List[str]] = None) -> str:
-    """The column an approve moves a ticket to: QA when it is labelled skip_approval, else In approval."""
-    if verdict == "approve" and SKIP_APPROVAL in (labels or []):
-        return "QA"
-    return {"approve": "In approval", "request-changes": "In progress", "stop": "Ready"}[verdict]
+    """The column a verdict moves a ticket to; no label changes it (#323), the labels are only reported."""
+    return {"approve": "QA", "request-changes": "In progress", "stop": "Ready"}[verdict]
 
 
 def verdict_of(body: str, marker: str = MARKERS[0]) -> Optional[Dict[str, str]]:

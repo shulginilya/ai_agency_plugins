@@ -105,14 +105,14 @@ removing a role plugin removes only that role's commands, never the workflow.
 Open a session in the project's repository. A GitHub repository with no crew
 board gets a question in the session's first reply: create one, and what to call
 it? Say yes and the session runs `/crew:create-board`, which creates the
-board with the crew's columns and the `skip_approval` label, and follows the
+board with the crew's columns, and follows the
 `crew-workflow` skill from then on. Say no and that repository is never asked
 about again (the session records it; `crew_context.py --forget` undoes it).
 Sessions nobody is watching are never asked: any run with
 `CREW_UNATTENDED=1` set, such as a scripted `claude -p`. From
 then on, every new session in a repository with a crew board is told to follow
 the `crew-workflow` skill, so "do ticket #N" runs `/qa:plan`, `/developer:implement`,
-`/developer:ship` and `/code-reviewer:review`, and stops at In approval for you.
+`/developer:ship`, `/code-reviewer:review` and `/qa:verify`, and stops at Ready for Merge for you to merge.
 Nothing workflow-related is added to the project's repository.
 
 ## Docs

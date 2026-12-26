@@ -110,10 +110,11 @@ class VerdictTest(unittest.TestCase):
             self.assertEqual((v["verdict"], v["unproven"], v["move_to"]), ("reject", ["AC2"], "In progress"))
             self.assertEqual(v["suggest_block"], [{"ac": "AC2", "why": "no env"}])
 
-    def test_only_two_verdicts_and_where_each_moves_the_ticket(self):
+    def test_accept_reject_and_the_capped_stop_and_where_each_moves_the_ticket(self):
         accept = self.verdict(results(case("AC1-1", "AC1", "pass"), case("AC2-1", "AC2", "pass")))
         self.assertEqual((accept["verdict"], accept["move_to"]), ("accept", "Ready for Merge"))
-        self.assertEqual(qa_report.MOVE_TO, {"accept": "Ready for Merge", "reject": "In progress"})
+        # QA never blocks; a stop is only the third reject in a row (#323)
+        self.assertEqual(qa_report.MOVE_TO, {"accept": "Ready for Merge", "reject": "In progress", "stop": "Ready"})
 
     def test_a_pass_without_evidence_counts_as_not_run(self):
         v = self.verdict(results(case("AC1-1", "AC1", "pass"), case("AC2-1", "AC2", "pass", evidence="")))
@@ -332,6 +333,70 @@ class ReviewLinkTest(unittest.TestCase):
                                    "--domain", "not a domain"], capture_output=True, text=True,
                                   env=dict(os.environ, PATH=tmp))
         self.assertEqual(done.returncode, 2, done.stderr)
+
+
+class RejectCapTest(unittest.TestCase):
+    """#323: QA runs without the Captain, so the third reject in a row stops instead of looping (like review round 4)."""
+
+    FAILING = None
+
+    def setUp(self):
+        self.failing = results(case("AC1-1", "AC1", "fail"), case("AC2-1", "AC2", "pass"))
+        self.passing = results(case("AC1-1", "AC1", "pass"), case("AC2-1", "AC2", "pass"))
+
+    def judge(self, data, **extra):
+        return qa_report.judge(qa_report.load(dict(data, **extra)))
+
+    def test_the_first_two_rejects_go_back_to_in_progress(self):
+        for earlier in (0, 1):
+            v = self.judge(self.failing, rejects=earlier)
+            self.assertEqual((v["verdict"], v["move_to"]), ("reject", "In progress"), earlier)
+
+    def test_the_third_reject_stops_into_ready_and_names_the_captain(self):
+        v = self.judge(self.failing, rejects=2, captain="cap")
+        self.assertEqual((v["verdict"], v["move_to"]), ("stop", "Ready"))
+        text = qa_report.render(v)
+        self.assertTrue(text.startswith("@cap **QA stopped after 3 rejects**"), text)
+        self.assertIn("Moving the ticket to **Ready**", text)
+        self.assertEqual(review_link.verdict_of(text)["verdict"], "stop")
+
+    def test_an_accept_is_an_accept_however_many_rejects_came_before(self):
+        v = self.judge(self.passing, rejects=5)
+        self.assertEqual((v["verdict"], v["move_to"]), ("accept", "Ready for Merge"))
+
+    def test_the_flags_reach_the_verdict_and_a_stop_exits_three(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "r.json"
+            path.write_text(json.dumps(self.failing), encoding="utf-8")
+            done = run(REPORT, path, "--rejects", "2", "--captain", "@cap")
+            self.assertEqual(done.returncode, 3, done.stderr)
+            self.assertTrue(done.stdout.startswith("@cap "), done.stdout)
+            self.assertEqual(run(REPORT, path, "--rejects", "1").returncode, 1)
+            self.assertEqual(run(REPORT, path, "--rejects", "-1").returncode, 2)
+
+    def test_review_link_counts_the_rejects_since_the_last_accept_or_stop(self):
+        def v(verdict, at, sha):
+            return comment("<!-- qa:verdict verdict=%s link=none commit=%s -->" % (verdict, sha), at)
+        self.assertEqual(review_link.decide_local([], "abc")["rejects"], 0)
+        history = [v("reject", "2026-01-01", "a1"), v("accept", "2026-01-02", "a2"),
+                   v("reject", "2026-01-03", "a3"), v("reject", "2026-01-04", "a4")]
+        self.assertEqual(review_link.decide_local(history, "a5")["rejects"], 2)
+        history.append(v("stop", "2026-01-05", "a5"))
+        self.assertEqual(review_link.decide_local(history, "a6")["rejects"], 0, "a stop starts the count again")
+        history.append(v("reject", "2026-01-06", "a6"))
+        self.assertEqual(review_link.decide_local(history, "a7")["rejects"], 1)
+
+    def test_review_link_prints_the_count(self):
+        out = io.StringIO()
+        decided = dict(review_link.decide_local([comment("<!-- qa:verdict verdict=reject link=none commit=a1 -->",
+                                                         "2026-01-01")], "b2"), ticket="me/app#7", boards=[])
+        with mock.patch.object(review_link, "fetch", return_value={"body": "", "comments": [], "boards": []}), \
+                mock.patch.object(review_link, "decide", return_value=decided), \
+                mock.patch.object(review_link, "pr_head", return_value="b2"), \
+                mock.patch.object(review_link, "current_repo", return_value="me/app"), \
+                contextlib.redirect_stdout(out):
+            review_link.main(["--issue", "7", "--pr", "8", "--local"])
+        self.assertIn("earlier QA rejects: 1 (the 3rd reject stops)", out.getvalue())
 
 
 if __name__ == "__main__":

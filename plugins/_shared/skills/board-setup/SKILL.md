@@ -1,10 +1,10 @@
 ---
 name: board-setup
-description: Creates a GitHub Projects board for a repository, with the team's Status columns (In Definition, Backlog, Ready, In progress, In review, In approval, QA, Ready for Merge, Done, or your own), linked to the repository and ready for a backlog. Use when asked to create, set up or start a project board, kanban board or GitHub Project, or when a backlog is about to be created for a repository that has no board yet.
+description: Creates a GitHub Projects board for a repository, with the team's Status columns (In Definition, Backlog, Ready, In progress, In review, QA, Ready for Merge, Done, or your own), linked to the repository and ready for a backlog. Use when asked to create, set up or start a project board, kanban board or GitHub Project, or when a backlog is about to be created for a repository that has no board yet.
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.2.0"
+  version: "0.3.0"
 ---
 
 # Board setup
@@ -35,25 +35,20 @@ Show the user:
 
 - **Title:** the project's name, as people already say it.
 - **Columns, in order.** The default flow is In Definition → Backlog → Ready →
-  In progress → In review → In approval → QA → Ready for Merge → Done:
+  In progress → In review → QA → Ready for Merge → Done:
   - **In Definition:** ideas not yet understood well enough to refine. The
     notes plugin files `"text"(optional)` items here.
   - **Backlog:** refined, or waiting to be.
   - **Ready:** meets the Definition of Ready (see `backlog-refinement`).
   - **In progress:** being worked on, or sent back by QA.
   - **In review:** a PR is open, waiting for code review.
-  - **In approval:** code review approved; the Captain reviews the code
-    personally and moves it to QA.
-  - **QA:** waiting for QA to verify it. A ticket labelled
-    `skip_approval` comes here straight from code review.
+  - **QA:** code review approved; QA verifies it straight away.
   - **Ready for Merge:** passed QA, waiting for the merge.
   - **Done:** merged.
 
   Add `Blocked` only if the team will actually use it. Every column is a promise that
   someone moves cards into and out of it.
 - **Linked to this repository**, unless the user says otherwise.
-- **The `skip_approval` label** in this repository. The script creates
-  it if it's missing. A ticket carrying it skips In approval.
 
 `--dry-run` prints exactly this. Create the board only after the user agrees.
 Under a crew brief, create one only when the brief asks for a board.
@@ -69,11 +64,9 @@ Run the same command without `--dry-run`. The script:
    starting Todo, In Progress and Done columns keep their ids and become
    Backlog, In progress and Done (`kept_from_github`), because GitHub's
    built-in workflows point at them by id: a new id switches the workflow off,
-   and then a closed or merged ticket never reaches Done,
+   and then a closed or merged ticket never reaches Done, and
 4. reads the columns and workflows back, fails if the columns do not match,
-   and lists any workflow that is off (`workflows_off`), and
-5. creates the `skip_approval` label in the repository if it is missing
-   (`labels_created`).
+   and lists any workflow that is off (`workflows_off`).
 
 It needs the token's `project` scope. If GitHub refuses with a scope error,
 tell the user to run `gh auth refresh -s project`. Do not work around it.
@@ -93,7 +86,6 @@ tell the user to run `gh auth refresh -s project`. Do not work around it.
 Board:   #<number> <title> — <url>
 Columns: <in order>
 Linked:  <owner/repo, or "not linked">
-Labels:  skip_approval (created, or already there)
 Workflows: all on, or "off: <names>, enable them under ⋯ → Workflows"
 Next:    <the backlog step, or what the user should check>
 ```
