@@ -2,15 +2,13 @@
 """Create a GitHub Projects (v2) board for this repository, with the team's columns.
 
     create_board.py --title "Agent Run Observatory" [--columns "Backlog,Ready,In progress,In review,Done"]
-                    (default: In Definition, Backlog, Ready, In progress, In review, In approval, QA,
+                    (default: In Definition, Backlog, Ready, In progress, In review, QA,
                      Ready for Merge, Done)
                     [--no-link] [--dry-run]
 
 Creates the board under the repository's owner (a user or an organization),
 links it to the repository unless --no-link, and replaces the default Status
-options with the columns given. It also makes sure the repository has the
-skip_approval label: a ticket carrying it goes from code review straight
-to QA, past In approval and the Captain's own review. Refuses if an open board with the same title
+options with the columns given. Refuses if an open board with the same title
 already exists, so a rerun never makes a second one.
 
 A new board starts with the columns Todo, In Progress and Done, and its
@@ -35,7 +33,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -49,8 +46,8 @@ except ImportError:  # the plugin was built without its shared skill
              "list both board-setup and ticket-management in the plugin's shared_skills")
 
 # In Definition holds the notes plugin's optional items; Ready for Merge holds what passed QA.
-# Code review approves into In approval, where the Captain reviews the code, then QA; see LABELS.
-DEFAULT_COLUMNS = ["In Definition", "Backlog", "Ready", "In progress", "In review", "In approval", "QA",
+# Code review approves into QA, which verifies straight away.
+DEFAULT_COLUMNS = ["In Definition", "Backlog", "Ready", "In progress", "In review", "QA",
                    "Ready for Merge", "Done"]
 NAME_MAX = 50
 # Colors by meaning, so a board reads the same at a glance whatever it is called.
@@ -60,14 +57,11 @@ KNOWN = {
     "ready": ("BLUE", "Meets the Definition of Ready; can be planned"),
     "in progress": ("YELLOW", "Being worked on"),
     "in review": ("PURPLE", "Pull request open, waiting for review"),
-    "in approval": ("PINK", "Waiting for approval"),
     "qa": ("PURPLE", "Being tested by QA"),
     "ready for merge": ("ORANGE", "Passed QA; waiting to be merged"),
     "blocked": ("RED", "Cannot move until something outside it changes"),
     "done": ("GREEN", "Merged or otherwise finished"),
 }
-# Labels every board's repository needs: {name: (color, description)}.
-LABELS = {"skip_approval": ("fbca04", "Code review approval moves it straight to QA, past In approval")}
 
 
 # --- pure helpers (unit-tested) ---------------------------------------------
@@ -131,21 +125,6 @@ def find_duplicate(boards: List[Dict[str, Any]], title: str) -> Optional[Dict[st
 # --- GitHub ------------------------------------------------------------------
 
 
-def ensure_labels(repo: Dict[str, str]) -> List[str]:
-    """Create each of LABELS the repository lacks; return the ones created."""
-    created = []
-    for name, (color, description) in LABELS.items():
-        try:
-            gh("api", "repos/%s/%s/labels/%s" % (repo["owner"], repo["name"], urllib.parse.quote(name, safe="")))
-        except BoardError as exc:
-            if "Not Found" not in str(exc) and "404" not in str(exc):
-                raise
-            gh("api", "-X", "POST", "repos/%s/%s/labels" % (repo["owner"], repo["name"]),
-               "-f", "name=%s" % name, "-f", "color=%s" % color, "-f", "description=%s" % description)
-            created.append(name)
-    return created
-
-
 def owner_and_repo(repo: Dict[str, str]) -> Dict[str, Any]:
     nodes = "projectsV2(first:100){nodes{number title url closed}}"
     data = graphql(
@@ -199,8 +178,7 @@ def create(title: str, columns: List[str], link: bool) -> Dict[str, Any]:
     workflows = {w["name"]: w["enabled"] for w in check["node"]["workflows"]["nodes"]}
     result = {"number": made["number"], "url": made["url"], "title": title, "columns": got,
               "linked": "%s/%s" % (repo["owner"], repo["name"]) if link else None,
-              "kept_from_github": kept, "workflows": workflows,
-              "labels": sorted(LABELS), "labels_created": ensure_labels(repo)}
+              "kept_from_github": kept, "workflows": workflows}
     off = sorted(name for name, on in workflows.items() if not on)
     if off:
         result["workflows_off"] = off
@@ -223,8 +201,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         columns = parse_columns(args.columns)
         if args.dry_run:
             result: Dict[str, Any] = {"dry_run": True, "title": title, "columns": column_options(columns),
-                                      "link": not args.no_link, "keeps_from_github": keep_starting(columns),
-                                      "labels": sorted(LABELS)}
+                                      "link": not args.no_link, "keeps_from_github": keep_starting(columns)}
         else:
             result = create(title, columns, link=not args.no_link)
         print(json.dumps(result, indent=2))

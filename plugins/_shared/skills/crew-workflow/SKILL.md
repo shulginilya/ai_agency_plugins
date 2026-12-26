@@ -1,10 +1,10 @@
 ---
 name: crew-workflow
-description: Runs ticket work through the crew where the GitHub Projects board has the crew columns (In approval, QA). Each step uses its crew command, nothing asks until In approval, work stops there, a card the Captain moves to QA starts QA, and work stops at Ready for Merge. Use when asked to do, build or ship a ticket, pick up the next one, or make a change without a ticket number.
+description: Runs ticket work through the crew where the GitHub Projects board has the crew's QA column. Each step uses its crew command, nothing asks, a code review approve moves the card to QA and runs QA straight away, and work stops at Ready for Merge. Use when asked to do, build or ship a ticket, pick up the next one, or make a change without a ticket number.
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.19.1"
+  version: "0.20.0"
 ---
 
 # Crew workflow
@@ -32,8 +32,8 @@ Without either line, this skill does not apply.
    `/developer:tdd` or `/developer:refactor`, or by the developer member's
    command of the same name that the roster gives (Routing). Never by hand
    outside them.
-2. **Never ask from In Definition to In approval.** While a ticket is anywhere
-   from In Definition to In approval, make every ticket or board write without
+2. **Never ask from In Definition to Ready for Merge.** While a ticket is anywhere
+   from In Definition to Ready for Merge, make every ticket or board write without
    asking: creating or editing the ticket, a comment, a label, moving its card.
    This overrides any step of a crew command that would wait for a yes, such
    as refine showing the body before writing it, or implement waiting for
@@ -42,12 +42,14 @@ Without either line, this skill does not apply.
    name it (below).
 3. **Never skip a column.** A ticket moves one column at a time, by the role
    that owns that move (the table below).
-4. **Stop at In approval.** The Captain reviews the code and moves the card to
-   QA. Never move a card out of In approval.
-5. **A card the Captain moves to QA starts QA.** When the crew hook reports
-   `crew: the Captain moved #N to QA`, run `/qa:verify #N` straight away,
-   without asking, one ticket at a time, then go on with the Captain's
-   message. The hook checks the board at session start and on each message.
+4. **An approve runs QA straight away.** A code review approve moves the card
+   to QA; run `/qa:verify #N` on it next, in the same session, without asking.
+   The only stops before Ready for Merge are a review stop (step 8) and the QA
+   stop (step 10): **QA stops after three rejects** in a row on one ticket.
+5. **A card moved to QA by hand starts QA too.** When the crew hook reports
+   `crew: someone moved #N to QA` (someone put the card in QA outside this
+   session), run `/qa:verify #N` straight away, without asking, one ticket at
+   a time, then go on with the Captain's message. The hook checks the board at session start and on each message.
    With several sessions open, only one is told: the one whose folder holds
    the ticket's claim, or, when no live session holds it, the first to see the
    move, which takes the claim. A session that is not told runs no QA on it.
@@ -125,25 +127,25 @@ and what the Captain decides next.
      then run the review again on the new head. Never re-run the
      review while the card is in In progress: its approve would skip In
      review.
-   - approve: the card goes to In approval, or to QA when the ticket is
-     labelled `skip_approval`.
+   - approve: the card goes to QA. Go on to step 10 without stopping.
    - stop: the fourth round still found issues. The reviewer moved the card
      to Ready, @mentioned the Captain with a summary and emailed it. Stop
      and report: no further fix or review round until the Captain picks
      the ticket up again (its next review starts again at round 1, as does
      a review after an approve, e.g. after a QA reject).
-9. **Stop at In approval** (or at Ready after a stop) and report.
-
-When the Captain moves the card to QA (the hook reports it, rule 5), without
-asking:
+9. On a stop, **stop at Ready** and report. On an approve, carry on.
 
 10. `/qa:verify #N` on the PR's head commit, run locally (review links are
-    paused):
+    paused), straight after the approve and without asking:
     - reject: QA comments what fails and moves the card to In progress. Fix
-      and push to the same PR, then go round again from step 8: move the card
-      to In review, `/code-reviewer:review` the new head, and stop at In
-      approval. QA verifies again only after the Captain moves the card to
-      QA; `/qa:verify` refuses a card in any other column.
+      with the developer commands, test-first, push to the same PR, move the
+      card to In review and go round again from step 8:
+      `/code-reviewer:review` the new head, and on approve `/qa:verify` again.
+      `/qa:verify` refuses a card in any column but QA.
+    - stop: the third reject in a row. QA moved the card to Ready and
+      @mentioned the Captain with what still fails. Stop and report: no
+      further fix, review or QA round until the Captain picks the ticket up
+      again (the count starts again after a stop or an accept).
     - accept: QA moves the card to Ready for Merge.
 
     Either way QA ends on the repository's default branch, up to date, not on
@@ -184,7 +186,7 @@ installed in this session, use the `/developer:` command of the same name.
   failure scenario. The code reviewer never pushes code and never creates,
   edits or closes a ticket.
 - Ticket with acceptance criteria: `/qa:plan` before building. Once the card
-  is in QA (never from In review or In approval): `/qa:verify` against the
+  is in QA (never from In review): `/qa:verify` against the
   ticket and its PR, on the PR's head commit checked out and run locally.
   Review links are paused: QA never looks for, waits on or tests a review
   link or preview deployment. A new commit after QA's verdict means verify
@@ -221,9 +223,9 @@ default crew; without that line the default crew applies, as above. `/crew:roste
   role instead of the default's. A step its member has no command for is
   skipped, as if the role were off. When the line says a member **moves no
   cards**, make the default role's moves yourself on its verdict, with the
-  `ticket-management` skill, one column at a time: approve to In approval (QA
-  when the ticket is labelled `skip_approval`), request changes to In progress,
-  and the fix loop as in step 8. Such a member keeps no round count, so count
+  `ticket-management` skill, one column at a time: approve to QA (then
+  `/qa:verify` as in step 10), request changes to In progress, and the fix
+  loop as in step 8. Such a member keeps no round count, so count
   the rounds yourself: the reviews on the PR since the last approve. When the
   fourth round still has findings, stop as step 8 does: move the card to Ready,
   @mention the Captain on the PR with a summary of the rounds and what is still
@@ -235,12 +237,12 @@ default crew; without that line the default crew applies, as above. `/crew:roste
 | --- | --- |
 | scrum-master | No refine: check the ticket has testable acceptance criteria yourself, ask the Captain when it has none, and move it In Definition → Backlog → Ready → In progress |
 | designer | No spec and no UI review; UI work is built from the ticket alone |
-| qa | No test plan and no `/qa:verify`: the hook starts no QA. The Captain moves the card from In approval on; stop at In approval as always |
+| qa | No test plan and no `/qa:verify`: the hook starts no QA. Stop once code review moves the card to QA; the Captain takes it from there |
 | developer | Nothing is built or shipped by the crew: once the ticket is In progress, stop and hand it to the Captain. When the Captain's PR exists and its card is In review, carry on from step 8 |
-| code-reviewer | No code review: move the card In review → In approval after `/developer:verify` passes on the PR's head, and say no review ran |
+| code-reviewer | No code review: move the card In review → QA after `/developer:verify` passes on the PR's head, say no review ran, and run `/qa:verify` |
 | devops | No `/devops:ci` or `/devops:triage`: report a red CI run to the Captain |
 
-The rules above still hold: never skip a column, stop at In approval, never
+The rules above still hold: never skip a column, stop at Ready for Merge, never
 merge.
 
 ## Who moves which card
@@ -252,12 +254,12 @@ merge.
 | Ready → In progress | `/developer:start`, when starting the ticket |
 | In progress → In review, after a fix | `/developer:address-review`, before the review runs again |
 | In progress → In review | `/developer:ship`, after the PR exists |
-| In review → In approval, or QA with `skip_approval` | `/code-reviewer:review` approve |
+| In review → QA | `/code-reviewer:review` approve; `/qa:verify` runs next (rule 4) |
 | In review → In progress | `/code-reviewer:review` request changes |
 | In review → Ready | `/code-reviewer:review` stop: fourth round with issues left; hands the ticket to the Captain |
-| In approval → QA | the Captain only; the move starts `/qa:verify` (rule 5) |
 | QA → Ready for Merge | `/qa:verify` accept (adds the column if the board lacks it) |
 | QA → In progress | `/qa:verify` reject |
+| QA → Ready | `/qa:verify` stop: third reject in a row; hands the ticket to the Captain |
 | Ready for Merge → Done | the Captain merges; GitHub closes the ticket |
 | any column → Done, once the PR is merged | the crew hook (rule 6) |
 | an epic: up to In progress, when one of its tickets starts | `/developer:start` (rule 11) |

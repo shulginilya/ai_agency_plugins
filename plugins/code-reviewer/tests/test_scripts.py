@@ -63,22 +63,22 @@ class VerdictTest(unittest.TestCase):
                     self.assertEqual("once both verdicts are in" in text, code != 3)
                     self.assertIn("code-review:verdict", text)
 
-    def test_minor_and_nit_approve_into_in_approval(self):
+    def test_minor_and_nit_approve_into_qa(self):
         result = review_report.judge(review_report.load(findings(finding("minor"), finding("nit", failure=""))))
         self.assertEqual(result["verdict"], "approve")
-        self.assertEqual(result["move_to"], "In approval")
-        self.assertIn("Moving the ticket to **In approval**", review_report.render(result))
-
-    def test_skip_approval_sends_an_approve_straight_to_qa(self):
-        data = dict(findings(), skip_approval=True)
-        result = review_report.judge(review_report.load(data))
         self.assertEqual(result["move_to"], "QA")
-        self.assertIn("skip_approval", review_report.render(result))
-        self.assertEqual(review_report.move_to("approve", ["bug", "skip_approval"]), "QA")
-        self.assertEqual(review_report.move_to("approve", ["bug"]), "In approval")
-        self.assertEqual(review_report.move_to("request-changes", ["skip_approval"]), "In progress")
-        done = run_report(findings(), "--skip-approval", "--json")
-        self.assertEqual(json.loads(done.stdout)["move_to"], "QA")
+        text = review_report.render(result)
+        self.assertIn("Moving the ticket to **QA**", text)
+        self.assertNotIn("In approval", text)
+
+    def test_no_label_changes_where_a_verdict_moves_the_ticket(self):
+        """#323: In approval and the skip_approval label are gone; an approve always goes to QA."""
+        self.assertEqual(review_report.move_to("approve"), "QA")
+        self.assertEqual(review_report.move_to("request-changes"), "In progress")
+        self.assertEqual(review_report.move_to("stop"), "Ready")
+        self.assertEqual(json.loads(run_report(findings(), "--json").stdout)["move_to"], "QA")
+        refused = run_report(findings(), "--skip-approval")
+        self.assertNotEqual(refused.returncode, 0)
 
     def test_no_findings_is_an_approve(self):
         self.assertEqual(review_report.judge(review_report.load(findings()))["verdict"], "approve")
@@ -129,8 +129,8 @@ class StopTest(unittest.TestCase):
         self.assertEqual(self.judge(rnd=4)["verdict"], "approve")
         self.assertEqual(self.judge(finding("nit", failure=""), rnd=4)["verdict"], "approve")
 
-    def test_a_stop_even_wins_over_skip_approval(self):
-        self.assertEqual(self.judge(finding("minor"), rnd=4, skip_approval=True)["move_to"], "Ready")
+    def test_a_stop_moves_to_ready(self):
+        self.assertEqual(self.judge(finding("minor"), rnd=4)["move_to"], "Ready")
 
     def test_stop_body_opens_with_the_captain_mention_and_a_summary(self):
         done = run_report(findings(finding("major"), finding("minor"), finding("nit", failure="")),
@@ -152,6 +152,14 @@ class StopTest(unittest.TestCase):
 
 
 class ScopeTest(unittest.TestCase):
+    def test_an_approve_moves_every_ticket_to_qa_whatever_its_labels(self):
+        """#323: no In approval column and no skip_approval label."""
+        for labels in ([], ["bug"], ["skip_approval"]):
+            self.assertEqual(pr_scope.move_to("approve", labels), "QA", labels)
+        self.assertEqual(pr_scope.move_to("request-changes"), "In progress")
+        self.assertEqual(pr_scope.move_to("stop"), "Ready")
+        self.assertNotIn("In approval", pr_scope.__doc__)
+
     MARK = "Code review: **APPROVE**\n<!-- code-review:verdict verdict=%s pr=43 commit=%s -->"
 
     def review(self, verdict, commit, at):

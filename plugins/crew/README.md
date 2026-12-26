@@ -12,8 +12,8 @@ to other plugins without uninstalling anything (see
 
 | Component | Name | Purpose |
 | --- | --- | --- |
-| Skill (shared) | `crew-workflow` | Runs ticket work through the crew: each step through its crew command, no asking from In Definition to In approval, never a skipped column, stops at In approval, starts QA when the Captain moves a card to QA, stops at Ready for Merge. Only crew lists it. Source: `plugins/_shared/skills/` |
-| Skill (shared) | `board-setup` | Create a GitHub Projects board with the crew's columns and the `skip_approval` label, linked to the repo. Only crew lists it. Source: `plugins/_shared/skills/` |
+| Skill (shared) | `crew-workflow` | Runs ticket work through the crew: each step through its crew command, no asking from In Definition to Ready for Merge, never a skipped column, a code review approve moves the card to QA and runs QA straight away, QA stops after three rejects in a row, stops at Ready for Merge. Only crew lists it. Source: `plugins/_shared/skills/` |
+| Skill (shared) | `board-setup` | Create a GitHub Projects board with the crew's columns, linked to the repo. Only crew lists it. Source: `plugins/_shared/skills/` |
 | Skill (shared) | `ticket-management` | The board scripts `board-setup` relies on (`board.py boards`). Source: `plugins/_shared/skills/` |
 | Skill (shared) | `ticket-claims` | A lock file per ticket, so two sessions never work the same one: the hook keeps the session's claims fresh and frees each once its PR is merged. Source: `plugins/_shared/skills/` |
 | Command | `/create-board` | Create the board a new project's tickets go on |
@@ -32,7 +32,7 @@ repository (a found board for 12 hours, "no board" for 10 minutes).
 
 | Where the session starts | What the session is told |
 | --- | --- |
-| A GitHub repository whose board has the In approval and QA columns, and is linked to it or owned by its owner and holding its recent issues | One line: follow the `crew-workflow` skill for ticket work |
+| A GitHub repository whose board has the QA column, and is linked to it or owned by its owner and holding its recent issues | One line: follow the `crew-workflow` skill for ticket work |
 | A GitHub repository with no crew board | Ask the Captain in the first reply whether to create one and what to call it. Yes: `/crew:create-board <name>`, then `crew-workflow`. No: run the `--decline` command the line gives, and that repository is never asked again (`--forget` undoes it) |
 | A repository the Captain declined | Nothing, until a crew board appears there |
 | An unattended session (`CREW_UNATTENDED=1` set) | Never the question; still the crew-board line |

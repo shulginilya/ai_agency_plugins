@@ -10,8 +10,8 @@ The crew's `code-reviewer` is the reviewer in the ticket flow. Every crew role h
 member, so a repository can make this one its reviewer in that one's place (`/crew:add-member
 typescript-code-reviewer`, or `/crew:use typescript`). There, `--post` keeps the crew's
 review rules as the general reviewer does: no PR off the default branch, a round count with a
-stop on the fourth round with issues left, and the closing tickets' card moves (approve to In
-approval, or QA when labelled `skip_approval`; request changes to In progress; a stop to Ready
+stop on the fourth round with issues left, and the closing tickets' card moves (approve to
+QA; request changes to In progress; a stop to Ready
 for the Captain). It never edits code, pushes or files tickets. Installing dependencies and running a repo's checks run
 the change's code, so for a pull request from a fork or from another author
 it asks first.

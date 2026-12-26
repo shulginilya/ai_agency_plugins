@@ -1,10 +1,10 @@
 ---
 name: acceptance-testing
-description: Verifies a built change — a branch or a PR, checked out at its head commit and run locally (review links are paused), re-testing when a new commit lands — against the ticket's acceptance criteria, case by case with evidence, after the repository's own checks pass. Gives accept or reject by fixed rules, comments on the ticket, and moves it to Ready for Merge (adding that column if the board lacks it) or back to In progress. Use when asked to QA, test, verify or sign off a change, check a PR against its ticket, or decide whether work is done.
+description: Verifies a built change — a branch or a PR, checked out at its head commit and run locally (review links are paused), re-testing when a new commit lands — against the ticket's acceptance criteria, case by case with evidence, after the repository's own checks pass. Gives accept or reject by fixed rules, comments on the ticket, and moves it to Ready for Merge (adding that column if the board lacks it) or back to In progress; the third reject in a row stops into Ready for the Captain. Use when asked to QA, test, verify or sign off a change, check a PR against its ticket, or decide whether work is done.
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.8.0"
+  version: "0.9.0"
 ---
 
 # Acceptance testing
@@ -22,12 +22,11 @@ python ../ticket-management/scripts/board.py move --project N --issue 42 \
     --status "Ready for Merge" --create-column --after QA    # on accept; on reject: --status "In progress"
 ```
 
-**Pick up only tickets in the QA column.** A card reaches QA after the code
-review approves it and the Captain approves it in In approval, or straight
-from code review when the ticket is labelled `skip_approval`.
-`review_link.py` lists the card's column on every board. In In review it is
-waiting for code review, and in In approval for the Captain's review. Say
-where it is and stop: verifying it early tests code nobody has approved yet.
+**Pick up only tickets in the QA column.** A card reaches QA when the code
+review approves it, and QA verifies it straight away, without waiting for
+anyone. `review_link.py` lists the card's column on every board. In In review
+it is waiting for code review. Say where it is and stop: verifying it early
+tests code nobody has approved yet.
 
 **Accept only a PR into the default branch.** Run `pr_base.py --pr PR` first.
 A PR whose base is another branch (a stacked PR) would merge into a dead
@@ -101,12 +100,20 @@ both assumed.
 
 Write `results.json` in the shape `qa_report.py` documents: the criteria, and
 every case with its `ac`, `kind`, `status`, `evidence`, `steps` and `note`.
-Then run `qa_report.py --commit <sha>`. There are two verdicts, and only two:
+Then run `qa_report.py --commit <sha> --rejects K --captain LOGIN`, with `K` the
+earlier rejects `review_link.py` printed (since the last accept or stop) and
+`LOGIN` the PR's first assignee, else the repository's owner. There are two
+verdicts, and a stop:
 
 | Verdict | When | The ticket moves to |
 | --- | --- | --- |
 | **accept** | every criterion has a passing case with evidence, on the commit under test, and nothing failed | **Ready for Merge** |
 | **reject** | anything else: a failure, a criterion with no case, or one that couldn't be checked | **In progress** |
+| **stop** | a reject that is the third in a row on this ticket | **Ready**; the comment opens with `@<captain>` |
+
+Nobody approves between code review and QA, so a fix and a reject could loop
+for ever. The stop ends the loop the way review round 4 does: the crew stops
+working on the ticket until the Captain picks it up again.
 
 A pass with no evidence is counted as not run. QA never blocks a ticket. When
 a criterion couldn't be checked, the verdict is reject and the comment lists
@@ -127,10 +134,13 @@ what was already tested. Post it on the ticket with `gh issue comment N
 - **reject**: `board.py move --project N --issue N --status "In progress"`.
   The comment has to say exactly what fails, so the developer can start from
   it without asking.
+- **stop**: `board.py move --project N --issue N --status "Ready"
+  --create-column --after "Backlog"`. No further fix, review or QA round
+  until the Captain picks the ticket up again.
 
 Never move a ticket to Ready for Merge on anything less than an accept.
 
-Then, on accept and on reject alike, leave the PR branch: check out the
+Then, on accept, reject and stop alike, leave the PR branch: check out the
 repository's default branch and bring it up to date, so the next step never
 starts on the branch QA tested. Look the branch up, never assume `main`:
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Turn recorded TypeScript review findings into a verdict, approve, request changes or stop, and the report that says so.
 
-    review_report.py findings.json [--commit SHA] [--round N] [--captain LOGIN] [--skip-approval] [--no-move] [--json]
+    review_report.py findings.json [--commit SHA] [--round N] [--captain LOGIN] [--no-move] [--json]
 
 findings.json:
 
@@ -16,7 +16,7 @@ run, so all three must be listed; react and node run when the change touches
 them. Every blocker, major and minor finding needs a `failure`: concrete inputs
 or state and the wrong result they produce. A finding without one is a hunch,
 and the file is refused. Nits need no failure and never change the verdict.
-`round`, `captain` and `skip_approval` are optional too, as their flags. `checks` is optional; a check whose result is fail must also appear as a
+`round` and `captain` are optional too, as their flags. `checks` is optional; a check whose result is fail must also appear as a
 blocker finding, and `findings` marks one that ran and reported nothing that
 blocks. `--commit` overrides the file's commit.
 
@@ -29,9 +29,8 @@ The verdict follows fixed rules, so it cannot be argued into an approve:
 A PR review in the crew gives `--round` (the round the review-rounds skill's
 pr_scope.py printed) and `--captain`. On a stop the review loop ends: the report
 opens with an @mention of the Captain and what is still open. Given a round, the report
-names the column the closing ticket moves to: In approval on approve (QA with
-`--skip-approval`, for a ticket labelled skip_approval), In progress on request
-changes, Ready on a stop. `--no-move` is for a PR with a second reviewer: the
+names the column the closing ticket moves to: QA on approve, where QA verifies it
+straight away, In progress on request changes, Ready on a stop. `--no-move` is for a PR with a second reviewer: the
 report then names no move, as the card moves on both verdicts; a stop reads the
 same either way. Without a round (a local review), it names no move.
 
@@ -60,8 +59,7 @@ SEVERITIES = ("blocker", "major", "minor", "nit")
 BLOCKING = ("blocker", "major")
 OPEN = ("blocker", "major", "minor")
 MAX_ROUNDS = 4
-SKIP_APPROVAL = "skip_approval"
-MOVE_TO = {"approve": "In approval", "request-changes": "In progress", "stop": "Ready"}
+MOVE_TO = {"approve": "QA", "request-changes": "In progress", "stop": "Ready"}
 PASSES = ("types", "correctness", "tests", "react", "node")
 REQUIRED_PASSES = ("types", "correctness", "tests")
 CHECK_RESULTS = ("pass", "fail", "findings", "not run")
@@ -142,11 +140,10 @@ def judge(data: Dict[str, Any]) -> Dict[str, Any]:
         verdict = "request-changes"
     else:
         verdict = "approve"
-    skip = verdict == "approve" and bool(data.get(SKIP_APPROVAL))
     return {"target": data.get("target"), "commit": data.get("commit"), "passes": list(data["passes"]),
             "checks": list(data.get("checks", [])), "verdict": verdict, "counts": counts, "findings": findings,
             "round": rnd, "captain": data.get("captain"), "local": "round" not in data,
-            "move_to": "QA" if skip else MOVE_TO[verdict]}
+            "move_to": MOVE_TO[verdict]}
 
 
 def summary(result: Dict[str, Any]) -> str:
@@ -170,9 +167,7 @@ def move_line(result: Dict[str, Any]) -> Optional[str]:
     if result["verdict"] == "request-changes":
         return ("Moving the ticket to **In progress**: fix the blockers and majors below, push to this PR, "
                 "and it is reviewed again.")
-    if result["move_to"] == "QA":
-        return "Moving the ticket to **QA**: it is labelled `%s`, so it skips the Captain's review." % SKIP_APPROVAL
-    return "Moving the ticket to **In approval**, for the Captain's code review before QA."
+    return "Moving the ticket to **QA**, where QA verifies it on this commit straight away."
 
 
 def save_dir() -> str:
@@ -239,8 +234,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--commit", help="the commit reviewed; overrides findings.json commit")
     parser.add_argument("--round", type=int, help="the review round pr_scope.py printed; overrides findings.json round")
     parser.add_argument("--captain", help="the Captain's GitHub login, @mentioned on a stop; overrides findings.json captain")
-    parser.add_argument("--skip-approval", action="store_true",
-                        help="the ticket is labelled %s: an approve moves it to QA" % SKIP_APPROVAL)
     parser.add_argument("--no-move", action="store_true",
                         help="a second reviewer reads this commit: name no card move in the report")
     parser.add_argument("--json", action="store_true")
@@ -254,8 +247,6 @@ def main(argv: Optional[List[str]] = None) -> int:
             data["round"] = args.round
         if args.captain:
             data["captain"] = args.captain.lstrip("@")
-        if args.skip_approval:
-            data[SKIP_APPROVAL] = True
         data = load(data)
     except (OSError, ValueError, ReportError) as exc:
         print("review_report: %s" % exc, file=sys.stderr)

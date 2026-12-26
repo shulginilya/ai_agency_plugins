@@ -72,14 +72,16 @@ class RoundTest(unittest.TestCase):
 
 class MoveTest(unittest.TestCase):
     def test_each_verdict_names_its_column(self):
-        self.assertIn("Moving the ticket to **In approval**", review_report.render(judged(round=1)))
-        self.assertIn("Moving the ticket to **QA**", review_report.render(judged(skip_approval=True, round=1)))
+        self.assertIn("Moving the ticket to **QA**", review_report.render(judged(round=1)))
+        self.assertNotIn("In approval", review_report.render(judged(round=1)))
         self.assertIn("Moving the ticket to **In progress**", review_report.render(judged(finding("major"), round=1)))
         self.assertIn("Moving the ticket to **Ready**", review_report.render(judged(finding("minor"), round=4)))
 
-    def test_skip_approval_never_skips_a_request_for_changes(self):
-        self.assertEqual(judged(finding("major"), skip_approval=True)["move_to"], "In progress")
-        self.assertEqual(judged(finding("minor"), round=4, skip_approval=True)["move_to"], "Ready")
+    def test_the_verdicts_move_to_qa_in_progress_and_ready(self):
+        """#323: In approval and the skip_approval label are gone."""
+        self.assertEqual(judged(round=1)["move_to"], "QA")
+        self.assertEqual(judged(finding("major"))["move_to"], "In progress")
+        self.assertEqual(judged(finding("minor"), round=4)["move_to"], "Ready")
 
     def test_no_move_names_no_move_except_a_stop(self):
         for result in (judged(round=1), judged(finding("major"), round=2)):
@@ -137,9 +139,10 @@ class CliTest(unittest.TestCase):
         self.assertEqual(len(saved), 1, "a stop keeps its open findings like a request for changes")
 
     def test_the_flags_reach_the_verdict(self):
-        code, out, _, _ = self.run_report(data(), "--skip-approval", "--round", "1")
+        code, out, _, _ = self.run_report(data(), "--round", "1")
         self.assertEqual(code, 0)
         self.assertIn("Moving the ticket to **QA**", out)
+        self.assertEqual(self.run_report(data(), "--skip-approval")[0], 2, "the flag is gone")
         code, out, _, _ = self.run_report(data(finding("major")), "--no-move", "--round", "2")
         self.assertEqual(code, 1)
         self.assertNotIn("Moving the ticket", out)
@@ -163,10 +166,10 @@ class CommandTest(unittest.TestCase):
 
     def test_the_report_gets_the_round_and_captain_and_the_cards_move(self):
         self.assertIn("--round <R> --captain <LOGIN>", self.body)
-        self.assertIn("--skip-approval", self.body)
+        self.assertNotIn("--skip-approval", self.body)
+        self.assertNotIn("In approval", self.body)
         for status in ('--status "Ready" --create-column --after "Backlog"', '--status "In progress"',
-                       '--status "In approval" --create-column --after "In review"',
-                       '--status "QA" --create-column --after "In approval"'):
+                       '--status "QA" --create-column --after "In review"'):
             self.assertIn("{{PLUGIN_ROOT}}/skills/ticket-management/scripts/board.py move --project <B> --issue <I> " + status,
                           self.body)
         self.assertIn("--no-move", self.body)

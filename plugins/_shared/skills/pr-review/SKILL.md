@@ -1,10 +1,10 @@
 ---
 name: pr-review
-description: Reviews a pull request's code in a fresh context — correctness and tests always, security, performance and accessibility when the diff touches them — and posts a PR review whose findings each carry a concrete failure scenario. Gives approve or request changes by fixed rules; approve moves the ticket to In approval for the Captain's review (to QA when labelled skip_approval), request changes moves it back to In progress. On the fourth round with issues left it stops, moves the ticket to Ready and hands it to the Captain. Re-reviews the new head after a fix push. Use when asked to review a PR or its code, check a diff before QA, find bugs in a shipped change, or re-review a PR after a fix.
+description: Reviews a pull request's code in a fresh context — correctness and tests always, security, performance and accessibility when the diff touches them — and posts a PR review whose findings each carry a concrete failure scenario. Gives approve or request changes by fixed rules; approve moves the ticket to QA, where QA verifies it straight away, request changes moves it back to In progress. On the fourth round with issues left it stops, moves the ticket to Ready and hands it to the Captain. Re-reviews the new head after a fix push. Use when asked to review a PR or its code, check a diff before QA, find bugs in a shipped change, or re-review a PR after a fix.
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.6.0"
+  version: "0.7.0"
 ---
 
 # PR review
@@ -19,8 +19,8 @@ python ../review-rounds/scripts/pr_scope.py --pr 43       # head, files, tickets
 python scripts/review_report.py findings.json --commit SHA --round R --captain LOGIN > review.md   # 0 approve, 1 changes, 3 stop
 gh pr review 43 --comment --body-file review.md
 python ../ticket-management/scripts/board.py move --project N --issue 42 --status "In progress"   # request changes
-python ../ticket-management/scripts/board.py move --project N --issue 42 --status "In approval" \
-    --create-column --after "In review"                                                  # approve (QA if skip_approval)
+python ../ticket-management/scripts/board.py move --project N --issue 42 --status "QA" \
+    --create-column --after "In review"                                                  # approve
 python ../ticket-management/scripts/board.py move --project N --issue 42 --status "Ready" \
     --create-column --after "Backlog"                                                    # stop
 ```
@@ -29,8 +29,7 @@ python ../ticket-management/scripts/board.py move --project N --issue 42 --statu
 
 Run `pr_scope.py --pr N`, from the shared `review-rounds` skill. It prints the head commit, the base, every
 changed file with its line counts, the tickets the PR closes, the board
-column each one is in and where an approve moves it (`In approval`, or `QA`
-when the ticket is labelled `skip_approval`), and an `action`:
+column each one is in and where an approve moves it (`QA`), and an `action`:
 
 - `review`: no earlier verdict. Review it.
 - `re-review`: the last verdict covered an older commit. Review the new head
@@ -119,7 +118,7 @@ can't write one, you have a hunch, not a finding. Drop it.
 
 | Verdict | When | The ticket |
 | --- | --- | --- |
-| **approve** | no blocker and no major finding | moves to **In approval**, for the Captain's own code review; to **QA** when labelled `skip_approval` |
+| **approve** | no blocker and no major finding | moves to **QA**, where QA verifies it straight away |
 | **request changes** | at least one blocker or major | moves to **In progress** |
 | **stop** | round 4 or later, and any blocker, major **or minor** left | moves to **Ready**; the review loop ends |
 
@@ -147,8 +146,7 @@ Otherwise move the card of every ticket the PR closes, on every board
 `pr_scope.py` listed:
 
 - **stop**: `board.py move --project N --issue I --status "Ready"
-  --create-column --after "Backlog"`, even when the ticket is labelled
-  `skip_approval`. The review body already opens with `@<captain>` and a
+  --create-column --after "Backlog"`. The review body already opens with `@<captain>` and a
   summary of the rounds and what is still open. GitHub doesn't notify you
   of your own mention, and the crew usually posts as the Captain's own
   account, so also send the Captain that summary by email when the session
@@ -159,14 +157,10 @@ Otherwise move the card of every ticket the PR closes, on every board
   on this PR until the Captain picks the ticket up again.
 
 - **request changes**: `board.py move --project N --issue I --status "In progress"`.
-- **approve**: to the column `pr_scope.py` printed for that ticket.
-  `In approval` (`--create-column --after "In review"`) is where the Captain
-  reviews the code personally and, on approval, moves the card to QA. A
-  ticket labelled `skip_approval` goes straight to `QA`
-  (`--create-column --after "In approval"`), and QA picks it up from there.
-  `--create-column` adds the column without asking if the board lacks it;
-  say so in the report. Pass `--skip-approval` to `review_report.py`
-  when every closing ticket carries the label, so the review names QA.
+- **approve**: `board.py move --project N --issue I --status "QA"
+  --create-column --after "In review"`. QA verifies it straight away; in the
+  crew, `/qa:verify` runs next without asking. `--create-column` adds the
+  column without asking if the board lacks it; say so in the report.
 
 The `ticket-management` skill is bundled only for these moves. Never create,
 edit, close or delete a ticket, and never push a commit, not even a one-line

@@ -4,7 +4,7 @@ description: Reviews a TypeScript change — a React frontend, a Node.js backend
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.7.0"
+  version: "0.8.0"
 ---
 
 # TypeScript review
@@ -232,8 +232,7 @@ skill's `pr_scope.py --pr <N> --marker typescript-review` runs first. It refuses
 PR whose base is not the default branch (exit 3: no review, no move), says when
 this head already has your verdict, and prints the round (1 plus your
 request-changes verdicts since your last approve or stop) and the Captain. Give
-both to `review_report.py` (`--round`, `--captain`), with `--skip-approval` when
-every closing ticket is labelled `skip_approval` and `--no-move` when a second
+both to `review_report.py` (`--round`, `--captain`), with `--no-move` when a second
 reviewer reads the same commit. The report then names the card's move, and a
 stop opens with an @mention of the Captain and what is still open.
 
@@ -256,7 +255,7 @@ verdict is in the body.
 
 After posting a crew review, move each closing ticket's card as the review
 command says: stop to Ready (and email the Captain when an email connector is
-available), request changes to In progress, approve to In approval or QA. With
+available), request changes to In progress, approve to QA. With
 `--no-move`, or on a review that is not posted, move nothing.
 
 Never edit, commit or push code, not even a one-line fix: a reviewer who

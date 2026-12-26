@@ -135,7 +135,7 @@ class StartTest(StartCase):
         self.unchanged(*self.start()[::2], why="#7 is closed")
 
     def test_a_card_in_another_column_or_on_no_board_changes_nothing(self):
-        for column in ("Backlog", "In Definition", "In review", "In approval", "QA", "Done"):
+        for column in ("Backlog", "In Definition", "In review", "QA", "Ready for Merge", "Done"):
             with self.subTest(column=column):
                 self.column = column
                 self.unchanged(*self.start()[::2], why="is in %s" % column)

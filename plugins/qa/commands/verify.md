@@ -1,5 +1,5 @@
 ---
-description: Verify a built change, on its PR's head commit run locally, against its acceptance criteria with evidence; accept moves it to Ready for Merge, reject back to In progress.
+description: Verify a built change, on its PR's head commit run locally, against its acceptance criteria with evidence; accept moves it to Ready for Merge, reject back to In progress, and a third reject in a row stops into Ready for the Captain.
 argument_hint: "[issue number and branch or PR, e.g. \"#42 PR #43\"]"
 model: claude-sonnet-5-5
 effort: medium
@@ -20,8 +20,9 @@ Follow the `acceptance-testing` skill:
    Then run `python {{PLUGIN_ROOT}}/skills/acceptance-testing/scripts/review_link.py --issue <n> --pr <pr> --local`.
    Review links are paused: never look for, wait on or test a review link or a preview deployment,
    even when the ticket has one.
-   It lists the ticket's column on each board. Verify only a ticket whose card is in **QA**: in In
-   review it waits for code review, in In approval for the Captain's review. Say where it is and stop.
+   It lists the ticket's column on each board, and the earlier QA rejects since the last accept or stop.
+   Verify only a ticket whose card is in **QA**, where a code review approve puts it: in In review it
+   waits for code review. Say where it is and stop.
    Then, by its action:
    `test` or `retest` means check out the PR (`gh pr checkout <pr>`; when another worktree has its
    branch, git refuses: say which, from `git worktree list`, and stop, since QA runs there), confirm `git rev-parse HEAD`
@@ -38,14 +39,19 @@ Follow the `acceptance-testing` skill:
    for about 15 minutes beyond the plan. Hand the main flow to the `acceptance-checker`
    subagent. Never fix what you find: record it.
 4. Write `results.json` and run
-   `python {{PLUGIN_ROOT}}/skills/acceptance-testing/scripts/qa_report.py results.json --commit <sha> > verdict.md`.
-   Only accept or reject. Never block: unchecked criteria reject and are listed as "Suggest blocking".
+   `python {{PLUGIN_ROOT}}/skills/acceptance-testing/scripts/qa_report.py results.json --commit <sha> --rejects <K> --captain <LOGIN> > verdict.md`,
+   with `<K>` the earlier rejects review_link.py printed and `<LOGIN>` the PR's first assignee
+   (`gh pr view <pr> --json assignees -q '.assignees[0].login'`), else the repository's owner.
+   Only accept, reject or stop. Never block: unchecked criteria reject and are listed as "Suggest blocking".
+   The third reject in a row is a stop (exit 3): it opens with an @mention of the Captain.
 5. Post it: `gh issue comment <n> --body-file verdict.md`. Then, on every board the ticket is on:
    - accept: `python {{PLUGIN_ROOT}}/skills/ticket-management/scripts/board.py move --project <N> --issue <n> --status "Ready for Merge" --create-column --after QA`
      (adds the column, without asking, if the board lacks it);
-   - reject: `... board.py move --project <N> --issue <n> --status "In progress"`.
+   - reject: `... board.py move --project <N> --issue <n> --status "In progress"`;
+   - stop: `... board.py move --project <N> --issue <n> --status "Ready" --create-column --after "Backlog"`.
+     No further fix, review or QA round until the Captain picks the ticket up again.
 
-   Then, on accept and on reject, leave the PR branch: check out the default branch, looked up
+   Then, on accept, reject and stop, leave the PR branch: check out the default branch, looked up
    and never assumed to be `main`, and fast-forward it, in the main folder only. A linked worktree
    (several sessions at once) stays on the PR's branch, because the main folder has the default branch:
    `base=$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name) && git restore . && if [ "$(git rev-parse --path-format=absolute --git-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ]; then git checkout "$base" && git pull --ff-only; fi`

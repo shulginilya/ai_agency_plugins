@@ -108,6 +108,14 @@ def same_commit(a: Optional[str], b: Optional[str]) -> bool:
     return bool(a and b) and (a.startswith(b) or b.startswith(a))
 
 
+def rejects_since(verdicts: List[Dict[str, str]]) -> int:
+    """Reject verdicts since the last accept or stop, oldest first in: qa_report.py's --rejects (#323)."""
+    count = 0
+    for verdict in verdicts:
+        count = count + 1 if verdict.get("verdict") == "reject" else 0
+    return count
+
+
 def decide_local(comments: List[Dict[str, Any]], commit: Optional[str] = None) -> Dict[str, Any]:
     """Review links are paused: test / retest / up-to-date on the commit alone, whatever links the ticket holds."""
     verdicts = sorted((dict(v, at=c.get("created_at", ""), url=c.get("url", ""))
@@ -115,7 +123,8 @@ def decide_local(comments: List[Dict[str, Any]], commit: Optional[str] = None) -
                       key=lambda v: v["at"])
     last_verdict = verdicts[-1] if verdicts else None
     result: Dict[str, Any] = {"link": None, "source": None, "serves": None, "domain": None,
-                              "all_links": [], "last_verdict": last_verdict, "local": True}
+                              "all_links": [], "last_verdict": last_verdict, "local": True,
+                              "rejects": rejects_since(verdicts)}
     if last_verdict is None:
         result.update(action="test", reason="no QA verdict yet: test the PR head locally")
     elif not commit:
@@ -156,7 +165,8 @@ def decide(body: str, comments: List[Dict[str, Any]], commit: Optional[str] = No
     last_verdict = verdicts[-1] if verdicts else None
     with_links = [s for s in sources if s["links"]]
     result: Dict[str, Any] = {"link": None, "source": None, "serves": None, "domain": domain,
-                              "all_links": [l for s in with_links for l in s["links"]], "last_verdict": last_verdict}
+                              "all_links": [l for s in with_links for l in s["links"]], "last_verdict": last_verdict,
+                              "rejects": rejects_since(verdicts)}
     if not with_links:
         result.update(action="none", reason="no review link in the description or comments")
         return result
@@ -286,6 +296,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(result, indent=2))
     else:
         print("%s: %s — %s" % (result["ticket"], result["action"], result["reason"]))
+        if "rejects" in result:
+            print("earlier QA rejects: %d (the 3rd reject stops)" % result["rejects"])
         if result["link"]:
             print("review link: %s  (from %s)" % (result["link"], result["source"]))
             print("serves: %s" % (result["serves"] or "unknown (a pasted link): when review links are on, check it with preview_link.py"))

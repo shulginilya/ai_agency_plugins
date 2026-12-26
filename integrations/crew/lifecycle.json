@@ -32,16 +32,10 @@
         {"by": "code-reviewer", "text": "/code-reviewer:review: approve moves it on; request changes sends it back"}
       ]
     },
-    "In approval": {
-      "meaning": "Code review approved. The Captain reviews the code personally before QA sees it.",
-      "while_here": [
-        {"by": "captain", "text": "Reviews the PR's code; on approval moves the card to QA"}
-      ]
-    },
     "QA": {
-      "meaning": "Approved for testing. QA picks up tickets only from this column.",
+      "meaning": "Code review approved. QA picks up tickets only from this column, straight away.",
       "while_here": [
-        {"by": "qa", "text": "/qa:verify on the PR's head commit, run locally (review links paused)"}
+        {"by": "qa", "text": "/qa:verify on the PR's head commit, run locally (review links paused), right after the approve"}
       ]
     },
     "Ready for Merge": {
@@ -64,10 +58,9 @@
     {"from": "In progress", "to": "In review", "by": ["developer", "typescript-developer"], "how": "The developer's ship command: branch, PR that closes the ticket, card moved after the PR exists"},
     {"from": "In review", "to": "In progress", "by": ["code-reviewer", "typescript-code-reviewer"], "how": "Request changes: any blocker or major finding", "back": true},
     {"from": "In review", "to": "Ready", "by": ["code-reviewer", "typescript-code-reviewer"], "how": "Stop: the fourth review round still finds a blocker, major or minor; @mentions and emails the Captain", "back": true},
-    {"from": "In review", "to": "In approval", "by": ["code-reviewer", "typescript-code-reviewer"], "how": "/code-reviewer:review approve: no blocker or major finding"},
-    {"from": "In review", "to": "QA", "by": ["code-reviewer", "typescript-code-reviewer"], "how": "Approve on a ticket labelled skip_approval: skips the Captain's review"},
-    {"from": "In approval", "to": "QA", "by": ["captain"], "how": "The Captain approves the code; the move starts /qa:verify"},
+    {"from": "In review", "to": "QA", "by": ["code-reviewer", "typescript-code-reviewer"], "how": "/code-reviewer:review approve: no blocker or major finding; /qa:verify runs next, without asking"},
     {"from": "QA", "to": "In progress", "by": ["qa"], "how": "Reject: a comment on what fails, a bug ticket per failure", "back": true},
+    {"from": "QA", "to": "Ready", "by": ["qa"], "how": "Stop: the third reject in a row; @mentions the Captain", "back": true},
     {"from": "QA", "to": "Ready for Merge", "by": ["qa"], "how": "/qa:verify accept: every criterion passed with evidence (adds the column if the board lacks it)"},
     {"from": "Ready for Merge", "to": "Done", "by": ["captain", "github", "crew"], "how": "The Captain merges; GitHub closes the ticket, and the crew hook moves the card to Done from whatever column it is in once its PR is merged"}
   ]
