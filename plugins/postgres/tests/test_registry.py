@@ -13,7 +13,7 @@ from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
 ROOT = PLUGIN.parent.parent
-SKILL = PLUGIN / "skills" / "registry"
+SKILL = PLUGIN.parent / "_shared" / "skills" / "registry"
 sys.path.insert(0, str(SKILL / "scripts"))
 sys.path.insert(0, str(ROOT / "plugins" / "_shared" / "skills" / "postgres-layer" / "scripts"))
 import pgmigrate  # noqa: E402

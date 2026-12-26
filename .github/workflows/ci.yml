@@ -86,7 +86,7 @@ jobs:
 
       # Beside the interpreter, not in it: the other tests must run on a Python without the driver.
       - name: Install the memory plugin's driver
-        run: python -m pip install --target "$RUNNER_TEMP/driver" -r plugins/memory/skills/memory-keeping/scripts/requirements.txt
+        run: python -m pip install --target "$RUNNER_TEMP/driver" -r plugins/_shared/skills/memory-keeping/scripts/requirements.txt
 
       - name: Run the memory plugin's database tests
         run: python plugins/memory/tests/test_postgres.py

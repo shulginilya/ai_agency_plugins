@@ -31,8 +31,12 @@ BACKUP = re.compile(r"\bback\s+((it|the file|\S*settings\S*)\s+)?up\b", re.I)
 MERGE = re.compile(r"\bexisting\s+`?env`?\s+block\b", re.I)
 
 
+SKILL_DIR = PLUGIN.parent / "_shared" / "skills" / "memory-keeping"  # the plugin's skill, shared since #317
+
+
 def documents():
-    return sorted(p for p in PLUGIN.rglob("*.md") if "tests" not in p.relative_to(PLUGIN).parts)
+    own = [p for p in PLUGIN.rglob("*.md") if "tests" not in p.relative_to(PLUGIN).parts]
+    return sorted(own + list(SKILL_DIR.rglob("*.md")))
 
 
 def paragraphs(text):
@@ -146,19 +150,19 @@ class CheckerTests(unittest.TestCase):
 class DocumentTests(unittest.TestCase):
     def test_no_document_says_to_replace_a_settings_file(self):
         for path in documents():
-            with self.subTest(path=str(path.relative_to(PLUGIN))):
+            with self.subTest(path=path.relative_to(PLUGIN.parent).as_posix()):
                 self.assertEqual(unsafe_paragraphs(path.read_text(encoding="utf-8")), [])
 
     def test_the_variable_in_a_settings_file_is_always_a_merge_after_a_backup(self):
         for path in documents():
-            with self.subTest(path=str(path.relative_to(PLUGIN))):
+            with self.subTest(path=path.relative_to(PLUGIN.parent).as_posix()):
                 self.assertEqual(missing_merge_wording(path.read_text(encoding="utf-8")), [])
 
     def test_every_named_document_is_checked(self):
         found = documents()
-        for name in ("README.md", "commands/setup.md", "skills/memory-keeping/SKILL.md"):
-            with self.subTest(name=name):
-                self.assertIn(PLUGIN / name, found)
+        for path in (PLUGIN / "README.md", PLUGIN / "commands" / "setup.md", SKILL_DIR / "SKILL.md"):
+            with self.subTest(path=path.name):
+                self.assertIn(path, found)
 
     def test_the_readme_and_setup_name_the_env_file_and_not_a_settings_file_route(self):
         """#259: the project's .env replaced the settings.json route, so no document gives those steps."""

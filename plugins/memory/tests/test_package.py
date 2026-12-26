@@ -14,7 +14,7 @@ from helpers import PLUGIN
 import records
 
 REPO = PLUGIN.parent.parent
-SKILL = PLUGIN / "skills" / "memory-keeping" / "SKILL.md"
+SKILL = PLUGIN.parent / "_shared" / "skills" / "memory-keeping" / "SKILL.md"
 WORKFLOW = REPO / ".github" / "workflows" / "ci.yml"
 
 
@@ -46,7 +46,7 @@ class SkillTests(unittest.TestCase):
         self.assertIn("Widening it is a separate `share` the user asks for", text)
 
     def test_the_script_states_the_same_save_rule(self):
-        doc = " ".join((PLUGIN / "skills" / "memory-keeping" / "scripts" / "memory.py").read_text(encoding="utf-8").split())
+        doc = " ".join((PLUGIN.parent / "_shared" / "skills" / "memory-keeping" / "scripts" / "memory.py").read_text(encoding="utf-8").split())
         self.assertIn("Run remember only when the user explicitly asks or said yes to a memory you proposed", doc)
         self.assertNotIn("Run remember, update", doc)
 
@@ -66,7 +66,7 @@ class SkillTests(unittest.TestCase):
         self.assertIn("Facts are proposed and saved only when you ask or confirm", manifest["description"])
         self.assertIn("proposes one it thinks is worth keeping and saves it only when you confirm", readme)
         self.assertNotIn("explicit saves", readme)
-        self.assertEqual(manifest["version"], "0.15.0")
+        self.assertEqual(manifest["version"], "0.15.1")
 
     def test_changing_and_sharing_need_an_explicit_request(self):
         self.assertIn("Call `update`, `confirm`, `share`, `archive`, `restore` and `forget` only on an explicit "
@@ -202,7 +202,7 @@ class CiTests(unittest.TestCase):
         # the other tests run on a Python without psycopg, so they prove the private environment is used
         job = self.job()
         installs = [line.strip() for line in job.splitlines()
-                    if "pip install" in line and "plugins/memory/" in line]
+                    if "pip install" in line and "memory-keeping/scripts/requirements.txt" in line]
         self.assertEqual(len(installs), 1)
         self.assertIn('--target "$RUNNER_TEMP/driver"', installs[0])
         step = job.split("plugins/memory/tests/test_postgres.py", 1)[1].split("\n      - ", 1)[0]

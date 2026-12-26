@@ -10,8 +10,11 @@ That copies this directory to `plugins/my-plugin/` and rewrites the name in
 `plugin.json`. Then:
 
 1. Write the real `description` in `plugin.json` — it is what a human reads.
-2. Rename `skills/example-skill/` and rewrite its `SKILL.md`. The directory
-   name and the frontmatter `name` must match.
+2. Write each skill in `plugins/_shared/skills/<name>/`, not in the plugin, and
+   list it in `shared_skills` in `plugin.json`: the build copies it into the
+   plugin, and any other plugin can list it too. Delete `skills/example-skill/`,
+   which only shows the layout. The directory name and the frontmatter `name`
+   must match.
 3. Delete the components you do not need. An empty `commands/`, `agents/`,
    `hooks/` or `mcp/` costs nothing, but a placeholder skill that says nothing
    pollutes every harness it installs into.

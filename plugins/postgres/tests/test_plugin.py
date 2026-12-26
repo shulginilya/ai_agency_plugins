@@ -25,7 +25,7 @@ OTHER_PLUGINS = ("memory", "notes", "crew", "developer")
 class ManifestTests(unittest.TestCase):
     def test_it_borrows_the_layer_and_names_no_other_plugin(self):
         manifest = json.loads((PLUGIN / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["shared_skills"], ["postgres-layer", "project-env"])
+        self.assertEqual(manifest["shared_skills"], ["postgres-layer", "project-env", "registry"])
         for path in [PLUGIN / "plugin.json", PLUGIN / "README.md", *PLUGIN.glob("commands/*.md")]:
             text = path.read_text(encoding="utf-8")
             for other in OTHER_PLUGINS:
