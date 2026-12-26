@@ -75,8 +75,11 @@ class CleanupTests(unittest.TestCase):
     def test_the_standalone_skill_is_gone_and_the_plugin_has_one_skill(self):
         self.assertFalse((PLUGIN / "skills" / "node-best-practices").exists())
         self.assertFalse((PLUGIN.parent / "_shared" / "skills" / "node-best-practices").exists())
+        # its skills are all shared: none of its own (a folder git left with only caches is no skill)
+        self.assertEqual([d.name for d in sorted((PLUGIN / "skills").glob("*")) if (d / "SKILL.md").is_file()], [])
+        workflow = {"review-rounds", "ticket-management"}  # the crew steps every reviewer shares
         listed = json.loads(read(PLUGIN / "plugin.json"))["shared_skills"]
-        self.assertEqual([s for s in listed if s.startswith(("typescript-", "node-"))], ["typescript-review"])
+        self.assertEqual([s for s in listed if s not in workflow], ["typescript-review"])
 
     def test_nothing_points_at_the_old_skill(self):
         scanned = set()
