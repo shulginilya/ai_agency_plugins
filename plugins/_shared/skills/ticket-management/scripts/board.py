@@ -6,6 +6,8 @@
     board.py move   --project N --issue 21 [--status "In review"] [--create-column [--after COL]]
                                             set the Status column and confirm it stuck; with
                                             --create-column, add the column first if the board lacks it
+    board.py remove-column --project N --status "In approval"
+                                            remove an empty Status column, keeping every other card's column
     board.py branch --issue 21              the branch name for an issue: <number>-<type>-<slug>
 
 `move` re-reads the card after setting it, because board automations fire
@@ -17,6 +19,9 @@ column across several reads.
 `--create-column` rewrites the board's Status options, the only way GitHub adds
 one. Every existing option is sent back with its id, so no card loses its
 column, and every card's column is compared before and after to prove it.
+`remove-column` rewrites them the same way without the named column (exact
+name, case and spaces aside). It refuses, changing nothing, while any card is
+in that column: GitHub would drop those cards' Status.
 
 Standard library only; needs an authenticated `gh` (any version with `gh api`).
 Exit status: 0 done, 1 GitHub refused or the column would not hold, 2 bad input.
@@ -92,6 +97,16 @@ def with_column(options: List[Dict[str, Any]], name: str, after: Optional[str] =
     else:
         at = len(keep)
     return keep[:at] + [{"name": name, "color": NEW_COLUMN_COLOR, "description": ""}] + keep[at:]
+
+
+def without_column(options: List[Dict[str, Any]], name: str) -> List[Dict[str, Any]]:
+    """The Status options without the one named exactly `name` (case and spaces aside), each kept
+    with its id, name, color and description, in order. A name no option has is an InputError."""
+    wanted = name.strip().lower()
+    if not any(o["name"].strip().lower() == wanted for o in options):
+        raise InputError("no column is named '%s' (columns: %s)" % (name, ", ".join(o["name"] for o in options)))
+    return [{"id": o["id"], "name": o["name"], "color": o.get("color") or "GRAY",
+             "description": o.get("description") or ""} for o in options if o["name"].strip().lower() != wanted]
 
 
 def options_literal(options: List[Dict[str, Any]]) -> str:
@@ -196,6 +211,30 @@ def add_column(owner: str, number: int, name: str, after: Optional[str] = None) 
     return proj
 
 
+def remove_column(owner: str, number: int, name: str) -> Dict[str, Any]:
+    """Remove the empty Status column `name` from board #number, then prove that no card changed column."""
+    proj = project(owner, number)
+    options = without_column(proj["field"]["options"], name)
+    gone = next(o["name"] for o in proj["field"]["options"] if o["name"].strip().lower() == name.strip().lower())
+    before = card_columns(proj["id"])
+    inside = sorted(i for i, col in before.items() if col == gone)
+    if inside:
+        raise InputError("%d card(s) are in '%s' on '%s' (%s): move them out first; nothing changed"
+                         % (len(inside), gone, proj["title"], ", ".join(inside[:5])))
+    graphql("mutation($f:ID!){updateProjectV2Field(input:{fieldId:$f,singleSelectOptions:[%s]}){clientMutationId}}"
+            % options_literal(options), f=proj["field"]["id"])
+    proj = project(owner, number)
+    got = [o["name"] for o in proj["field"]["options"]]
+    if got != [o["name"] for o in options]:
+        raise BoardError("removed '%s' from '%s', but its columns read back as %s" % (gone, proj["title"], got))
+    now = card_columns(proj["id"])
+    moved = sorted(i for i in before if i in now and now[i] != before[i])  # a card read late is not a move
+    if moved:
+        raise BoardError("removed '%s' from '%s', but %d card(s) changed column (%s); restore them from the "
+                         "board's history" % (gone, proj["title"], len(moved), ", ".join(moved[:5])))
+    return {"board": proj["title"], "removed": gone, "columns": got, "cards_checked": len(before)}
+
+
 def issue_node(repo: Dict[str, str], number: int) -> Dict[str, Any]:
     data = graphql(
         """query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){
@@ -294,6 +333,10 @@ def cmd_move(args: argparse.Namespace) -> Dict[str, Any]:
     )
 
 
+def cmd_remove_column(args: argparse.Namespace) -> Dict[str, Any]:
+    return remove_column(current_repo()["owner"], args.project, args.status)
+
+
 def cmd_where(args: argparse.Namespace) -> Dict[str, Any]:
     """The boards an issue is on, and its column on each."""
     issue = issue_node(current_repo(), args.issue)
@@ -328,6 +371,9 @@ def parser_for() -> argparse.ArgumentParser:
     p.add_argument("--create-column", action="store_true",
                    help="add the --status column first if the board has none named exactly that")
     p.add_argument("--after", default="In review", help="with --create-column: the column to put it after")
+    p = sub.add_parser("remove-column", help="remove an empty Status column; every other card keeps its column")
+    p.add_argument("--project", type=int, required=True)
+    p.add_argument("--status", required=True, help="the column's exact name")
     p = sub.add_parser("where", help="the boards an issue is on, and its column on each")
     p.add_argument("--issue", type=int, required=True)
     p = sub.add_parser("branch", help="branch name for an issue")
@@ -348,7 +394,7 @@ def args_for(cmd: str, **values: Any) -> argparse.Namespace:
 def main(argv: Optional[List[str]] = None) -> int:
     args = parser_for().parse_args(argv)
 
-    handlers = {"boards": cmd_boards, "add": cmd_add, "move": cmd_move, "where": cmd_where, "branch": cmd_branch}
+    handlers = {"boards": cmd_boards, "add": cmd_add, "move": cmd_move, "remove-column": cmd_remove_column, "where": cmd_where, "branch": cmd_branch}
     try:
         print(json.dumps(handlers[args.cmd](args), indent=2))
     except BoardError as exc:
