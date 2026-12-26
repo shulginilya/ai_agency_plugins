@@ -388,7 +388,7 @@ def save_qa_state(path: Path, repo: str, now: float, cards: Dict[int, str]) -> N
 def qa_message(cards: List[int], board: str, command: str = "/qa:verify") -> str:
     numbers = ", ".join("#%d" % n for n in cards)
     return (
-        'crew: the Captain moved %s to QA on "%s". Start QA now, without asking: run %s #N for '
+        'crew: someone moved %s to QA on "%s". Start QA now, without asking: run %s #N for '
         "each, one at a time, and report each verdict." % (numbers, clean_title(board), command)
     )
 

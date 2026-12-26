@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Turn recorded test results into a QA verdict, accept or reject, and the ticket comment that says so.
+"""Turn recorded test results into a QA verdict, accept, reject or stop, and the ticket comment that says so.
 
-    qa_report.py results.json [--link URL] [--commit SHA] [--json]
+    qa_report.py results.json [--link URL] [--commit SHA] [--rejects K] [--captain LOGIN] [--json]
 
 results.json:
 
@@ -25,6 +25,8 @@ The verdict follows fixed rules, so it cannot be argued into a pass:
     reject   anything else: a case failed, a criterion has no case, or a
              criterion has no passing case because its cases were unchecked or
              skipped; those are listed as "suggest blocking", never a verdict
+    stop     a reject that is the third in a row (--rejects 2 or more): the
+             ticket goes to Ready for the Captain
 
 The printed text is the ticket comment. It ends with a `<!-- qa:verdict ... -->`
 marker naming the verdict, the review link and the commit, which

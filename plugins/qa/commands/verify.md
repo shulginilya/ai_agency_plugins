@@ -42,7 +42,7 @@ Follow the `acceptance-testing` skill:
    `python {{PLUGIN_ROOT}}/skills/acceptance-testing/scripts/qa_report.py results.json --commit <sha> --rejects <K> --captain <LOGIN> > verdict.md`,
    with `<K>` the earlier rejects review_link.py printed and `<LOGIN>` the PR's first assignee
    (`gh pr view <pr> --json assignees -q '.assignees[0].login'`), else the repository's owner.
-   Only accept or reject. Never block: unchecked criteria reject and are listed as "Suggest blocking".
+   Only accept, reject or stop. Never block: unchecked criteria reject and are listed as "Suggest blocking".
    The third reject in a row is a stop (exit 3): it opens with an @mention of the Captain.
 5. Post it: `gh issue comment <n> --body-file verdict.md`. Then, on every board the ticket is on:
    - accept: `python {{PLUGIN_ROOT}}/skills/ticket-management/scripts/board.py move --project <N> --issue <n> --status "Ready for Merge" --create-column --after QA`

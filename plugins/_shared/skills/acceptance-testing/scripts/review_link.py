@@ -165,7 +165,8 @@ def decide(body: str, comments: List[Dict[str, Any]], commit: Optional[str] = No
     last_verdict = verdicts[-1] if verdicts else None
     with_links = [s for s in sources if s["links"]]
     result: Dict[str, Any] = {"link": None, "source": None, "serves": None, "domain": domain,
-                              "all_links": [l for s in with_links for l in s["links"]], "last_verdict": last_verdict}
+                              "all_links": [l for s in with_links for l in s["links"]], "last_verdict": last_verdict,
+                              "rejects": rejects_since(verdicts)}
     if not with_links:
         result.update(action="none", reason="no review link in the description or comments")
         return result

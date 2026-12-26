@@ -373,6 +373,8 @@ class RejectCapTest(unittest.TestCase):
             self.assertTrue(done.stdout.startswith("@cap "), done.stdout)
             self.assertEqual(run(REPORT, path, "--rejects", "1").returncode, 1)
             self.assertEqual(run(REPORT, path, "--rejects", "-1").returncode, 2)
+            for bad in ("a b", "a]b", "-x"):
+                self.assertEqual(run(REPORT, path, "--rejects", "2", "--captain", bad).returncode, 2, bad)
 
     def test_review_link_counts_the_rejects_since_the_last_accept_or_stop(self):
         def v(verdict, at, sha):
@@ -381,6 +383,8 @@ class RejectCapTest(unittest.TestCase):
         history = [v("reject", "2026-01-01", "a1"), v("accept", "2026-01-02", "a2"),
                    v("reject", "2026-01-03", "a3"), v("reject", "2026-01-04", "a4")]
         self.assertEqual(review_link.decide_local(history, "a5")["rejects"], 2)
+        self.assertEqual(review_link.decide_local(list(reversed(history)), "a5")["rejects"], 2, "counted in time order")
+        self.assertEqual(review_link.decide("", list(reversed(history)), "a5")["rejects"], 2, "links on, too")
         history.append(v("stop", "2026-01-05", "a5"))
         self.assertEqual(review_link.decide_local(history, "a6")["rejects"], 0, "a stop starts the count again")
         history.append(v("reject", "2026-01-06", "a6"))

@@ -47,7 +47,7 @@ Without either line, this skill does not apply.
    The only stops before Ready for Merge are a review stop (step 8) and the QA
    stop (step 10): **QA stops after three rejects** in a row on one ticket.
 5. **A card moved to QA by hand starts QA too.** When the crew hook reports
-   `crew: the Captain moved #N to QA` (someone put the card in QA outside this
+   `crew: someone moved #N to QA` (someone put the card in QA outside this
    session), run `/qa:verify #N` straight away, without asking, one ticket at
    a time, then go on with the Captain's message. The hook checks the board at session start and on each message.
    With several sessions open, only one is told: the one whose folder holds
