@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-SCRIPTS = PLUGIN / "skills" / "registry" / "scripts"
+SCRIPTS = PLUGIN.parent / "_shared" / "skills" / "registry" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import registry  # noqa: E402
 import transfer  # noqa: E402

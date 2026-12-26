@@ -15,7 +15,7 @@ from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
 ROOT = PLUGIN.parent.parent
-SCRIPTS = PLUGIN / "skills" / "registry" / "scripts"
+SCRIPTS = PLUGIN.parent / "_shared" / "skills" / "registry" / "scripts"
 for folder in (SCRIPTS, Path(__file__).resolve().parent, ROOT):
     sys.path.insert(0, str(folder))
 import fixture_repo as fixture  # noqa: E402

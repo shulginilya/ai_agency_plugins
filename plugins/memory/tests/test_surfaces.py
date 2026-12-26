@@ -372,7 +372,7 @@ class CommandTests(Base):
         self.assertIn("could not be written to the audit log", err)
 
     def test_nothing_changes_or_removes_an_event(self):
-        scripts = PLUGIN / "skills" / "memory-keeping" / "scripts"
+        scripts = PLUGIN.parent / "_shared" / "skills" / "memory-keeping" / "scripts"
         text = (scripts / "store.py").read_text(encoding="utf-8")
         flat = re.sub(r"\s+", " ", text)
         # the table and its indexes may be made; no event is ever updated, replaced or deleted

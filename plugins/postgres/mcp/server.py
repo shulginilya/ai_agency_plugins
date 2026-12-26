@@ -17,11 +17,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 SERVER_NAME = "registry"
-SERVER_VERSION = "0.7.0"
+SERVER_VERSION = "0.7.1"
 DEFAULT_PROTOCOL = "2025-06-18"
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PLUGIN_ROOT / "skills" / "registry" / "scripts"))
+# beside this plugin's skills once built, in _shared in the source
+SKILL_SCRIPTS = next((d for d in (PLUGIN_ROOT / "skills" / "registry" / "scripts",
+                                  PLUGIN_ROOT.parent / "_shared" / "skills" / "registry" / "scripts")
+                      if (d / "registry.py").is_file()),
+                     PLUGIN_ROOT / "skills" / "registry" / "scripts")
+sys.path.insert(0, str(SKILL_SCRIPTS))
 
 import registry  # noqa: E402
 import store  # noqa: E402

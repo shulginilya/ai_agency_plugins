@@ -17,7 +17,7 @@ from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
 SERVER = PLUGIN / "mcp" / "server.py"
-SCRIPT = PLUGIN / "skills" / "registry" / "scripts" / "registry.py"
+SCRIPT = PLUGIN.parent / "_shared" / "skills" / "registry" / "scripts" / "registry.py"
 sys.path.insert(0, str(SCRIPT.parent))
 sys.path.insert(0, str(SERVER.parent))
 import registry  # noqa: E402

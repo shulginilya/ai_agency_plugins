@@ -27,7 +27,7 @@ sys.path.insert(0, str(SCRIPTS))
 import pg_setup  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture_repo as fixture  # noqa: E402
-sys.path.insert(0, str(ROOT / "plugins" / "postgres" / "skills" / "registry" / "scripts"))
+sys.path.insert(0, str(ROOT / "plugins" / "_shared" / "skills" / "registry" / "scripts"))
 import registry  # noqa: E402
 import seed  # noqa: E402
 import store  # noqa: E402
@@ -171,7 +171,7 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(state, "auth")
 
 
-REGISTRY = ROOT / "plugins" / "postgres" / "skills" / "registry" / "migrations"
+REGISTRY = ROOT / "plugins" / "_shared" / "skills" / "registry" / "migrations"
 REGISTRY_TABLES = ["agent", "crew", "crew_member", "crew_role", "member", "member_agent", "member_skill", "role",
                    "role_agent", "role_skill", "schema_migrations", "skill"]
 

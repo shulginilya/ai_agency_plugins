@@ -86,7 +86,7 @@ def step(job_text: str, marker: str) -> str:
 class DatabaseJobTests(unittest.TestCase):
     """One db job runs every plugin's database tests, each on its own driver, and gates publishing (#268)."""
     PLUGINS = (
-        ("plugins/memory/tests/test_postgres.py", "plugins/memory/skills/memory-keeping/scripts/requirements.txt",
+        ("plugins/memory/tests/test_postgres.py", "plugins/_shared/skills/memory-keeping/scripts/requirements.txt",
          "driver", "AI_AGENCY_MEMORY_TEST"),
         ("plugins/postgres/tests/test_postgres.py", "plugins/_shared/skills/postgres-layer/scripts/requirements.txt",
          "pgdriver", "AI_AGENCY_PG_TEST"),

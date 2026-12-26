@@ -34,7 +34,8 @@ specialty and its own skills and agents; a role on a crew has one.
 After an update that brings a new migration, run `/postgres:setup` again: what is stored is kept.
 Each kind has a draft 2020-12 JSON Schema in `skills/registry/schemas/`, and
 `python skills/registry/scripts/registry.py check <kind> <file.json>` names every field a record
-gets wrong. See the `registry` skill.
+gets wrong. See the `registry` skill. These paths are inside the installed plugin; in this repository the
+skill is shared, in `plugins/_shared/skills/registry/`.
 
 Fill it from the ai_agency_plugins repository, in a session opened there:
 

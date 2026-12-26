@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 PLUGIN = Path(__file__).resolve().parent.parent
-SCRIPT = PLUGIN / "skills" / "plugin-freshness" / "scripts" / "check.py"
+SCRIPT = PLUGIN.parent / "_shared" / "skills" / "plugin-freshness" / "scripts" / "check.py"
 sys.path.insert(0, str(SCRIPT.parent))
 import check  # noqa: E402
 
@@ -553,7 +553,7 @@ class UpdateTests(unittest.TestCase):
 
     def test_the_command_and_skill_pass_and_describe_update(self) -> None:
         command = (PLUGIN / "commands" / "check.md").read_text(encoding="utf-8")
-        skill = (PLUGIN / "skills" / "plugin-freshness" / "SKILL.md").read_text(encoding="utf-8")
+        skill = (PLUGIN.parent / "_shared" / "skills" / "plugin-freshness" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("check.py --update", command)
         self.assertNotIn("Never run them", command)
         self.assertIn("--update", skill)

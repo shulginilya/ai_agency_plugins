@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-SCRIPTS = PLUGIN / "skills" / "memory-keeping" / "scripts"
+SCRIPTS = PLUGIN.parent / "_shared" / "skills" / "memory-keeping" / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 

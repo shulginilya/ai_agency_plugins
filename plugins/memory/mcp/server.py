@@ -20,11 +20,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 SERVER_NAME = "memory"
-SERVER_VERSION = "0.15.0"
+SERVER_VERSION = "0.15.1"
 DEFAULT_PROTOCOL = "2025-06-18"
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PLUGIN_ROOT / "skills" / "memory-keeping" / "scripts"))
+# beside this plugin's skills once built, in _shared in the source
+SKILL_SCRIPTS = next((d for d in (PLUGIN_ROOT / "skills" / "memory-keeping" / "scripts",
+                                  PLUGIN_ROOT.parent / "_shared" / "skills" / "memory-keeping" / "scripts")
+                      if (d / "memory.py").is_file()),
+                     PLUGIN_ROOT / "skills" / "memory-keeping" / "scripts")
+sys.path.insert(0, str(SKILL_SCRIPTS))
 
 import memory  # noqa: E402
 import records  # noqa: E402
