@@ -16,8 +16,8 @@
         "path": "claude-code/code-reviewer",
         "ref": "dist"
       },
-      "description": "Crew code review: reads every PR the developer ships in a fresh context for correctness, security, performance, accessibility and tests, and posts a review whose findings each carry a failure scenario. Approve moves the ticket to In approval (QA if labelled skip_approval); request changes, back to In progress; a fourth round with issues left stops it in Ready for the Captain. Never pushes code. Use when asked to review a PR or its code, check a diff before QA, or re-review a PR after a fix.",
-      "version": "0.6.1",
+      "description": "Crew code review: reads every PR the developer ships in a fresh context for correctness, security, performance, accessibility and tests, and posts a review whose findings each carry a failure scenario. Approve moves the ticket to QA; request changes, back to In progress; a fourth round with issues left stops it in Ready for the Captain. Never pushes code. Use when asked to review a PR or its code, check a diff before QA, or re-review a PR after a fix.",
+      "version": "0.7.0",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -38,8 +38,8 @@
         "path": "claude-code/crew",
         "ref": "dist"
       },
-      "description": "The crew's workflow, owned by no role: in a GitHub repository with a crew board it points every session at the crew-workflow skill (each step through its crew command, no asking until In approval, stops at In approval, starts QA when the Captain moves a card to QA, stops at Ready for Merge, moves merged tickets to Done); in one without, the session offers to create the board. Also creates crew boards. Use when asked to do, work or ship a ticket, pick up the next issue, or create a project board.",
-      "version": "0.19.1",
+      "description": "The crew's workflow, owned by no role: in a GitHub repository with a crew board it points every session at the crew-workflow skill (each step through its crew command, no asking, a code review approve runs QA straight away, stops at Ready for Merge, moves merged tickets to Done); in one without, the session offers to create the board. Also creates crew boards. Use when asked to do, work or ship a ticket, pick up the next issue, or create a project board.",
+      "version": "0.20.0",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -222,7 +222,7 @@
         "ref": "dist"
       },
       "description": "Quality assurance for the crew: turns a ticket's acceptance criteria into a test plan before work starts, verifies a change in the QA column against every criterion with evidence, on its PR's head commit run locally, gives an accept or reject verdict and moves the ticket to Ready for Merge or back to In progress, and files reproducible bug tickets labelled \"QA testing\". Use when asked to test, QA or verify a change, check acceptance criteria, write test cases or a test plan, or report a bug.",
-      "version": "0.9.1",
+      "version": "0.10.0",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -291,7 +291,7 @@
         "ref": "dist"
       },
       "description": "A code reviewer for TypeScript, React and Node.js: finds what tsc lets through (types that lie at run time, hook and render bugs, React and Next.js performance, async, input and injection bugs on the server, React, Testing Library and Node.js guides as checks, tests that can't fail), runs the repo's typecheck, lint and tests, and reports findings that each carry a failure scenario, with a verdict by fixed rules. Use when asked to review TypeScript, React or Node.js code, a branch or a PR.",
-      "version": "0.20.3",
+      "version": "0.21.0",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
