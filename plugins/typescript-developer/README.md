@@ -91,7 +91,7 @@ current docs (Next.js 16.5, eve 1.11, the Vercel docs as of December 2026).
 `stack.py` on its own:
 
 ```bash
-python skills/typescript-development/scripts/stack.py [--dir <package>] [--json]
+python plugins/_shared/skills/typescript-development/scripts/stack.py [--dir <package>] [--json]
 ```
 
 Exit 0 when it reported, 2 when there is no `package.json` in the folder or it

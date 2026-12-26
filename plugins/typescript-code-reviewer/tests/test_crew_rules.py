@@ -15,7 +15,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-SCRIPTS = PLUGIN / "skills" / "typescript-review" / "scripts"
+SCRIPTS = PLUGIN.parent / "_shared" / "skills" / "typescript-review" / "scripts"
 ROUNDS = PLUGIN.parent / "_shared" / "skills" / "review-rounds" / "scripts"
 COMMAND = PLUGIN / "commands" / "review.md"
 sys.path.insert(0, str(SCRIPTS))

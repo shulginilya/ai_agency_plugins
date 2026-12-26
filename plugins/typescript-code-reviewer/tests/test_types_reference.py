@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-REVIEW = PLUGIN / "skills" / "typescript-review"
+REVIEW = PLUGIN.parent / "_shared" / "skills" / "typescript-review"
 TYPES = REVIEW / "references" / "types.md"
 SOURCE = "https://github.com/cursor/plugins/tree/main/pstack/skills/typescript-best-practices"
 BASE = "https://github.com/cursor/plugins/blob/main/pstack/skills/typescript-best-practices/"

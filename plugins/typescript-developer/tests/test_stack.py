@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-STACK = PLUGIN / "skills" / "typescript-development" / "scripts" / "stack.py"
+STACK = PLUGIN.parent / "_shared" / "skills" / "typescript-development" / "scripts" / "stack.py"
 
 
 def write(root: Path, path: str, text: str) -> None:

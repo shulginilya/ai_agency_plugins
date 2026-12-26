@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-SKILL_DIR = PLUGIN / "skills" / "typescript-development"
+SKILL_DIR = PLUGIN.parent / "_shared" / "skills" / "typescript-development"
 REFERENCES = ("typescript.md", "node.md", "react.md", "nextjs.md", "vercel.md", "eve.md")
 ITEM = re.compile(r"^- \*\*(.+?)\*\*")
 
@@ -155,7 +155,7 @@ def section_rows(path: Path) -> dict:
 
 class DebuggingSkillTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.dir = PLUGIN / "skills" / "typescript-debugging"
+        self.dir = PLUGIN.parent / "_shared" / "skills" / "typescript-debugging"
         self.text = (self.dir / "SKILL.md").read_text(encoding="utf-8")
 
     def test_frontmatter_is_spec_pure(self):
@@ -193,7 +193,7 @@ class DebuggingSkillTest(unittest.TestCase):
 
 class RefactoringSkillTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.dir = PLUGIN / "skills" / "typescript-refactoring"
+        self.dir = PLUGIN.parent / "_shared" / "skills" / "typescript-refactoring"
         self.text = (self.dir / "SKILL.md").read_text(encoding="utf-8")
 
     def test_frontmatter_is_spec_pure(self):

@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-SCRIPTS = PLUGIN / "skills" / "typescript-review" / "scripts"
+SCRIPTS = PLUGIN.parent / "_shared" / "skills" / "typescript-review" / "scripts"
 SCOPE = SCRIPTS / "ts_scope.py"
 REPORT = SCRIPTS / "review_report.py"
 sys.path.insert(0, str(SCRIPTS))

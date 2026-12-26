@@ -8,7 +8,7 @@ from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
 COMMAND = PLUGIN / "commands" / "review.md"
-SKILL = PLUGIN / "skills" / "typescript-review" / "SKILL.md"
+SKILL = PLUGIN.parent / "_shared" / "skills" / "typescript-review" / "SKILL.md"
 README = PLUGIN / "README.md"
 URL = "https://github.com/<owner>/<repo>/pull/<N>"
 

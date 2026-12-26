@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-SCRIPTS = PLUGIN / "skills" / "typescript-debugging" / "scripts"
+SCRIPTS = PLUGIN.parent / "_shared" / "skills" / "typescript-debugging" / "scripts"
 REPRO = SCRIPTS / "repro.py"
 HOOK = PLUGIN / "scripts" / "suppression_check.py"
 

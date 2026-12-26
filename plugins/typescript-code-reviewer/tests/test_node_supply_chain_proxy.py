@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-REFS = PLUGIN / "skills" / "typescript-review" / "references"
+REFS = PLUGIN.parent / "_shared" / "skills" / "typescript-review" / "references"
 GUIDE = REFS / "node-best-practices.md"
 NODE = REFS / "node.md"
 README = PLUGIN / "README.md"
