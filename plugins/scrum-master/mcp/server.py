@@ -31,17 +31,25 @@ SERVER_VERSION = "0.1.0"
 DEFAULT_PROTOCOL = "2025-06-18"
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-SKILL_ROOT = PLUGIN_ROOT / "skills"
-REFINEMENT_SCRIPTS = SKILL_ROOT / "backlog-refinement" / "scripts"
+
+
+def skill(name: str) -> Path:
+    """A skill's folder: beside this plugin's skills once built, in _shared in the source
+    (where git may have left a folder of caches behind)."""
+    built = PLUGIN_ROOT / "skills" / name
+    return built if (built / "SKILL.md").is_file() else PLUGIN_ROOT.parent / "_shared" / "skills" / name
+
+
+REFINEMENT_SCRIPTS = skill("backlog-refinement") / "scripts"
 
 sys.path.insert(0, str(REFINEMENT_SCRIPTS))
 
 CHECKLISTS = {
-    "invest": SKILL_ROOT / "backlog-refinement" / "references" / "invest.md",
-    "splitting": SKILL_ROOT / "backlog-refinement" / "references" / "splitting.md",
-    "estimation": SKILL_ROOT / "backlog-refinement" / "references" / "estimation.md",
-    "capacity": SKILL_ROOT / "sprint-planning" / "references" / "capacity.md",
-    "sprint-goal": SKILL_ROOT / "sprint-planning" / "references" / "sprint-goal.md",
+    "invest": skill("backlog-refinement") / "references" / "invest.md",
+    "splitting": skill("backlog-refinement") / "references" / "splitting.md",
+    "estimation": skill("backlog-refinement") / "references" / "estimation.md",
+    "capacity": skill("sprint-planning") / "references" / "capacity.md",
+    "sprint-goal": skill("sprint-planning") / "references" / "sprint-goal.md",
 }
 
 TOOLS: List[Dict[str, Any]] = [

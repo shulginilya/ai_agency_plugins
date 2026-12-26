@@ -15,8 +15,8 @@ from pathlib import Path
 from unittest import mock
 
 PLUGIN = Path(__file__).resolve().parent.parent
-CRITERIA = PLUGIN / "skills" / "test-planning" / "scripts" / "criteria.py"
-REPORT = PLUGIN / "skills" / "acceptance-testing" / "scripts" / "qa_report.py"
+CRITERIA = PLUGIN.parent / "_shared" / "skills" / "test-planning" / "scripts" / "criteria.py"
+REPORT = PLUGIN.parent / "_shared" / "skills" / "acceptance-testing" / "scripts" / "qa_report.py"
 REVIEW = REPORT.parent / "review_link.py"
 sys.path.insert(0, str(CRITERIA.parent))
 sys.path.insert(0, str(REPORT.parent))
@@ -368,7 +368,7 @@ class PrBaseTest(unittest.TestCase):
 
     def test_verify_and_the_skill_run_pr_base_first_and_stop_on_a_wrong_base(self):
         command = (PLUGIN / "commands" / "verify.md").read_text(encoding="utf-8")
-        skill = (PLUGIN / "skills" / "acceptance-testing" / "SKILL.md").read_text(encoding="utf-8")
+        skill = (PLUGIN.parent / "_shared" / "skills" / "acceptance-testing" / "SKILL.md").read_text(encoding="utf-8")
         for text in (command, skill):
             self.assertIn("pr_base.py", text)
             self.assertIn("base is not <default>", text)

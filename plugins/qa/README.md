@@ -84,9 +84,9 @@ evidence.
 ## Try it
 
 ```bash
-python plugins/qa/skills/test-planning/scripts/criteria.py --issue 52
-python plugins/qa/skills/acceptance-testing/scripts/review_link.py --issue 52 --pr 53 --local
-python plugins/qa/skills/acceptance-testing/scripts/qa_report.py results.json --commit abc1234
+python plugins/_shared/skills/test-planning/scripts/criteria.py --issue 52
+python plugins/_shared/skills/acceptance-testing/scripts/review_link.py --issue 52 --pr 53 --local
+python plugins/_shared/skills/acceptance-testing/scripts/qa_report.py results.json --commit abc1234
 python -m tools.apkit test --plugin qa
 ```
 

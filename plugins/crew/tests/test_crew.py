@@ -1429,7 +1429,7 @@ class SpecialtyRoutingTest(unittest.TestCase):
         command = " ".join((PLUGINS / "code-reviewer" / "commands" / "review.md").read_text(encoding="utf-8").split())
         self.assertIn("--no-move", command.split("---", 2)[1])
         self.assertIn("With `--no-move`, move no card and send no email", command)
-        skill = " ".join((PLUGINS / "code-reviewer" / "skills" / "pr-review" / "SKILL.md")
+        skill = " ".join((PLUGINS / "_shared" / "skills" / "pr-review" / "SKILL.md")
                          .read_text(encoding="utf-8").split())
         self.assertIn("With `--no-move`, stop here: move no card and send no email", skill)
         for text in (command, skill):  # the next reviewer refuses a checkout with files left in it

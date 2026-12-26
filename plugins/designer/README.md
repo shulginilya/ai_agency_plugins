@@ -39,8 +39,8 @@ a quick test), and `spec-template.md` (the spec to paste into a ticket).
 ## Try it
 
 ```bash
-python plugins/designer/skills/ux-review/scripts/ui_inventory.py --root ~/work/my-app
-python plugins/designer/skills/ux-review/scripts/contrast.py "#767676" "#ffffff"
+python plugins/_shared/skills/ux-review/scripts/ui_inventory.py --root ~/work/my-app
+python plugins/_shared/skills/ux-review/scripts/contrast.py "#767676" "#ffffff"
 python -m tools.apkit test --plugin designer
 ```
 

@@ -14,7 +14,7 @@ from unittest import mock
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-SCRIPTS = PLUGIN / "skills" / "pr-review" / "scripts"
+SCRIPTS = PLUGIN.parent / "_shared" / "skills" / "pr-review" / "scripts"
 ROUNDS = PLUGIN.parent / "_shared" / "skills" / "review-rounds" / "scripts"
 REPORT = SCRIPTS / "review_report.py"
 sys.path.insert(0, str(SCRIPTS))
@@ -280,7 +280,7 @@ class BaseBranchTest(unittest.TestCase):
 
     def test_the_review_command_and_skill_stop_on_exit_3_without_posting_or_moving_a_card(self):
         command = (PLUGIN / "commands" / "review.md").read_text(encoding="utf-8")
-        skill = (PLUGIN / "skills" / "pr-review" / "SKILL.md").read_text(encoding="utf-8")
+        skill = (PLUGIN.parent / "_shared" / "skills" / "pr-review" / "SKILL.md").read_text(encoding="utf-8")
         for text in (command, skill):
             self.assertIn("base is not <default>", text)
         self.assertIn("Exit 3", command)

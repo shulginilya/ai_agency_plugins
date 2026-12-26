@@ -13,10 +13,10 @@ from pathlib import Path
 from unittest import mock
 
 PLUGIN = Path(__file__).resolve().parent.parent
-REFINEMENT_SCRIPTS = PLUGIN / "skills" / "backlog-refinement" / "scripts"
+REFINEMENT_SCRIPTS = PLUGIN.parent / "_shared" / "skills" / "backlog-refinement" / "scripts"
 READY = REFINEMENT_SCRIPTS / "ready.py"
 BACKLOG = REFINEMENT_SCRIPTS / "backlog.py"
-CAPACITY = PLUGIN / "skills" / "sprint-planning" / "scripts" / "capacity.py"
+CAPACITY = PLUGIN.parent / "_shared" / "skills" / "sprint-planning" / "scripts" / "capacity.py"
 SPRINT_CONTEXT = PLUGIN / "scripts" / "sprint_context.py"
 MCP_SERVER = PLUGIN / "mcp" / "server.py"
 

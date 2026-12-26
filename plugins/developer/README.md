@@ -65,7 +65,7 @@ steps per move).
 python plugins/_shared/skills/repo-checks/scripts/verify.py
 
 # who calls this?
-python plugins/developer/skills/safe-refactoring/scripts/callers.py validate_plugin --root tools
+python plugins/_shared/skills/safe-refactoring/scripts/callers.py validate_plugin --root tools
 
 # talk to the MCP server directly
 echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \

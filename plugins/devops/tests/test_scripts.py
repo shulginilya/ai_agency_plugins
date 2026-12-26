@@ -14,8 +14,8 @@ import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-SCRIPTS = PLUGIN / "skills" / "ci-setup" / "scripts"
-TRIAGE = PLUGIN / "skills" / "pipeline-triage" / "scripts" / "triage.py"
+SCRIPTS = PLUGIN.parent / "_shared" / "skills" / "ci-setup" / "scripts"
+TRIAGE = PLUGIN.parent / "_shared" / "skills" / "pipeline-triage" / "scripts" / "triage.py"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(TRIAGE.parent))
 import scaffold  # noqa: E402
@@ -240,7 +240,7 @@ const body = fs.readFileSync(scriptFile, 'utf8');
 
 PR = {"number": 43, "head": {"ref": "79-Feat/Review_Links", "sha": "abc1234def", "repo": {"full_name": "me/shop"}},
       "merged": False}
-QA_SCRIPTS = PLUGIN.parent / "qa" / "skills" / "acceptance-testing" / "scripts"
+QA_SCRIPTS = PLUGIN.parent / "_shared" / "skills" / "acceptance-testing" / "scripts"
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")

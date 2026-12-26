@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-RCA = PLUGIN / "skills" / "root-cause-analysis" / "scripts"
+RCA = PLUGIN.parent / "_shared" / "skills" / "root-cause-analysis" / "scripts"
 TRIAGE = PLUGIN.parent / "_shared" / "skills" / "regression-triage" / "scripts"
 REPRO = RCA / "repro.py"
 SUPPRESSION = RCA / "suppression.py"

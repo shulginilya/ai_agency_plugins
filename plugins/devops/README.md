@@ -93,9 +93,9 @@ hosts, and says how each one meets the contract.
 ## Try it
 
 ```bash
-python plugins/devops/skills/ci-setup/scripts/stack_scan.py path/to/repo
-python plugins/devops/skills/ci-setup/scripts/scaffold.py ci --root path/to/repo --dry-run
-python plugins/devops/skills/pipeline-triage/scripts/triage.py --pr 42
+python plugins/_shared/skills/ci-setup/scripts/stack_scan.py path/to/repo
+python plugins/_shared/skills/ci-setup/scripts/scaffold.py ci --root path/to/repo --dry-run
+python plugins/_shared/skills/pipeline-triage/scripts/triage.py --pr 42
 python plugins/_shared/skills/preview-link/scripts/preview_link.py --pr 42 --check
 python -m tools.apkit test --plugin devops
 ```
