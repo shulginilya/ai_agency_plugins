@@ -28,6 +28,13 @@ import board  # noqa: E402
 import tickets  # noqa: E402
 
 
+def files_naming(plugins: Path, text: str):
+    """Files under `plugins` that contain `text`, leaving out tests and bytecode folders inside it."""
+    return sorted(p for p in plugins.rglob("*") if p.is_file()
+                  and not {"tests", "__pycache__"} & set(p.relative_to(plugins).parts)
+                  and text in p.read_text(encoding="utf-8", errors="ignore"))
+
+
 def run(*args, **kwargs):
     return subprocess.run([sys.executable, *map(str, args)], capture_output=True, text=True,
                           check=False, **kwargs)
@@ -391,9 +398,16 @@ class BoardTest(unittest.TestCase):
         for text in (board.__doc__, (SKILL / "SKILL.md").read_text(encoding="utf-8")):
             self.assertIn(example, text)
             self.assertNotIn("In approval", text)
-        live = [p for p in (ROOT / "plugins").rglob("*") if p.is_file() and "tests" not in p.parts
-                and "__pycache__" not in p.parts and "In approval" in p.read_text(encoding="utf-8", errors="ignore")]
-        self.assertEqual(live, [])
+        self.assertEqual(files_naming(ROOT / "plugins", "In approval"), [])
+
+    def test_the_check_reads_every_plugin_file_wherever_the_repo_is_cloned(self):
+        """#329: a clone under a folder named tests must not skip every file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            plugins = Path(tmp) / "tests" / "repo" / "plugins"
+            for rel in ("crew/skills/x/SKILL.md", "crew/tests/test_x.py", "crew/scripts/__pycache__/x.pyc"):
+                (plugins / rel).parent.mkdir(parents=True, exist_ok=True)
+                (plugins / rel).write_text("In approval", encoding="utf-8")
+            self.assertEqual(files_naming(plugins, "In approval"), [plugins / "crew/skills/x/SKILL.md"])
 
     def test_missing_gh_is_a_clean_failure(self):
         result = run(SCRIPTS / "board.py", "boards", env={**os.environ, "PATH": ""})
