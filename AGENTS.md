@@ -14,7 +14,7 @@ the adapter.
 | Path | What it is | Hand-edited? |
 | --- | --- | --- |
 | `plugins/<name>/` | Portable plugin source | ✅ yes |
-| `plugins/_shared/skills/<name>/` | Every skill: a plugin lists the ones it ships in `shared_skills`, and the build copies each into it. Only `notes`, `skill-trainer` and `_template` keep skills in their own `skills/` | ✅ yes |
+| `plugins/_shared/skills/<name>/` | Every skill: a plugin lists the ones it ships in `shared_skills`, and the build copies each into it. Only `notes`, `skill-trainer` and `_template` keep skills in their own `skills/`; `apkit validate` warns about any other, and notes a folder git left with only caches | ✅ yes |
 | `plugins/_shared/commands/<name>.md` | A command several plugins share; built into each plugin whose `plugin.json` lists it in `shared_commands`. The plugin must have every skill the command uses | ✅ yes |
 | `targets/*.json` | Declarative harness manifests | ✅ yes |
 | `tools/apkit/` | The build/validate/install CLI | ✅ yes |
