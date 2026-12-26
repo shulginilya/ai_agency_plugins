@@ -6,7 +6,7 @@
     board.py move   --project N --issue 21 [--status "In review"] [--create-column [--after COL]]
                                             set the Status column and confirm it stuck; with
                                             --create-column, add the column first if the board lacks it
-    board.py remove-column --project N --status "In approval"
+    board.py remove-column --project N --status "Blocked"
                                             remove an empty Status column, keeping every other card's column
     board.py branch --issue 21              the branch name for an issue: <number>-<type>-<slug>
 
