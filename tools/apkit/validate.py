@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
-from .model import Plugin
+from .model import SHARED_DIR, Plugin, _holds_only_caches
 
 NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.\-]+)?$")
@@ -48,12 +48,12 @@ KNOWN_HOOK_EVENTS = {
 
 @dataclass
 class Finding:
-    level: str  # "error" | "warning"
+    level: str  # "error" | "warning" | "note" (said, never fails a run)
     where: str
     message: str
 
     def __str__(self) -> str:
-        mark = "ERROR" if self.level == "error" else "warn "
+        mark = {"error": "ERROR", "note": "note "}.get(self.level, "warn ")
         return "%s  %s: %s" % (mark, self.where, self.message)
 
 
@@ -66,6 +66,9 @@ class Report:
 
     def warn(self, where: str, message: str) -> None:
         self.findings.append(Finding("warning", where, message))
+
+    def note(self, where: str, message: str) -> None:
+        self.findings.append(Finding("note", where, message))
 
     @property
     def errors(self) -> List[Finding]:
@@ -186,8 +189,30 @@ def validate_doc(report: Report, plugin: Plugin, doc, kind: str) -> None:
         )
 
 
+# The plugins that keep skills of their own (_template only to show the layout); every other skill lives in
+# plugins/_shared/skills (#315-#317).
+OWN_SKILLS_ALLOWED = {"_template", "notes", "skill-trainer"}
+
+
+def _check_skill_homes(report: Report, plugin: Plugin) -> None:
+    """In a plugins folder with _shared, a skill belongs there; and say which folders git left with only caches."""
+    shared = plugin.root.parent / SHARED_DIR / "skills"
+    own = plugin.root / "skills"
+    if not shared.is_dir() or not own.is_dir():
+        return
+    for folder in sorted(p for p in own.iterdir() if p.is_dir()):
+        where = "%s/skills/%s" % (plugin.name, folder.name)
+        if _holds_only_caches(folder):
+            report.note(where, "holds only caches, left by git where a skill moved away; it can be deleted")
+        elif plugin.name not in OWN_SKILLS_ALLOWED:
+            report.warn(where, "a skill lives in plugins/%s/skills/%s, listed in this plugin's shared_skills "
+                               "(AGENTS.md); only notes, skill-trainer and _template keep their own"
+                        % (SHARED_DIR, folder.name))
+
+
 def validate_plugin(plugin: Plugin, strict: bool = False) -> Report:
     report = Report()
+    _check_skill_homes(report, plugin)
     where = "%s/plugin.json" % plugin.name
     manifest = plugin.manifest
 
