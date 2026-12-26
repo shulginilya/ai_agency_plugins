@@ -130,7 +130,7 @@
         "ref": "dist"
       },
       "description": "Memory that survives across sessions, kept in a hosted Neon (Postgres) database. Facts are proposed and saved only when you ask or confirm, for one role, the project or the crew; search, change, confirm, share, delete, export and import it. Old facts are marked unverified; a cleanup archives or deletes only what you approve. Likely secrets are refused. Use when the user asks to remember, share, archive or forget something, what was saved earlier, to clean up memory, or to set it up.",
-      "version": "0.15.0",
+      "version": "0.15.1",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -176,7 +176,7 @@
         "ref": "dist"
       },
       "description": "Keeps the installed plugins honest against this plugins repo: checks each installed plugin has the source version and files identical to a fresh build, reports it as a table that marks which plugins are crew members, updates the stale ones and installs new ones, from a safe source only (default branch, clean, in sync). Use when asked whether the plugins are up to date or stale, or to update them.",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -198,7 +198,7 @@
         "ref": "dist"
       },
       "description": "A PostgreSQL layer for the agency's Neon database that any plugin can use: one safe connection (TLS, passwords never shown), its own driver, and migrations that give each plugin its own schema. Its registry holds the agency's skills, agents, roles, members and crews, readable through MCP tools and shared as JSON files. Needs no other plugin. Use when the user asks to set up the Postgres layer, load the registry, look something up in it, export or import a crew, or run a plugin's migrations.",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -291,7 +291,7 @@
         "ref": "dist"
       },
       "description": "A code reviewer for TypeScript, React and Node.js: finds what tsc lets through (types that lie at run time, hook and render bugs, React and Next.js performance, async, input and injection bugs on the server, React, Testing Library and Node.js guides as checks, tests that can't fail), runs the repo's typecheck, lint and tests, and reports findings that each carry a failure scenario, with a verdict by fixed rules. Use when asked to review TypeScript, React or Node.js code, a branch or a PR.",
-      "version": "0.20.2",
+      "version": "0.20.3",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -314,7 +314,7 @@
         "ref": "dist"
       },
       "description": "A developer for Node.js, TypeScript, React, Next.js, Vercel and eve: reads the stack and checks first, builds test-first to the best-practice checklists that apply, diagnoses bugs by the stack's bug classes and fixes them test-first, refactors in compiler-checked steps, flags suppressions, and ships it as a ticket and PR. Use when asked to implement, fix, debug, refactor or ship in a Node.js service, a TypeScript library, a React or Next.js app, a Vercel deployment or an eve agent.",
-      "version": "0.11.1",
+      "version": "0.11.2",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
