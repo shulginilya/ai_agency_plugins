@@ -17,7 +17,7 @@
         "ref": "dist"
       },
       "description": "Crew code review: reads every PR the developer ships in a fresh context for correctness, security, performance, accessibility and tests, and posts a review whose findings each carry a failure scenario. Approve moves the ticket to In approval (QA if labelled skip_approval); request changes, back to In progress; a fourth round with issues left stops it in Ready for the Captain. Never pushes code. Use when asked to review a PR or its code, check a diff before QA, or re-review a PR after a fix.",
-      "version": "0.6.0",
+      "version": "0.6.1",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -39,7 +39,7 @@
         "ref": "dist"
       },
       "description": "The crew's workflow, owned by no role: in a GitHub repository with a crew board it points every session at the crew-workflow skill (each step through its crew command, no asking until In approval, stops at In approval, starts QA when the Captain moves a card to QA, stops at Ready for Merge, moves merged tickets to Done); in one without, the session offers to create the board. Also creates crew boards. Use when asked to do, work or ship a ticket, pick up the next issue, or create a project board.",
-      "version": "0.19.0",
+      "version": "0.19.1",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -61,7 +61,7 @@
         "ref": "dist"
       },
       "description": "UI and UX for the crew: writes the design spec a developer builds and tests against (flow, every screen state, layout, copy, accessibility) and reviews existing UI for usability, WCAG 2.2 AA and consistency with the project's own tokens. Use when asked to design or spec a screen or flow, review UX or UI, check accessibility or contrast, or make an interface consistent.",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -84,7 +84,7 @@
         "ref": "dist"
       },
       "description": "The development loop end to end, test-first: implement a feature in red-green-refactor slices, refactor without changing behaviour, diagnose a bug to its proved root cause, fix it with the failing test first, bisect a regression to its commit, run the repo's checks, ship it as a ticket, branch and PR, and, when asked, rebase a PR to clear its conflicts. Use when asked to implement, refactor, debug, fix a failing or flaky test, find what broke, open a PR, or resolve its merge conflicts.",
-      "version": "0.14.0",
+      "version": "0.14.1",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -107,7 +107,7 @@
         "ref": "dist"
       },
       "description": "CI/CD for the crew: sets up GitHub Actions that run a repo's own checks and triages failing runs to a cause and an owner. PR review links (previews) are paused for now. Never handles secret values. Use when asked to set up CI or CI/CD, fix a workflow, or find why CI is red.",
-      "version": "0.3.2",
+      "version": "0.3.3",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -153,7 +153,7 @@
         "ref": "dist"
       },
       "description": "Keeps running notes on many topics organized in plain Markdown: captures as you go, regroups each topic into In progress, TODO, Done and Notes without losing a line, shows what is open, and turns TODO, in-progress and inline \"text\"(todo|wip|done) markers into GitHub tickets, with \"text\"(outcome) as acceptance criteria, assigned to you on your default board or one named per item. Use when asked to note something, organize notes, list open TODOs, or file notes as tickets.",
-      "version": "0.4.4",
+      "version": "0.4.5",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -222,7 +222,7 @@
         "ref": "dist"
       },
       "description": "Quality assurance for the crew: turns a ticket's acceptance criteria into a test plan before work starts, verifies a change in the QA column against every criterion with evidence, on its PR's head commit run locally, gives an accept or reject verdict and moves the ticket to Ready for Merge or back to In progress, and files reproducible bug tickets labelled \"QA testing\". Use when asked to test, QA or verify a change, check acceptance criteria, write test cases or a test plan, or report a bug.",
-      "version": "0.9.0",
+      "version": "0.9.1",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -244,7 +244,7 @@
         "ref": "dist"
       },
       "description": "Backlog refinement and sprint planning against GitHub Issues. Turns raw requests into ready stories with acceptance criteria and a size, splits the ones that are too big, and builds a sprint plan with one goal and a realistic capacity. Use when asked to refine or groom a backlog, write a user story, add acceptance criteria, estimate work, or plan the next sprint.",
-      "version": "0.6.0",
+      "version": "0.6.1",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -291,7 +291,7 @@
         "ref": "dist"
       },
       "description": "A code reviewer for TypeScript, React and Node.js: finds what tsc lets through (types that lie at run time, hook and render bugs, React and Next.js performance, async, input and injection bugs on the server, React, Testing Library and Node.js guides as checks, tests that can't fail), runs the repo's typecheck, lint and tests, and reports findings that each carry a failure scenario, with a verdict by fixed rules. Use when asked to review TypeScript, React or Node.js code, a branch or a PR.",
-      "version": "0.20.1",
+      "version": "0.20.2",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
@@ -314,7 +314,7 @@
         "ref": "dist"
       },
       "description": "A developer for Node.js, TypeScript, React, Next.js, Vercel and eve: reads the stack and checks first, builds test-first to the best-practice checklists that apply, diagnoses bugs by the stack's bug classes and fixes them test-first, refactors in compiler-checked steps, flags suppressions, and ships it as a ticket and PR. Use when asked to implement, fix, debug, refactor or ship in a Node.js service, a TypeScript library, a React or Next.js app, a Vercel deployment or an eve agent.",
-      "version": "0.11.0",
+      "version": "0.11.1",
       "author": {
         "name": "Ilya Shulgin",
         "email": "ishulgin8@gmail.com"
