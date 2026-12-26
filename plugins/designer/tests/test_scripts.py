@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-SCRIPTS = PLUGIN / "skills" / "ux-review" / "scripts"
+SCRIPTS = PLUGIN.parent / "_shared" / "skills" / "ux-review" / "scripts"
 CONTRAST = SCRIPTS / "contrast.py"
 INVENTORY = SCRIPTS / "ui_inventory.py"
 

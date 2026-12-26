@@ -15,7 +15,7 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parent.parent
 SHARED = PLUGIN.parent / "_shared"  # the skills and commands every developer plugin shares
 VERIFY = SHARED / "skills" / "repo-checks" / "scripts" / "verify.py"
-CALLERS = PLUGIN / "skills" / "safe-refactoring" / "scripts" / "callers.py"
+CALLERS = PLUGIN.parent / "_shared" / "skills" / "safe-refactoring" / "scripts" / "callers.py"
 DEV_CONTEXT = PLUGIN / "scripts" / "dev_context.py"
 MCP_SERVER = PLUGIN / "mcp" / "server.py"
 SHIP_CHECK = SHARED / "skills" / "ship-change" / "scripts" / "ship_check.py"

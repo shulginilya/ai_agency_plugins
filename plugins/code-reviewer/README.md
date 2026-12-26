@@ -71,7 +71,7 @@ Each pass loads its checklist only when the diff touches that area.
 
 ```bash
 python plugins/_shared/skills/review-rounds/scripts/pr_scope.py --pr 87
-python plugins/code-reviewer/skills/pr-review/scripts/review_report.py findings.json --commit abc1234
+python plugins/_shared/skills/pr-review/scripts/review_report.py findings.json --commit abc1234
 python -m tools.apkit test --plugin code-reviewer
 ```
 

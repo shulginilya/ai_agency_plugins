@@ -4,7 +4,7 @@ description: Creates, edits, closes and deletes GitHub issues, creates a whole b
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.3.0"
+  version: "0.3.1"
 ---
 
 # Ticket management
@@ -69,8 +69,8 @@ Write the body to a file and run `create`.
 ## Create a backlog
 
 1. Draft every story first. When scrum-master is installed, its
-   `backlog-refinement` skill owns the story format and its `story-splitter`
-   agent owns splitting an epic.
+   backlog-refinement skill owns the story format and its `story-splitter`
+   agent owns splitting an epic (an optional plugin, so not a skill this one needs).
 2. Write the plan file:
    ```json
    {"issues": [

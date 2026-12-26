@@ -978,7 +978,7 @@ class CommandTest(unittest.TestCase):
         docs = {"address-review": self.text("address-review"),
                 "ship-change": (SHARED / "skills" / "ship-change" / "SKILL.md").read_text(encoding="utf-8"),
                 "qa verify": (root / "qa" / "commands" / "verify.md").read_text(encoding="utf-8"),
-                "acceptance-testing": (root / "qa" / "skills" / "acceptance-testing" / "SKILL.md").read_text(
+                "acceptance-testing": (root / "_shared" / "skills" / "acceptance-testing" / "SKILL.md").read_text(
                     encoding="utf-8")}
         for name, text in docs.items():
             with self.subTest(doc=name):

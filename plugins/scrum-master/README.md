@@ -39,14 +39,14 @@ with a sentence explaining which, and `--from-json` accepts a pasted
 
 ```bash
 # what is not ready to plan
-python plugins/scrum-master/skills/backlog-refinement/scripts/backlog.py --not-ready
+python plugins/_shared/skills/backlog-refinement/scripts/backlog.py --not-ready
 
 # check one story
 gh issue view 42 --json body --jq .body \
-  | python plugins/scrum-master/skills/backlog-refinement/scripts/ready.py --title "Partial refunds"
+  | python plugins/_shared/skills/backlog-refinement/scripts/ready.py --title "Partial refunds"
 
 # how much fits
-python plugins/scrum-master/skills/sprint-planning/scripts/capacity.py \
+python plugins/_shared/skills/sprint-planning/scripts/capacity.py \
   --people 4 --days 10 --absence "ilya:3" --velocity 21,25,19
 
 # talk to the MCP server directly

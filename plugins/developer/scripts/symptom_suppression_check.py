@@ -17,7 +17,12 @@ import json
 import sys
 from pathlib import Path
 
-SKILL_SCRIPTS = Path(__file__).resolve().parent.parent / "skills" / "root-cause-analysis" / "scripts"
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+# beside this plugin's skills once built, in _shared in the source
+SKILL_SCRIPTS = next((d for d in (PLUGIN_ROOT / "skills" / "root-cause-analysis" / "scripts",
+                                  PLUGIN_ROOT.parent / "_shared" / "skills" / "root-cause-analysis" / "scripts")
+                      if (d / "suppression.py").is_file()),
+                     PLUGIN_ROOT / "skills" / "root-cause-analysis" / "scripts")
 if str(SKILL_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SKILL_SCRIPTS))
 
