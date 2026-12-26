@@ -385,6 +385,16 @@ class BoardTest(unittest.TestCase):
              mock.patch.object(board, "graphql", side_effect=AssertionError("no write")):
             self.assertEqual(board.main(["remove-column", "--project", "1", "--status", "QA"]), 2)
 
+    def test_the_remove_column_example_names_a_column_the_crew_can_still_have(self):
+        """#327: In approval left the lifecycle (#323) and board #1 (#324)."""
+        example = 'remove-column --project N --status "Blocked"'
+        for text in (board.__doc__, (SKILL / "SKILL.md").read_text(encoding="utf-8")):
+            self.assertIn(example, text)
+            self.assertNotIn("In approval", text)
+        live = [p for p in (ROOT / "plugins").rglob("*") if p.is_file() and "tests" not in p.parts
+                and "__pycache__" not in p.parts and "In approval" in p.read_text(encoding="utf-8", errors="ignore")]
+        self.assertEqual(live, [])
+
     def test_missing_gh_is_a_clean_failure(self):
         result = run(SCRIPTS / "board.py", "boards", env={**os.environ, "PATH": ""})
         self.assertEqual(result.returncode, 1)

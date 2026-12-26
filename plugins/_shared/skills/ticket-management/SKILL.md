@@ -4,7 +4,7 @@ description: Creates, edits, closes and deletes GitHub issues, creates a whole b
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.4.0"
+  version: "0.4.1"
 ---
 
 # Ticket management
@@ -26,7 +26,7 @@ python scripts/board.py where --issue I                         # boards the iss
 python scripts/board.py move --project N --issue I --status S   # change column, confirm it held
 python scripts/board.py move --project N --issue I --status "Ready for Merge" --create-column [--after "In review"]
                                                                # add the column first if the board lacks it
-python scripts/board.py remove-column --project N --status "In approval"   # remove an empty column
+python scripts/board.py remove-column --project N --status "Blocked"   # remove an empty column
 ```
 
 ## Who decides
