@@ -4,7 +4,7 @@ description: Creates, edits, closes and deletes GitHub issues, creates a whole b
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.3.1"
+  version: "0.4.0"
 ---
 
 # Ticket management
@@ -26,6 +26,7 @@ python scripts/board.py where --issue I                         # boards the iss
 python scripts/board.py move --project N --issue I --status S   # change column, confirm it held
 python scripts/board.py move --project N --issue I --status "Ready for Merge" --create-column [--after "In review"]
                                                                # add the column first if the board lacks it
+python scripts/board.py remove-column --project N --status "In approval"   # remove an empty column
 ```
 
 ## Who decides
@@ -123,6 +124,12 @@ GitHub only adds a column by rewriting all of them, so every existing column is
 sent back with its id, and every card's column is compared before and after.
 If any card changed column, it exits 1 and names them; report it. Use it only
 where your plugin's rules allow adding a column (QA's Ready for Merge).
+
+`remove-column` takes a column off the board the same way: the exact name
+(case and spaces aside), every other column sent back with its id, and every
+card's column compared before and after. It exits 2 and changes nothing while
+any card is in that column, since GitHub would drop those cards' Status: move
+them out first. Remove a column only when the user names it.
 
 ## Reporting
 

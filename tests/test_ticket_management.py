@@ -331,6 +331,60 @@ class BoardTest(unittest.TestCase):
         self.assertIn("1 card(s) changed column", str(caught.exception))
         self.assertIn('id:"3",name:"In review"', gql.call_args[0][0])
 
+    # --- remove-column (#324) ---
+
+    def _remove(self, before, after, cards):
+        projects = iter([{"id": "P", "title": "Board", "field": {"id": "F", "options": o}} for o in (before, after)])
+        reads = iter(cards)
+        with mock.patch.object(board, "project", lambda o, n: next(projects)), \
+             mock.patch.object(board, "card_columns", lambda p: next(reads)), \
+             mock.patch.object(board, "graphql", return_value={}) as gql:
+            try:
+                return board.remove_column("me", 1, "in REVIEW"), gql
+            except board.BoardError as exc:
+                return exc, gql
+
+    def test_without_column_keeps_every_other_column_with_its_id(self):
+        self.assertEqual([(o["id"], o["name"]) for o in board.without_column(self.OPTIONS, " in review ")],
+                         [("1", "Backlog"), ("2", "In progress"), ("4", "Done")])
+        with self.assertRaises(board.InputError):
+            board.without_column(self.OPTIONS, "review")  # exact name only, never a substring
+
+    def test_removing_an_empty_column_sends_the_rest_back_and_checks_no_card_moved(self):
+        after = [o for o in self.OPTIONS if o["id"] != "3"]
+        result, gql = self._remove(self.OPTIONS, after, [{"a": "Backlog", "b": "Done"}, {"a": "Backlog", "b": "Done"}])
+        self.assertEqual(result["removed"], "In review")
+        self.assertEqual(result["columns"], ["Backlog", "In progress", "Done"])
+        sent = gql.call_args[0][0]
+        self.assertIn('id:"1",name:"Backlog"', sent)
+        self.assertIn('id:"4",name:"Done"', sent)
+        self.assertNotIn("In review", sent)
+
+    def test_a_card_in_the_column_refuses_and_changes_nothing(self):
+        exc, gql = self._remove(self.OPTIONS, self.OPTIONS, [{"a": "In review", "b": "Done"}])
+        self.assertIsInstance(exc, board.InputError)
+        self.assertIn("1 card(s) are in 'In review'", str(exc))
+        gql.assert_not_called()
+
+    def test_a_card_that_changed_column_fails_loudly(self):
+        after = [o for o in self.OPTIONS if o["id"] != "3"]
+        exc, _ = self._remove(self.OPTIONS, after, [{"a": "Backlog", "b": "Done"}, {"a": None, "b": "Done"}])
+        self.assertIsInstance(exc, board.BoardError)
+        self.assertIn("1 card(s) changed column", str(exc))
+
+    def test_a_column_that_reads_back_wrong_fails(self):
+        exc, _ = self._remove(self.OPTIONS, self.OPTIONS, [{"a": "Done"}, {"a": "Done"}])
+        self.assertIsInstance(exc, board.BoardError)
+        self.assertIn("read back as", str(exc))
+
+    def test_an_unknown_column_is_an_input_error_and_the_cli_is_wired(self):
+        with mock.patch.object(board, "current_repo", return_value={"owner": "me", "name": "app"}), \
+             mock.patch.object(board, "project", return_value={"id": "P", "title": "Board",
+                                                                "field": {"id": "F", "options": self.OPTIONS}}), \
+             mock.patch.object(board, "card_columns", return_value={}), \
+             mock.patch.object(board, "graphql", side_effect=AssertionError("no write")):
+            self.assertEqual(board.main(["remove-column", "--project", "1", "--status", "QA"]), 2)
+
     def test_missing_gh_is_a_clean_failure(self):
         result = run(SCRIPTS / "board.py", "boards", env={**os.environ, "PATH": ""})
         self.assertEqual(result.returncode, 1)
