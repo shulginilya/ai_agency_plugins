@@ -31,6 +31,16 @@ def write(path: Path, text: str) -> Path:
     return path
 
 
+def isolated(parent, tmp: Path) -> dict:
+    """The environment the scripts run in: no connection string and no config folder of the user's, so nothing
+    here can reach a real database. memconfig and envfile read XDG_CONFIG_HOME and XDG_DATA_HOME before HOME."""
+    env = {k: v for k, v in parent.items() if not k.startswith(("AI_AGENCY", "CLAUDE", "XDG_"))}
+    home = tmp / "home"
+    env.update(HOME=str(home), USERPROFILE=str(home), XDG_CONFIG_HOME=str(home / "config"),
+               XDG_DATA_HOME=str(home / "data"), CLAUDE_PROJECT_DIR=str(tmp / "project"))
+    return env
+
+
 class MovedDataSkillsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -48,12 +58,8 @@ class MovedDataSkillsTest(unittest.TestCase):
             shutil.copytree(ROOT / "plugins" / name, plugins / name, ignore=ignore)
             write(plugins / name / "skills" / skill / "scripts" / "__pycache__" / "x.pyc", "")
             cls.roots[name] = {"built": built, "source after a pull": plugins / name}
-        # no connection string anywhere: nothing here may reach a real database
-        home = tmp / "home"
-        home.mkdir()
-        cls.env = {k: v for k, v in os.environ.items() if not k.startswith(("AI_AGENCY", "CLAUDE"))}
-        cls.env.update(HOME=str(home), USERPROFILE=str(home), CLAUDE_PROJECT_DIR=str(tmp / "project"))
         (tmp / "project").mkdir()
+        cls.env = isolated(os.environ, tmp)
 
     def test_each_server_starts_and_lists_its_tools(self):
         sent = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n"
@@ -77,6 +83,19 @@ class MovedDataSkillsTest(unittest.TestCase):
                 # with its scripts loaded and no connection string, it names the setup step; without them it
                 # can only say "unexpected RuntimeError"
                 self.assertIn("setup has not run", done.stdout)
+
+    def test_a_users_config_folders_are_never_read(self):
+        """A machine that exports XDG_CONFIG_HOME, with plugins installed and memory set up, keeps its database."""
+        tmp = Path(self._tmp.name) / "user"
+        repo = tmp / "repo"
+        write(repo / ".env", "AI_AGENCY_MEMORY_URI=postgresql://u:p@127.0.0.1:9/unreachable\n")
+        write(tmp / "config" / "ai-agency" / "plugins-repo.json", json.dumps({"root": str(repo)}))
+        parent = dict(os.environ, XDG_CONFIG_HOME=str(tmp / "config"), XDG_DATA_HOME=str(tmp / "data"))
+        env = isolated(parent, Path(self._tmp.name))
+        event = json.dumps({"cwd": str(Path(self._tmp.name) / "project")})
+        done = subprocess.run([sys.executable, str(self.roots["memory"]["built"] / "scripts" / "session_index.py")],
+                              input=event, capture_output=True, text=True, check=False, env=env, timeout=60)
+        self.assertIn("setup has not run", done.stdout)
 
 
 if __name__ == "__main__":
