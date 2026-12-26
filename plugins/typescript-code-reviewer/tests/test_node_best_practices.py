@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
+import json
 import re
 import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-REVIEW = PLUGIN / "skills" / "typescript-review"
+REVIEW = PLUGIN.parent / "_shared" / "skills" / "typescript-review"
 SKILL = REVIEW / "SKILL.md"
 REFERENCE = REVIEW / "references" / "node-best-practices.md"
 NODE = REVIEW / "references" / "node.md"
@@ -73,12 +74,15 @@ def cited(text: str) -> set:
 class CleanupTests(unittest.TestCase):
     def test_the_standalone_skill_is_gone_and_the_plugin_has_one_skill(self):
         self.assertFalse((PLUGIN / "skills" / "node-best-practices").exists())
-        self.assertEqual(sorted(p.name for p in (PLUGIN / "skills").iterdir() if p.is_dir()), ["typescript-review"])
+        self.assertFalse((PLUGIN.parent / "_shared" / "skills" / "node-best-practices").exists())
+        listed = json.loads(read(PLUGIN / "plugin.json"))["shared_skills"]
+        self.assertEqual([s for s in listed if s.startswith(("typescript-", "node-"))], ["typescript-review"])
 
     def test_nothing_points_at_the_old_skill(self):
         scanned = set()
-        for path in PLUGIN.rglob("*"):
-            rel = path.relative_to(PLUGIN)  # only the plugin's own tests/ is skipped, wherever the repo lives
+        paths = [(p, p.relative_to(PLUGIN)) for p in PLUGIN.rglob("*")]
+        paths += [(p, Path("skills/typescript-review") / p.relative_to(REVIEW)) for p in REVIEW.rglob("*")]
+        for path, rel in paths:  # only the plugin's own tests/ is skipped, wherever the repo lives
             if not path.is_file() or path.suffix not in (".md", ".json") or rel.parts[0] == "tests":
                 continue
             scanned.add(rel.as_posix())

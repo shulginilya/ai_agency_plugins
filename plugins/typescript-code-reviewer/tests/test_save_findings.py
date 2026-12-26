@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-REVIEW = PLUGIN / "skills" / "typescript-review"
+REVIEW = PLUGIN.parent / "_shared" / "skills" / "typescript-review"
 REPORT = REVIEW / "scripts" / "review_report.py"
 ENV = "TS_REVIEW_SAVE_DIR"
 DEFAULT_DIR = "~/Documents/code_reviews"

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-REVIEW = PLUGIN / "skills" / "typescript-review"
+REVIEW = PLUGIN.parent / "_shared" / "skills" / "typescript-review"
 REACT = REVIEW / "references" / "react.md"
 SOURCE = "https://github.com/vercel-labs/agent-skills/tree/main/skills/react-best-practices"
 RULE_URL = "https://github.com/vercel-labs/agent-skills/blob/main/skills/react-best-practices/rules/"

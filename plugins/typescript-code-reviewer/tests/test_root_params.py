@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-REACT = PLUGIN / "skills" / "typescript-review" / "references" / "react.md"
+REACT = PLUGIN.parent / "_shared" / "skills" / "typescript-review" / "references" / "react.md"
 README = PLUGIN / "README.md"
 DOC = "https://nextjs.org/docs/app/api-reference/functions/next-root-params"
 POST = "https://nextjs.org/blog/next-16-3"

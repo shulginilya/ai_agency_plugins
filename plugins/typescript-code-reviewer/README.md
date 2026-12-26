@@ -163,8 +163,8 @@ command still pre-approves writing files, for its findings and report. The
 ## Try it
 
 ```bash
-python plugins/typescript-code-reviewer/skills/typescript-review/scripts/ts_scope.py --base origin/main
-python plugins/typescript-code-reviewer/skills/typescript-review/scripts/review_report.py findings.json --commit abc1234
+python plugins/_shared/skills/typescript-review/scripts/ts_scope.py --base origin/main
+python plugins/_shared/skills/typescript-review/scripts/review_report.py findings.json --commit abc1234
 python -m tools.apkit test --plugin typescript-code-reviewer
 ```
 

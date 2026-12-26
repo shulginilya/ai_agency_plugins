@@ -1,4 +1,4 @@
-"""The scrum-master and developer servers and developer's suppression hook find the skills moved to _shared (#315).
+"""The servers and hooks find the skills moved to _shared: scrum-master's and developer's (#315), typescript-developer's (#316).
 
 Each runs from a plugin built alone (no ../_shared beside it) and from the source as git leaves it after an
 update: the moved skill's old folder still there, holding only caches.
@@ -87,6 +87,40 @@ class MovedRoleSkillsTest(unittest.TestCase):
                 done = subprocess.run([sys.executable, str(root / "scripts" / "symptom_suppression_check.py")],
                                       input=event, capture_output=True, text=True, check=False)
                 self.assertIn("developer: a.py now contains", done.stdout, done.stderr)
+
+
+class MovedTypeScriptSkillsTest(unittest.TestCase):
+    """typescript-developer's suppression hook reads typescript-debugging's patterns, wherever the skill lives (#316)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._tmp.cleanup)
+        tmp = Path(cls._tmp.name)
+        target = load_targets(ROOT / "targets", ["claude-code"])[0]
+        built = build(load_plugin(ROOT / "plugins" / "typescript-developer"), target, tmp / "built").root
+        plugins = tmp / "source" / "plugins"
+        ignore = shutil.ignore_patterns("__pycache__")
+        shutil.copytree(ROOT / "plugins" / "_shared", plugins / "_shared", ignore=ignore)
+        shutil.copytree(ROOT / "plugins" / "typescript-developer", plugins / "typescript-developer", ignore=ignore)
+        for skill in ("typescript-debugging", "typescript-development", "typescript-refactoring"):
+            write(plugins / "typescript-developer" / "skills" / skill / "scripts" / "__pycache__" / "x.pyc", "")
+        cls.roots = {"built": built, "source after a pull": plugins / "typescript-developer"}
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_the_suppression_hook_still_warns(self):
+        repo = Path(self._tmp.name) / "repo"
+        code = write(repo / "a.ts", "const x = y;\n")
+        for args in (("init", "-q"), ("add", "."), ("-c", "user.email=t@example.com", "-c", "user.name=T",
+                                                   "-c", "commit.gpgsign=false", "commit", "-q", "-m", "first")):
+            subprocess.run(["git", *args], cwd=repo, check=True)
+        write(code, "const x = y as any;\n")
+        event = json.dumps({"tool_name": "Edit", "tool_input": {"file_path": str(code)}})
+        for where, root in self.roots.items():
+            with self.subTest(where=where):
+                done = subprocess.run([sys.executable, str(root / "scripts" / "suppression_check.py")],
+                                      input=event, capture_output=True, text=True, check=False)
+                self.assertIn("typescript-developer: this edit added to a.ts", done.stdout, done.stderr)
 
 
 if __name__ == "__main__":

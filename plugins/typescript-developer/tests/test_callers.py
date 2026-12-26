@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-CALLERS = PLUGIN / "skills" / "typescript-refactoring" / "scripts" / "callers.py"
+CALLERS = PLUGIN.parent / "_shared" / "skills" / "typescript-refactoring" / "scripts" / "callers.py"
 
 FILES = {
     "src/cart.ts": "export function total(items: number[]) {\n  return items.reduce((a, b) => a + b, 0);\n}\n",

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
-REVIEW = PLUGIN / "skills" / "typescript-review"
+REVIEW = PLUGIN.parent / "_shared" / "skills" / "typescript-review"
 REACT = REVIEW / "references" / "react.md"
 NODE = REVIEW / "references" / "node.md"
 SKILL = REVIEW / "SKILL.md"
