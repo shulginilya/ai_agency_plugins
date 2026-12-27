@@ -1,10 +1,10 @@
 ---
 name: registry
-description: The agency's registry of skills, agents, roles, members and crews in the Postgres schema registry - its tables (one per kind and one per link, all with foreign keys), the draft 2020-12 JSON Schemas each record must match, and a check that names every invalid field, a seed that loads them all from the ai_agency_plugins repository, a read-only script and MCP tools that list them or get one, and an export to a JSON file that another registry can import. Use when asked which skills, agents, roles, members or crews the registry holds or where they are kept, who fills a role, to load or refresh the registry from the repository, to export, share or import a crew, member, role, skill or agent, to check a record against its schema, or when the registry tables need to be created.
+description: The agency's registry of skills, agents, roles, members and crews in the Postgres schema registry - its tables (one per kind and one per link, all with foreign keys), the draft 2020-12 JSON Schemas each record must match, and a check that names every invalid field, a seed that loads them all from the ai_agency_plugins repository, every plugin's built files published as versioned releases that can be listed, read and searched, a read-only script and MCP tools that list them or get one, and an export to a JSON file that another registry can import. Use when asked which skills, agents, roles, members or crews the registry holds or where they are kept, to read or search a published skill, command or agent or see a plugin's releases, who fills a role, to load or refresh the registry from the repository, to export, share or import a crew, member, role, skill or agent, to check a record against its schema, or when the registry tables need to be created.
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.6.0"
+  version: "0.7.0"
 ---
 
 # Registry
@@ -64,6 +64,15 @@ nothing is written. The write is one transaction: only new and changed records a
 second run reports 0 inserted and 0 updated. A record the repository no longer has is reported and
 kept. Never delete one unless the user asks for that.
 
+Then it publishes **releases**: a fresh Claude Code build of every plugin (what `apkit install`
+places), made from the commit's own files (`git archive`, so nothing ignored or uncommitted is ever
+stored), each file whole with its SHA-256 and executable bit, plus where an install puts it.
+Git stays where plugins are written and reviewed: releases come only from the default branch, with
+nothing uncommitted under `plugins/`, `targets/` or `tools/`, and neither ahead of nor behind origin. From any
+other checkout the records still load and the seed says why no release was published. A plugin gets
+a new release only when its files differ from its newest one; older releases are kept and readable.
+Records and releases are one transaction, so a failure writes nothing.
+
 ## Read
 
 ```bash
@@ -75,6 +84,19 @@ Prefer the plugin's MCP tools `list` and `get` when they are available: they giv
 Both answer `{"api_version": 1, "type": ..., "items": [...]}` or `{..., "item": {...}}`. `get crew`
 also carries the full `roles` and `members` on the crew and their `skills` and `agents`. The plugin's README has
 the whole contract. From Python, use `store.list_records(kind)` and `store.get_record(kind, name)`.
+
+Releases, with the MCP tools `releases`, `files`, `file` and `search` giving the same:
+
+```bash
+python scripts/registry.py releases [<plugin>]                    # newest first, with version and commit
+python scripts/registry.py files <plugin> [--release ID]          # path, sha256, bytes, executable
+python scripts/registry.py file <plugin> <path> [--release ID]    # e.g. skills/<skill>/SKILL.md, as text
+python scripts/registry.py search <phrase> [--plugin P]           # files of the newest releases, first 50
+```
+
+Each reads a plugin's newest release unless `--release` names one. `search` matches any case and gives
+up to three matching lines per file; `"truncated": true` means there were more than 50 files. A phrase
+is one line: one with a line break is refused.
 
 - Exit 1, or a tool error: report the message as it is. An unknown type or name is an error, never
   an empty answer. `items: []` means the registry holds none yet: `/postgres:seed` fills it.

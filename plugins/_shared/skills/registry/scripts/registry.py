@@ -4,8 +4,12 @@
     registry.py list <skill|agent|role|member|crew>            every record of a type, as JSON
     registry.py get <skill|agent|role|member|crew> <name>      one record; a crew with its roles, members, skills and agents
     registry.py check <skill|agent|role|member|crew> <file>    check a record file against its schema
+    registry.py releases [<plugin>]                            every published release, newest first
+    registry.py files <plugin> [--release ID]                  a release's files (the plugin's newest by default)
+    registry.py file <plugin> <path> [--release ID]            one file of a release, as text
+    registry.py search <phrase> [--plugin P]                   the files of the newest releases that contain it
 
-list and get read the database and change nothing (store.py has the contract): exit 0 with JSON on
+list, get and the release reads read the database and change nothing (store.py has the contract): exit 0 with JSON on
 stdout, or exit 1 with the reason on stderr. check exits 0 when the record is valid, and 1 with each
 problem's field path (e.g. "/roles/0/member: required") when it is not. The schemas are plain draft 2020-12 files in ../schemas, so any JSON
 Schema tool can use them too. The tables they describe live in the Postgres schema `registry`
@@ -103,10 +107,16 @@ def printable(text: str) -> str:
     return text.encode(encoding, "backslashreplace").decode(encoding)
 
 
-def _read(kind: Optional[str], name: Optional[str], command: str) -> int:
-    import store  # here, not above: it imports this module
+def _read(args: argparse.Namespace) -> int:
+    import releases  # here, not above: they import this module
+    import store
+    readers = {"list": lambda: store.list_records(args.kind), "get": lambda: store.get_record(args.kind, args.name),
+               "releases": lambda: releases.list_releases(args.plugin),
+               "files": lambda: releases.release_files(args.plugin, args.release),
+               "file": lambda: releases.file_text(args.plugin, args.path, args.release),
+               "search": lambda: releases.search(args.phrase, args.plugin)}
     try:
-        found = store.list_records(kind) if command == "list" else store.get_record(kind, name)
+        found = readers[args.command]()
     except store.Refused as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -128,9 +138,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         reader.add_argument("kind", metavar="type", nargs="?", help="one of %s" % ", ".join(KINDS))
         if name == "get":
             reader.add_argument("name", nargs="?", help="the record's exact name")
+    sub.add_parser("releases", help="print every published release").add_argument("plugin", nargs="?")
+    for name, about in (("files", "print a release's files"), ("file", "print one file of a release")):
+        reader = sub.add_parser(name, help=about)
+        reader.add_argument("plugin")
+        if name == "file":
+            reader.add_argument("path", help="its path in the release, e.g. skills/<skill>/SKILL.md")
+        reader.add_argument("--release", type=int, help="a release id from `releases` (default: the newest)")
+    finder = sub.add_parser("search", help="find the files of the newest releases that contain a phrase")
+    finder.add_argument("phrase")
+    finder.add_argument("--plugin", help="only this plugin's files")
     args = parser.parse_args(argv)
     if args.command != "check":
-        return _read(args.kind, getattr(args, "name", None), args.command)
+        return _read(args)
     try:
         record = json.loads(args.file.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError) as exc:  # RecursionError: nested past what Python reads

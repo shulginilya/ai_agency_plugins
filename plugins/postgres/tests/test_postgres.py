@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture_repo as fixture  # noqa: E402
 sys.path.insert(0, str(ROOT / "plugins" / "_shared" / "skills" / "registry" / "scripts"))
 import registry  # noqa: E402
+import releases  # noqa: E402
 import seed  # noqa: E402
 import store  # noqa: E402
 import transfer  # noqa: E402
@@ -172,8 +173,8 @@ class LayerTests(unittest.TestCase):
 
 
 REGISTRY = ROOT / "plugins" / "_shared" / "skills" / "registry" / "migrations"
-REGISTRY_TABLES = ["agent", "crew", "crew_member", "crew_role", "member", "member_agent", "member_skill", "role",
-                   "role_agent", "role_skill", "schema_migrations", "skill"]
+REGISTRY_TABLES = ["agent", "crew", "crew_member", "crew_role", "member", "member_agent", "member_skill", "release",
+                   "release_file", "role", "role_agent", "role_skill", "schema_migrations", "skill"]
 
 
 @unittest.skipIf(REASON is not None, "database tests skipped: %s" % REASON)
@@ -209,7 +210,8 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(links, [("crew_member", "crew"), ("crew_member", "member"), ("crew_member", "role"),
                                  ("crew_role", "crew"), ("crew_role", "role"), ("member", "role"),
                                  ("member_agent", "agent"), ("member_agent", "member"),
-                                 ("member_skill", "member"), ("member_skill", "skill"), ("role_agent", "agent"),
+                                 ("member_skill", "member"), ("member_skill", "skill"), ("release_file", "release"),
+                                 ("role_agent", "agent"),
                                  ("role_agent", "role"), ("role_skill", "role"), ("role_skill", "skill")])
 
     def test_a_link_to_a_missing_record_is_refused_and_one_to_existing_records_is_kept(self):
@@ -1026,6 +1028,215 @@ class TransferTests(unittest.TestCase):
             done = self.transfer(*args)
             self.assertEqual((done.returncode, done.stderr), (1, ""))
             self.assertNotIn(SECRET, done.stdout)
+
+
+def run_git(cwd, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@example.com", GIT_CONFIG_NOSYSTEM="1")
+    done = subprocess.run(["git", "-c", "init.defaultBranch=main", *args], cwd=str(cwd), capture_output=True,
+                          text=True, env=env)
+    if done.returncode != 0:
+        raise AssertionError("git %s: %s" % (" ".join(args), done.stderr))
+    return done.stdout.strip()
+
+
+def published_copy(into: Path) -> Path:
+    """This repository's plugins, targets and tools, committed on main and pushed to an origin: what a seed
+    publishes releases from."""
+    repo = into / "plugins-repo"
+    listed = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z", "--", *releases.BUILD_READS],
+                            cwd=str(ROOT), capture_output=True, text=True, check=True).stdout
+    for rel in [".gitignore", *filter(None, listed.split("\0"))]:
+        source = ROOT / rel
+        if source.is_file():
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(source), str(repo / rel))
+    run_git(into, "init", "-q", str(repo))
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-q", "-m", "plugins")
+    run_git(into, "clone", "-q", "--bare", str(repo), str(into / "origin.git"))
+    run_git(repo, "remote", "add", "origin", str(into / "origin.git"))
+    run_git(repo, "fetch", "-q", "origin")
+    run_git(repo, "branch", "-q", "--set-upstream-to", "origin/main")
+    run_git(repo, "remote", "set-head", "origin", "main")
+    return repo
+
+
+@unittest.skipIf(REASON is not None, "database tests skipped: %s" % REASON)
+@unittest.skipIf(shutil.which("git") is None, "git is not installed")
+class ReleaseTests(unittest.TestCase):
+    """Every plugin's built files published by the seed, and read back (#331)."""
+
+    migrate = RegistryTests.migrate
+    seed = SeedTests.seed
+    seeded = SeedTests.seeded
+    script = ReadTests.script
+    tool = ReadTests.tool
+
+    def setUp(self):
+        LayerTests.setUp(self)
+        self.assertEqual(self.migrate().returncode, 0)
+        self.repo = published_copy(self.folder.parent)
+
+    def rows(self, sql, args=()):
+        return self.db.execute(sql, args).fetchall()
+
+    def read(self, *args, **arguments):
+        """What the script prints, which the MCP tool must give too."""
+        done = self.script(*args)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        data = json.loads(done.stdout)
+        is_error, text = self.tool(args[0], **arguments)
+        self.assertFalse(is_error, text)
+        self.assertEqual(json.loads(text), data)
+        self.assertEqual(data["api_version"], 1)
+        return data
+
+    def stored_files(self, release_id):
+        return {path: releases.File(bytes(content), executable) for path, content, executable in self.rows(
+            "SELECT path, content, executable FROM registry.release_file WHERE release = %s", (release_id,))}
+
+    def commit_change(self, rel, text):
+        (self.repo / rel).write_text(text, encoding="utf-8")
+        run_git(self.repo, "commit", "-q", "-am", "change")
+        run_git(self.repo, "push", "-q", "origin", "main")
+
+    def test_a_seed_publishes_every_plugin_byte_for_byte_and_a_second_publishes_nothing(self):
+        out = self.seeded(self.repo)
+        built = releases.collect(self.repo, run_git(self.repo, "rev-parse", "HEAD"))
+        self.assertIn("Releases: %d published, 0 unchanged, from %s." % (
+            len(built), run_git(self.repo, "rev-parse", "--short=7", "HEAD")), out)
+        stored = {plugin: (release_id, version, commit, digest, count, where) for
+                  release_id, plugin, version, commit, digest, count, where in self.rows(
+                      "SELECT id, plugin, version, source_commit, content_hash, file_count, placements "
+                      "FROM registry.release")}
+        self.assertEqual(sorted(stored), sorted(built))
+        for name, release in built.items():
+            with self.subTest(plugin=name):
+                release_id, version, commit, digest, count, where = stored[name]
+                self.assertEqual(self.stored_files(release_id), release.files)
+                self.assertEqual((version, commit, digest, count, where), (
+                    release.version, release.source_commit, release.content_hash, len(release.files),
+                    release.placements))
+        bodies = self.rows("SELECT count(*) FILTER (WHERE body IS NULL), count(*) FROM registry.release_file")[0]
+        self.assertLess(bodies[0], bodies[1])
+        again = self.seeded(self.repo)
+        self.assertIn("Releases: 0 published, %d unchanged" % len(built), again)
+        self.assertEqual(self.rows("SELECT count(*) FROM registry.release")[0][0], len(built))
+
+    def test_a_changed_plugin_gets_a_new_release_and_the_old_one_stays_readable(self):
+        self.seeded(self.repo)
+        first = self.rows("SELECT id FROM registry.release WHERE plugin = 'qa'")[0][0]
+        skill = "plugins/qa/commands/plan.md"
+        before = (self.repo / skill).read_text(encoding="utf-8")
+        self.commit_change(skill, before + "\nA line only the new release has.\n")
+        out = self.seeded(self.repo)
+        self.assertIn("Releases: 1 published", out)
+        self.assertIn("  published: qa ", out)
+        self.assertEqual(self.rows("SELECT count(*) FROM registry.release WHERE plugin <> 'qa'")[0][0],
+                         self.rows("SELECT count(DISTINCT plugin) FROM registry.release WHERE plugin <> 'qa'")[0][0])
+        path = "commands/plan.md"
+        old = self.read("file", "qa", path, "--release", str(first), plugin="qa", path=path, release=first)
+        new = self.read("file", "qa", path, plugin="qa", path=path)
+        self.assertEqual(old["item"]["text"].encode("utf-8"), self.stored_files(first)[path].content)
+        self.assertNotIn("A line only the new release has.", old["item"]["text"])
+        self.assertTrue(new["item"]["text"].endswith("A line only the new release has.\n"))
+        self.assertGreater(new["item"]["release"], first)
+        both = self.read("search", "argument-hint", "--plugin", "qa", phrase="argument-hint", plugin="qa")["items"]
+        self.assertEqual([(item["path"], item["release"]) for item in both if item["path"] == path],
+                         [(path, new["item"]["release"])], "search reads only each plugin's newest release")
+        history = self.read("releases", "qa", plugin="qa")
+        self.assertEqual([item["id"] for item in history["items"]], [new["item"]["release"], first])
+
+    def test_a_revert_publishes_the_old_files_again_as_the_newest(self):
+        self.seeded(self.repo)
+        skill = "plugins/qa/commands/plan.md"
+        before = (self.repo / skill).read_text(encoding="utf-8")
+        self.commit_change(skill, before + "x\n")
+        self.seeded(self.repo)
+        self.commit_change(skill, before)
+        self.assertIn("Releases: 1 published", self.seeded(self.repo))
+        hashes = [digest for digest, in self.rows(
+            "SELECT content_hash FROM registry.release WHERE plugin = 'qa' ORDER BY id")]
+        self.assertEqual((len(hashes), hashes[0] == hashes[2], hashes[0] == hashes[1]), (3, True, False))
+
+    def test_from_a_feature_branch_the_records_load_and_no_release_is_published(self):
+        run_git(self.repo, "checkout", "-q", "-b", "9-feat-x")
+        out = self.seeded(self.repo)
+        self.assertRegex(out, r"Registry: [1-9]\d* inserted")
+        self.assertIn("Releases: none published, because the checkout is on 9-feat-x, not the default branch main.", out)
+        self.assertEqual(self.rows("SELECT count(*) FROM registry.release")[0][0], 0)
+
+    def test_an_uncommitted_change_publishes_nothing(self):
+        (self.repo / "plugins" / "qa" / "plugin.json").write_text("{}", encoding="utf-8")
+        out = self.seeded(self.repo)
+        self.assertIn("Releases: none published, because there are uncommitted changes", out)
+        self.assertEqual(self.rows("SELECT count(*) FROM registry.release")[0][0], 0)
+
+    def test_without_the_release_tables_the_seed_writes_nothing(self):
+        self.db.execute("DROP TABLE registry.release_file, registry.release")
+        result = self.seed(self.repo)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Run /postgres:setup", result.stdout)
+        self.assertIn(seed.NOTHING, result.stdout)
+        self.assertEqual(self.rows("SELECT count(*) FROM registry.skill")[0][0], 0)
+
+    def test_a_failed_build_writes_nothing(self):
+        (self.repo / "targets" / "claude-code.json").write_text("{}", encoding="utf-8")
+        self.commit_change("targets/claude-code.json", "{}")
+        result = self.seed(self.repo)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("could not be built", result.stdout)
+        self.assertEqual(self.rows("SELECT count(*) FROM registry.skill")[0][0], 0)
+
+    def test_the_reads_list_files_give_text_and_search(self):
+        self.seeded(self.repo)
+        files = self.read("files", "plugin-maintainer", plugin="plugin-maintainer")["item"]
+        paths = [entry["path"] for entry in files["files"]]
+        self.assertIn("skills/plugin-freshness/SKILL.md", paths)
+        self.assertEqual(paths, sorted(paths))
+        script = next(entry for entry in files["files"] if entry["path"].endswith("check.py"))
+        data = (self.repo / "plugins" / "_shared" / "skills" / "plugin-freshness" / "scripts" / "check.py").read_bytes()
+        self.assertEqual((script["bytes"], script["sha256"]), (len(data), releases.File(data, False).sha256))
+        found = self.read("search", "SAFE SOURCE", "--plugin", "plugin-maintainer", phrase="SAFE SOURCE",
+                          plugin="plugin-maintainer")
+        self.assertEqual(found["type"], "match")
+        self.assertIn("skills/plugin-freshness/SKILL.md", [item["path"] for item in found["items"]])
+        for item in found["items"]:
+            self.assertEqual(item["plugin"], "plugin-maintainer")
+            self.assertTrue(item["lines"])
+            for line in item["lines"]:
+                self.assertIn("safe source", line["text"].lower())
+        everywhere = self.read("search", "ticket", phrase="ticket")
+        self.assertEqual((len(everywhere["items"]), everywhere["truncated"]), (releases.SEARCH_LIMIT, True))
+        none = self.read("search", "no file says zq9xk", phrase="no file says zq9xk")
+        self.assertEqual((none["items"], none["truncated"]), ([], False))
+
+    def test_what_is_not_there_is_refused_by_name(self):
+        self.seeded(self.repo)
+        for args, arguments, part in (
+                (("files", "nope"), {"plugin": "nope"}, 'no release of "nope"'),
+                (("files", "qa", "--release", "999999"), {"plugin": "qa", "release": 999999}, "no release 999999"),
+                (("file", "qa", "skills/none.md"), {"plugin": "qa", "path": "skills/none.md"}, "has no file"),
+                (("releases", "nope"), None, None)):
+            with self.subTest(args=args):
+                done = self.script(*args)
+                if part is None:
+                    self.assertEqual(json.loads(done.stdout)["items"], [])
+                    continue
+                self.assertEqual((done.returncode, done.stdout), (1, ""))
+                self.assertIn(part, done.stderr)
+                is_error, text = self.tool(args[0], **arguments)
+                self.assertTrue(is_error)
+                self.assertIn(part, text)
+
+    def test_the_reads_are_read_only(self):
+        self.seeded(self.repo)
+        with self.assertRaises(Exception):
+            with store.reading(self.env) as connection:
+                connection.execute("DELETE FROM registry.release")
+        self.assertGreater(self.rows("SELECT count(*) FROM registry.release")[0][0], 0)
 
 
 if __name__ == "__main__":

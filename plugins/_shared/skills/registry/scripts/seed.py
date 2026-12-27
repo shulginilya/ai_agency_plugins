@@ -9,7 +9,14 @@ each member's plugin.json, and the repository's own .claude/crew.json when it ha
 it names. Each record is checked first. When any file is
 invalid, every problem is listed with its file and field, and nothing is written. The write is one
 transaction: new records are inserted, changed ones updated, the rest left alone. A record the repository
-no longer has is reported, never deleted. Exit 0 when the registry matches the repository, else 1.
+no longer has is reported, never deleted.
+
+Then it publishes each plugin's built files as a release (releases.py): a fresh Claude Code build of every
+plugin from the commit's own files, stored whole, for an install to read back. Only a plugin whose files differ from its newest release
+gets a new one. Releases come only from the default branch with nothing uncommitted under plugins/, targets/
+or tools/, neither ahead of nor behind origin; from any other checkout the records are still loaded and the seed says
+why no release was published. Records and releases are one transaction. Exit 0 when the registry matches
+the repository, else 1.
 """
 
 from __future__ import annotations
@@ -26,6 +33,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import registry  # noqa: E402  (puts the postgres-layer skill's scripts on the path)
+import releases  # noqa: E402
 import store  # noqa: E402
 from store import Records, stored  # noqa: E402
 
@@ -445,9 +453,18 @@ def run(start: Path, env: Mapping[str, str] = os.environ, log=print) -> int:
     except SourceError as exc:
         log("Not done: these files are invalid. %s\n%s" % (NOTHING, exc))
         return 1
+    source, why = releases.release_source(root)
+    built: Dict[str, releases.Release] = {}
+    if source is not None:
+        try:
+            built = releases.collect(root, source)
+        except releases.ReleaseError as exc:
+            log("Not done: the plugins could not be built for their releases: %s. %s" % (exc, NOTHING))
+            return 1
     try:
-        with store.session(env) as connection:
+        with store.session(env) as connection, connection.transaction():
             counts, extra = load(connection, records)
+            published, unchanged = releases.publish(connection, built)
     except store.Unavailable as exc:
         log("Not done: %s %s" % (exc, NOTHING))
         return 1
@@ -458,6 +475,14 @@ def run(start: Path, env: Mapping[str, str] = os.environ, log=print) -> int:
         log("  %s: %s" % (kind, line % counts[kind]))
     if extra:
         log("In the registry but not in this repository (kept): %s." % ", ".join(extra))
+    if source is None:
+        log("Releases: none published, because %s. Seed from the default branch, in sync with origin, to "
+            "publish them." % why)
+    else:
+        log("Releases: %d published, %d unchanged, from %s." % (len(published), len(unchanged), source[:7]))
+        if published:
+            log("  published: %s" % ", ".join(
+                "%s %s" % (name, built[name].version) for name in published))
     return 0
 
 

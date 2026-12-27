@@ -63,10 +63,12 @@ class ProtocolTests(Case):
         self.assertEqual(replies[1]["error"]["code"], -32700)
         self.assertEqual(replies[4]["error"]["code"], -32601)
         tools = {tool["name"]: tool for tool in replies[3]["result"]["tools"]}
-        self.assertEqual(sorted(tools), ["get", "list"])
+        self.assertEqual(sorted(tools), ["file", "files", "get", "list", "releases", "search"])
         for tool in tools.values():
             self.assertTrue(tool["annotations"]["readOnlyHint"])
-            self.assertEqual(tool["inputSchema"]["properties"]["type"]["enum"], ["skill", "agent", "role", "member", "crew"])
+        for name in ("get", "list"):
+            self.assertEqual(tools[name]["inputSchema"]["properties"]["type"]["enum"],
+                             ["skill", "agent", "role", "member", "crew"])
         self.assertEqual(tools["get"]["inputSchema"]["required"], ["type", "name"])
 
     def test_the_manifest_starts_this_server(self):
@@ -145,6 +147,32 @@ class FailureTests(Case):
                 is_error, text = self.call("get", arguments, AI_AGENCY_PG_URI=UNREACHABLE)
                 self.assertTrue(is_error)
                 self.assertIn("name", text)
+
+    def test_release_reads_refuse_a_bad_argument_before_connecting(self):
+        # an unreachable database: a refusal that names the argument proves nothing was asked of it
+        for tool, arguments, part in (
+                ("files", {}, "plugin"), ("files", {"plugin": 5}, "plugin"), ("releases", {"plugin": ""}, "plugin"),
+                ("files", {"plugin": "qa", "release": 0}, "release"), ("files", {"plugin": "qa", "release": "1"}, "release"),
+                ("files", {"plugin": "qa", "release": True}, "release"), ("file", {"plugin": "qa"}, "path"),
+                ("file", {"plugin": "qa", "path": ""}, "path"), ("search", {}, "phrase"), ("search", {"phrase": "  "}, "phrase"),
+                ("search", {"phrase": "x", "plugin": 3}, "plugin"),
+                ("search", {"phrase": "a\nb"}, "line break")):
+            with self.subTest(tool=tool, arguments=arguments):
+                is_error, text = self.call(tool, arguments, AI_AGENCY_PG_URI=UNREACHABLE)
+                self.assertTrue(is_error)
+                self.assertIn(part, text)
+                self.assertNotIn("cannot be read", text)
+
+    def test_the_script_reads_releases_with_the_same_refusals(self):
+        for args, part in ((("files",), "plugin"), (("file", "qa"), "path"), (("search",), "phrase"),
+                           (("files", "qa", "--release", "x"), "release")):
+            with self.subTest(args=args):
+                done = self.script(*args, AI_AGENCY_PG_URI=UNREACHABLE)
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)  # argparse: a usage error
+                self.assertIn(part, done.stderr)
+        done = self.script("files", "qa", "--release", "0", AI_AGENCY_PG_URI=UNREACHABLE)
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("release must be a release id", done.stderr)
 
 
 class ContractTests(unittest.TestCase):
