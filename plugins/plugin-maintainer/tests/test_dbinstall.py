@@ -202,7 +202,7 @@ class VerifyTests(Base):
             dbinstall.verified(self.release, files)
 
     def test_paths_that_leave_the_bundle_are_refused(self):
-        for bad in ("../x", "/etc/x", "a/../../x", "a\\b", "a//b", "C:/x"):
+        for bad in ("../x", "/etc/x", "a/../../x", "a\\b", "a//b", "C:/x", "skills/D:/x", "skills/D:x"):
             files = {bad: (sha(b"x"), False, b"x")}
             release = self.release._replace(files={bad: (sha(b"x"), False)}, content_hash=content_hash({bad: (False, b"x")}))
             with self.subTest(path=bad), self.assertRaisesRegex(dbinstall.Refused, "leaves the bundle"):

@@ -242,7 +242,7 @@ def report(releases: List[Release], skills: Path, roles: Optional[Dict[str, str]
 def _safe(path: str) -> bool:
     parts = PurePosixPath(path).parts
     return (bool(parts) and not path.startswith("/") and "\\" not in path and "//" not in path
-            and ".." not in parts and ":" not in parts[0])
+            and ".." not in parts and not any(":" in part for part in parts))  # a drive in any part resets a join on Windows
 
 
 def bundle_dest(release: Release, skills_default: Path) -> Path:

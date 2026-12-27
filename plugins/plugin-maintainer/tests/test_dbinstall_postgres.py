@@ -165,6 +165,23 @@ class FromDatabaseTests(unittest.TestCase):
         self.assertNotIn(self.uri, done.stdout)
         self.assertEqual(list(self.skills.iterdir()), [])
 
+    def test_a_connection_that_fails_never_prints_the_connection_string(self):
+        parts = urlsplit(SERVER_URI)
+        wrong = urlunsplit((parts.scheme, "someone:pa55-s3cr3t@%s" % parts.netloc.rsplit("@", 1)[-1],
+                            "/no_such_database_" + secrets.token_hex(4), parts.query, ""))
+        for uri in (wrong, "postgresql://someone:pa55-s3cr3t@127.0.0.1:1/nothing"):
+            with self.subTest(uri=uri.split("@")[-1]):
+                done = subprocess.run([sys.executable, str(CHECK), "--from-db", "--update"], cwd=str(self.root),
+                                      capture_output=True, text=True, encoding="utf-8",
+                                      env=dict(self.env, AI_AGENCY_PG_URI=uri), stdin=subprocess.DEVNULL,
+                                      timeout=120)
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertTrue(done.stdout.startswith("Not checked: "), done.stdout)
+                self.assertNotIn("driver", done.stdout)  # it reached the connection itself
+                self.assertNotIn("pa55-s3cr3t", done.stdout + done.stderr)
+                self.assertNotIn("postgresql://", done.stdout + done.stderr)
+                self.assertEqual(list(self.skills.iterdir()), [])
+
     def test_the_read_is_read_only(self):
         self.publish("alpha", "1.0.0", {"a.txt": (False, b"a\n")})
         before = self.db.execute("SELECT count(*) FROM registry.release_file").fetchone()[0]
