@@ -72,8 +72,9 @@ def connect(script: Path, env: Mapping[str, str], new: bool = False) -> Optional
     class Bootstrap(pg_setup.PgSetup):
         """pg_setup's steps, with advice on a refused login that names this script, not a setup command."""
 
-        def login(self, uri: str, what: str) -> None:
-            if self.check(uri) == "auth":
+        def login(self, uri: str, what: str) -> None:  # one check: a second would wait out a timeout again
+            state = self.check(uri)
+            if state == "auth":
                 if new:
                     advice = "check you copied the whole current string from the Neon console, and run `%s` " \
                              "again" % again
@@ -83,7 +84,8 @@ def connect(script: Path, env: Mapping[str, str], new: bool = False) -> Optional
                 else:
                     advice = "run `%s` in your own terminal to give it the current connection string" % again
                 raise pg_setup.SetupError("%s refused the login: %s" % (what, advice))
-            super().login(uri, what)
+            if state != "ok":
+                raise pg_setup.SetupError("%s cannot be used: %s" % (what, pgconfig.redact(state, uri)))
 
     tool = Bootstrap(env)
     saved_in = tool.root / pgconfig.envfile.FILE if tool.root is not None else pgconfig.config_path(env)
