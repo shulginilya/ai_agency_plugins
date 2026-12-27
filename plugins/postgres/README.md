@@ -47,6 +47,12 @@ It loads every skill, agent, crew role, member and crew (`default` and `typescri
 names the file and field and writes nothing. Run it again after a change: only what changed is
 written, and a record the repository no longer has is reported, never deleted.
 
+It also publishes **releases**: every plugin's Claude Code build, each file stored whole with its
+SHA-256, so a skill, command or agent can be read or searched as it was published, at any earlier
+release too. They come only from the default branch with nothing uncommitted and nothing origin lacks,
+so the registry never holds unmerged work; from any other checkout the records still load and it says
+why no release was published. Only a plugin whose files changed gets a new release.
+
 ## Read it
 
 In a session, ask which skills, agents, roles, members or crews the registry holds: the plugin's MCP tools
@@ -86,6 +92,27 @@ Both give the same JSON. `<type>` is `skill`, `agent`, `role`, `member` or `crew
 - **Read-only:** each read is one read-only transaction, in which Postgres refuses any write.
 - `api_version` goes up only when a field is removed or changes its meaning. New fields may appear
   without that, so ignore the ones you don't know.
+
+### Releases
+
+The MCP tools `releases` (`plugin`), `files` (`plugin`, `release`), `file` (`plugin`, `path`, `release`)
+and `search` (`phrase`, `plugin`) read them, and so does the script:
+
+```bash
+python skills/registry/scripts/registry.py releases developer
+python skills/registry/scripts/registry.py files developer                     # its newest release
+python skills/registry/scripts/registry.py file developer commands/ship.md --release 12
+python skills/registry/scripts/registry.py search "Ready for Merge" --plugin qa
+```
+
+- `releases` gives `items` of `type` `release`, newest first: `id`, `plugin`, `version`, `target`,
+  `source_commit`, `content_hash` (over every path, SHA-256 and executable bit), `placements` (where an
+  install puts the build), `file_count` and `published_at`.
+- `files` gives one `item`: that release with its `files`, each `path`, `sha256`, `bytes` and `executable`.
+- `file` gives an `item` of `type` `file` with its `text`; a file that is not UTF-8 text is refused.
+- `search` gives `items` of `type` `match` from each plugin's newest release: the `path` and up to three
+  `lines` (`line`, `text`) per file, any case, at most 50 files, with `truncated` when there were more.
+- Without `release`, each reads the plugin's newest. A plugin, release or path that is not there is a failure.
 
 ## Share it
 

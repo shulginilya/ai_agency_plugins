@@ -1,0 +1,193 @@
+"""Releases (#331): what /postgres:seed publishes, checked without a database."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent.parent
+sys.path.insert(0, str(ROOT / "plugins" / "_shared" / "skills" / "registry" / "scripts"))
+import releases  # noqa: E402
+
+GIT = shutil.which("git")
+
+
+def git(cwd, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "XDG_"))}
+    env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@example.com", GIT_CONFIG_NOSYSTEM="1", HOME=str(cwd))
+    done = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, env=env)
+    if done.returncode != 0:
+        raise AssertionError("git %s: %s" % (" ".join(args), done.stderr))
+    return done.stdout.strip()
+
+
+def published_repo(root: Path) -> Path:
+    """A git repository on main, clean and in sync with its origin, holding plugins/, targets/ and tools/."""
+    repo = root / "repo"
+    (repo / "plugins" / "a").mkdir(parents=True)
+    (repo / "plugins" / "a" / "x.txt").write_text("x\n", encoding="utf-8")
+    (repo / "targets").mkdir()
+    (repo / "tools").mkdir()
+    (repo / "README.md").write_text("r\n", encoding="utf-8")
+    git(repo.parent, "init", "-q", "-b", "main", str(repo))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "one")
+    git(root, "clone", "-q", "--bare", str(repo), str(root / "origin.git"))
+    git(repo, "remote", "add", "origin", str(root / "origin.git"))
+    git(repo, "fetch", "-q", "origin")
+    git(repo, "branch", "-q", "--set-upstream-to", "origin/main")
+    git(repo, "remote", "set-head", "origin", "main")
+    return repo
+
+
+class TreeTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def write(self, rel, data=b"x"):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def test_every_file_is_kept_by_its_forward_slash_path_and_bytecode_is_left_out(self):
+        self.write(".claude-plugin/plugin.json", b"{}")
+        self.write("skills/s/SKILL.md", "caf\u00e9\n".encode("utf-8"))
+        self.write("skills/s/scripts/__pycache__/a.cpython-312.pyc")
+        self.write("skills/s/scripts/old.pyc")
+        files = releases.tree_files(self.root)
+        self.assertEqual(sorted(files), [".claude-plugin/plugin.json", "skills/s/SKILL.md"])
+        self.assertEqual(files["skills/s/SKILL.md"].content, "caf\u00e9\n".encode("utf-8"))
+
+    @unittest.skipIf(os.name == "nt", "no executable bit on Windows")
+    def test_the_executable_bit_is_kept(self):
+        os.chmod(self.write("run.sh"), 0o755)
+        self.write("plain.txt")
+        files = releases.tree_files(self.root)
+        self.assertEqual((files["run.sh"].executable, files["plain.txt"].executable), (True, False))
+
+    def test_the_content_hash_covers_paths_bytes_and_the_executable_bit_and_not_order(self):
+        one = {"a": releases.File(b"1", False), "b": releases.File(b"2", False)}
+        same = {"b": releases.File(b"2", False), "a": releases.File(b"1", False)}
+        self.assertEqual(releases.content_hash(one), releases.content_hash(same))
+        for changed in ({"a": releases.File(b"1", False), "c": releases.File(b"2", False)},
+                        {"a": releases.File(b"1", False), "b": releases.File(b"3", False)},
+                        {"a": releases.File(b"1", True), "b": releases.File(b"2", False)},
+                        {"a": releases.File(b"1", False)}):
+            self.assertNotEqual(releases.content_hash(one), releases.content_hash(changed))
+        self.assertRegex(releases.content_hash(one), r"^[0-9a-f]{64}$")
+
+    def test_text_is_kept_for_search_and_a_binary_file_has_none(self):
+        self.assertEqual(releases.File("\u00e9".encode("utf-8"), False).body, "\u00e9")
+        self.assertIsNone(releases.File(b"\xff\xfe\x00", False).body)
+        self.assertIsNone(releases.File(b"a\x00b", False).body, "a NUL byte cannot go in a Postgres text column")
+
+    def test_a_long_line_is_cut_around_the_match(self):
+        line = "a" * 500 + "Needle" + "b" * 500
+        cut = releases.snippet(line, "needle")
+        self.assertEqual(len(cut), 200)
+        self.assertIn("Needle", cut)
+        self.assertEqual(releases.snippet("  short Needle  ", "needle"), "short Needle")
+        self.assertTrue(releases.snippet("Needle" + "x" * 300, "needle").startswith("Needle"))
+        self.assertTrue(releases.snippet("x" * 300 + "Needle", "needle").endswith("Needle"))
+
+
+@unittest.skipIf(GIT is None, "git is not installed")
+class SourceTest(unittest.TestCase):
+    """A release comes only from a checkout whose build is what the default branch holds."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.repo = published_repo(self.root)
+
+    def test_a_clean_default_branch_in_sync_with_origin_gives_its_commit(self):
+        commit, why = releases.release_source(self.repo)
+        self.assertIsNone(why)
+        self.assertEqual(commit, git(self.repo, "rev-parse", "HEAD"))
+        self.assertRegex(commit, r"^[0-9a-f]{40}$")
+
+    def test_a_change_the_build_reads_stops_it(self):
+        (self.repo / "plugins" / "a" / "x.txt").write_text("changed\n", encoding="utf-8")
+        commit, why = releases.release_source(self.repo)
+        self.assertIsNone(commit)
+        self.assertIn("uncommitted", why)
+
+    def test_an_untracked_file_under_plugins_stops_it(self):
+        (self.repo / "plugins" / "a" / "new.md").write_text("n\n", encoding="utf-8")
+        self.assertIn("uncommitted", releases.release_source(self.repo)[1])
+
+    def test_a_change_outside_what_the_build_reads_does_not(self):
+        (self.repo / "README.md").write_text("edited\n", encoding="utf-8")
+        self.assertIsNone(releases.release_source(self.repo)[1])
+
+    def test_another_branch_stops_it(self):
+        git(self.repo, "checkout", "-q", "-b", "7-feat-x")
+        commit, why = releases.release_source(self.repo)
+        self.assertIsNone(commit)
+        self.assertIn("main", why)
+
+    def test_a_commit_origin_does_not_have_stops_it(self):
+        (self.repo / "plugins" / "a" / "x.txt").write_text("ahead\n", encoding="utf-8")
+        git(self.repo, "commit", "-q", "-am", "local only")
+        commit, why = releases.release_source(self.repo)
+        self.assertIsNone(commit)
+        self.assertIn("origin", why)
+
+    def test_a_folder_that_is_not_a_checkout_stops_it(self):
+        plain = self.root / "plain"
+        plain.mkdir()
+        commit, why = releases.release_source(plain)
+        self.assertIsNone(commit)
+        self.assertIn("git", why)
+
+
+class BuildTest(unittest.TestCase):
+    """The real repository's build, as `apkit install` would place it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls.built = releases.collect(ROOT, "0" * 40)
+        cls.reference = cls.tmp / "dist"
+        done = subprocess.run([sys.executable, "-m", "tools.apkit", "--root", str(ROOT), "build", "--target",
+                               "claude-code", "--dist-dir", str(cls.reference), "--skip-validate"],
+                              cwd=str(ROOT), capture_output=True, text=True)
+        assert done.returncode == 0, done.stdout + done.stderr
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, True)
+
+    def test_every_plugin_has_a_release_with_its_version_and_the_build_byte_for_byte(self):
+        plugins = sorted(d.name for d in (ROOT / "plugins").iterdir()
+                         if d.is_dir() and not d.name.startswith("_") and (d / "plugin.json").is_file())
+        self.assertEqual(sorted(self.built), plugins)
+        for name, release in self.built.items():
+            with self.subTest(plugin=name):
+                expected = releases.tree_files(self.reference / "claude-code" / name)
+                self.assertEqual(release.files, expected)
+                self.assertEqual(release.version, releases.manifest_version(ROOT / "plugins" / name / "plugin.json"))
+                self.assertEqual((release.target, release.source_commit), ("claude-code", "0" * 40))
+                self.assertEqual(release.content_hash, releases.content_hash(expected))
+
+    def test_the_placements_are_the_targets_user_install(self):
+        placements = next(iter(self.built.values())).placements
+        self.assertEqual(placements, [{"component": "__bundle__", "dest": "~/.claude/skills/{plugin}", "mode": "bundle"}])
+
+    def test_a_build_that_fails_is_a_release_error(self):
+        empty = self.tmp / "nothing"
+        (empty / "plugins").mkdir(parents=True)
+        with self.assertRaises(releases.ReleaseError):
+            releases.collect(empty, "0" * 40)
+
+
+if __name__ == "__main__":
+    unittest.main()
