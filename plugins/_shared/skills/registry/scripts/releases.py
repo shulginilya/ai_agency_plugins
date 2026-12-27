@@ -119,7 +119,10 @@ def placements(root: Path) -> List[Dict[str, Any]]:
 def export(root: Path, commit: str, into: Path) -> None:
     """What a build reads, exactly as commit holds it: no ignored or uncommitted file, and git's file modes."""
     try:
-        done = subprocess.run(["git", "-C", str(root), "archive", "--format=tar", commit, "--", *BUILD_READS],
+        # bytes as committed: no line-ending conversion (Git for Windows sets core.autocrlf=true), or a seed from
+        # Windows would store other bytes than one from Linux and publish every plugin again
+        done = subprocess.run(["git", "-C", str(root), "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive",
+                               "--format=tar", commit, "--", *BUILD_READS],
                               capture_output=True, stdin=subprocess.DEVNULL)
     except OSError as exc:
         raise ReleaseError("git could not be run (%s)" % type(exc).__name__)

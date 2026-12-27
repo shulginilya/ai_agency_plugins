@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent.parent.parent
 sys.path.insert(0, str(ROOT / "plugins" / "_shared" / "skills" / "registry" / "scripts"))
@@ -248,6 +249,19 @@ class CommitBuildTest(unittest.TestCase):
         (self.repo / "plugins" / "a" / "x.txt").write_text("not committed\n", encoding="utf-8")
         built = releases.collect(self.repo, commit)
         self.assertEqual(sorted(built["a"].files), ["plugin.json", "x.txt"])
+        self.assertEqual(built["a"].files["x.txt"].content, b"x\n")
+
+    def test_line_endings_are_the_commits_whatever_git_is_set_to_convert(self):
+        self.fake_build("import shutil, sys\nargs = sys.argv\nroot, dist = args[args.index('--root') + 1], "
+                        "args[args.index('--dist-dir') + 1]\nshutil.copytree(root + '/plugins/a', dist + "
+                        "'/claude-code/a')\n")
+        (self.repo / "plugins" / "a" / "plugin.json").write_text('{"version": "1.0.0"}', encoding="utf-8")
+        commit = self.commit()
+        # what Git for Windows sets system-wide: LF in the commit, CRLF written out
+        converting = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "core.autocrlf", "GIT_CONFIG_VALUE_0": "true",
+                      "GIT_CONFIG_KEY_1": "core.eol", "GIT_CONFIG_VALUE_1": "crlf"}
+        with mock.patch.dict(os.environ, converting):
+            built = releases.collect(self.repo, commit)
         self.assertEqual(built["a"].files["x.txt"].content, b"x\n")
 
     @unittest.skipIf(os.name == "nt", "no executable bit on Windows")
