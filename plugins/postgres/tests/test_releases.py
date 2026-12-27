@@ -20,6 +20,7 @@ import releases  # noqa: E402
 GIT = shutil.which("git")
 
 
+# every file is written as bytes: write_text would give it CRLF on Windows
 def git(cwd, *args):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "XDG_"))}
     env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
@@ -34,10 +35,10 @@ def published_repo(root: Path) -> Path:
     """A git repository on main, clean and in sync with its origin, holding plugins/, targets/ and tools/."""
     repo = root / "repo"
     (repo / "plugins" / "a").mkdir(parents=True)
-    (repo / "plugins" / "a" / "x.txt").write_text("x\n", encoding="utf-8")
+    (repo / "plugins" / "a" / "x.txt").write_bytes(("x\n").encode("utf-8"))
     (repo / "targets").mkdir()
     (repo / "tools").mkdir()
-    (repo / "README.md").write_text("r\n", encoding="utf-8")
+    (repo / "README.md").write_bytes(("r\n").encode("utf-8"))
     git(repo.parent, "init", "-q", "-b", "main", str(repo))
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "one")
@@ -118,17 +119,17 @@ class SourceTest(unittest.TestCase):
         self.assertRegex(commit, r"^[0-9a-f]{40}$")
 
     def test_a_change_the_build_reads_stops_it(self):
-        (self.repo / "plugins" / "a" / "x.txt").write_text("changed\n", encoding="utf-8")
+        (self.repo / "plugins" / "a" / "x.txt").write_bytes(("changed\n").encode("utf-8"))
         commit, why = releases.release_source(self.repo)
         self.assertIsNone(commit)
         self.assertIn("uncommitted", why)
 
     def test_an_untracked_file_under_plugins_stops_it(self):
-        (self.repo / "plugins" / "a" / "new.md").write_text("n\n", encoding="utf-8")
+        (self.repo / "plugins" / "a" / "new.md").write_bytes(("n\n").encode("utf-8"))
         self.assertIn("uncommitted", releases.release_source(self.repo)[1])
 
     def test_a_change_outside_what_the_build_reads_does_not(self):
-        (self.repo / "README.md").write_text("edited\n", encoding="utf-8")
+        (self.repo / "README.md").write_bytes(("edited\n").encode("utf-8"))
         self.assertIsNone(releases.release_source(self.repo)[1])
 
     def test_another_branch_stops_it(self):
@@ -138,7 +139,7 @@ class SourceTest(unittest.TestCase):
         self.assertIn("main", why)
 
     def test_a_commit_origin_does_not_have_stops_it(self):
-        (self.repo / "plugins" / "a" / "x.txt").write_text("ahead\n", encoding="utf-8")
+        (self.repo / "plugins" / "a" / "x.txt").write_bytes(("ahead\n").encode("utf-8"))
         git(self.repo, "commit", "-q", "-am", "local only")
         commit, why = releases.release_source(self.repo)
         self.assertIsNone(commit)
@@ -147,7 +148,7 @@ class SourceTest(unittest.TestCase):
     def test_a_checkout_behind_origin_stops_it(self):
         other = self.root / "other"
         git(self.root, "clone", "-q", str(self.root / "origin.git"), str(other))
-        (other / "plugins" / "a" / "x.txt").write_text("newer\n", encoding="utf-8")
+        (other / "plugins" / "a" / "x.txt").write_bytes(("newer\n").encode("utf-8"))
         git(other, "commit", "-q", "-am", "newer")
         git(other, "push", "-q", "origin", "main")
         git(self.repo, "fetch", "-q", "origin")
@@ -227,8 +228,8 @@ class CommitBuildTest(unittest.TestCase):
     def fake_build(self, body):
         apkit = self.repo / "tools" / "apkit"
         apkit.mkdir(parents=True, exist_ok=True)
-        (apkit / "__init__.py").write_text("", encoding="utf-8")
-        (apkit / "__main__.py").write_text(body, encoding="utf-8")
+        (apkit / "__init__.py").write_bytes(("").encode("utf-8"))
+        (apkit / "__main__.py").write_bytes((body).encode("utf-8"))
 
     def test_a_build_that_exits_non_zero_is_a_release_error_with_its_last_line(self):
         self.fake_build("import sys\nprint('first')\nprint('the build broke here')\nsys.exit(1)\n")
@@ -242,11 +243,11 @@ class CommitBuildTest(unittest.TestCase):
         self.fake_build("import shutil, sys\nargs = sys.argv\nroot, dist = args[args.index('--root') + 1], "
                         "args[args.index('--dist-dir') + 1]\nshutil.copytree(root + '/plugins/a', dist + "
                         "'/claude-code/a')\n")
-        (self.repo / ".gitignore").write_text(".env\n", encoding="utf-8")
-        (self.repo / "plugins" / "a" / "plugin.json").write_text('{"version": "1.0.0"}', encoding="utf-8")
+        (self.repo / ".gitignore").write_bytes((".env\n").encode("utf-8"))
+        (self.repo / "plugins" / "a" / "plugin.json").write_bytes(('{"version": "1.0.0"}').encode("utf-8"))
         commit = self.commit()
-        (self.repo / "plugins" / "a" / ".env").write_text("SECRET=1\n", encoding="utf-8")
-        (self.repo / "plugins" / "a" / "x.txt").write_text("not committed\n", encoding="utf-8")
+        (self.repo / "plugins" / "a" / ".env").write_bytes(("SECRET=1\n").encode("utf-8"))
+        (self.repo / "plugins" / "a" / "x.txt").write_bytes(("not committed\n").encode("utf-8"))
         built = releases.collect(self.repo, commit)
         self.assertEqual(sorted(built["a"].files), ["plugin.json", "x.txt"])
         self.assertEqual(built["a"].files["x.txt"].content, b"x\n")
@@ -255,7 +256,7 @@ class CommitBuildTest(unittest.TestCase):
         self.fake_build("import shutil, sys\nargs = sys.argv\nroot, dist = args[args.index('--root') + 1], "
                         "args[args.index('--dist-dir') + 1]\nshutil.copytree(root + '/plugins/a', dist + "
                         "'/claude-code/a')\n")
-        (self.repo / "plugins" / "a" / "plugin.json").write_text('{"version": "1.0.0"}', encoding="utf-8")
+        (self.repo / "plugins" / "a" / "plugin.json").write_bytes(('{"version": "1.0.0"}').encode("utf-8"))
         commit = self.commit()
         # what Git for Windows sets system-wide: LF in the commit, CRLF written out
         converting = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "core.autocrlf", "GIT_CONFIG_VALUE_0": "true",
@@ -269,9 +270,9 @@ class CommitBuildTest(unittest.TestCase):
         self.fake_build("import shutil, sys\nargs = sys.argv\nroot, dist = args[args.index('--root') + 1], "
                         "args[args.index('--dist-dir') + 1]\nshutil.copytree(root + '/plugins/a', dist + "
                         "'/claude-code/a')\n")
-        (self.repo / "plugins" / "a" / "plugin.json").write_text('{"version": "1.0.0"}', encoding="utf-8")
+        (self.repo / "plugins" / "a" / "plugin.json").write_bytes(('{"version": "1.0.0"}').encode("utf-8"))
         run = self.repo / "plugins" / "a" / "run.sh"
-        run.write_text("echo\n", encoding="utf-8")
+        run.write_bytes(("echo\n").encode("utf-8"))
         os.chmod(str(run), 0o755)
         commit = self.commit()
         os.chmod(str(run), 0o644)
