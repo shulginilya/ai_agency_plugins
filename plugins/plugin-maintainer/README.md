@@ -38,3 +38,27 @@ stale plugin and each plugin in the source that is not installed yet, and prints
 branch with no uncommitted changes under `plugins/` and nothing ahead of
 origin; otherwise it prints `Not updating: <why>` and changes nothing. Run it
 from the plugins repo, then `/reload-plugins`.
+
+## From the database
+
+`check.py --from-db` compares the installed plugins with the newest releases
+the database holds (what `/postgres:seed` publishes from the plugins repo's
+default branch) instead of a build of the repo, so it runs anywhere, with no
+clone. Each release gets a row: `up to date`, `stale` or `not installed`. The
+Crew column comes from the registry's `default` crew, so the crew workflow
+plugin, which fills no role, shows `no` there.
+
+With `--update` it installs the stale and missing plugins from the stored
+files. Before writing a plugin it checks every file's bytes against its
+SHA-256, the whole release against its content hash, and that every path
+stays inside the bundle. A release that fails is refused under `Failed:` and
+nothing of it is written. A plugin that passes is written beside the install
+and then swapped in. It reaches the database through its own copies of the
+`postgres-layer` and `project-env` skills, never through another plugin. With
+no database connected it says so, exits 2 and writes nothing. Without
+`--from-db`, the check works as before.
+
+```bash
+python <plugin>/skills/plugin-freshness/scripts/check.py --from-db            # report
+python <plugin>/skills/plugin-freshness/scripts/check.py --from-db --update   # install from the releases
+```

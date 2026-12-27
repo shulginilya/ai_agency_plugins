@@ -18,6 +18,9 @@ each stale plugin, and each source plugin that is not installed yet, runs
 `apkit build --plugin <name>` and `apkit install <name>` for Claude Code, and
 prints the report again as the proof.
 
+With --from-db it compares with the newest releases the database holds instead (see dbinstall.py), and with
+--update installs from them; it needs no plugins repo and never reads one.
+
 Exit codes: 0 everything up to date (after the update, with --update), 1 something
 stale, out of sync, not updated or failed to update, 2 the check could not run
 (not the plugins repo, build failed).
@@ -355,7 +358,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--update", action="store_true",
                     help="bring stale plugins up to date and install new ones (build + install), from a safe source only")
     ap.add_argument("--plugin-list-file", help="saved `claude plugin list` output instead of running it")
+    ap.add_argument("--from-db", action="store_true",
+                    help="compare with the newest releases the database holds instead of a build of the repo; "
+                         "with --update, install from them (no clone needed)")
     args = ap.parse_args(argv)
+
+    if args.from_db:
+        import dbinstall
+        return dbinstall.run(Path(args.skills_dir), DEFAULT_SKILLS, args.update)
 
     repo = Path(args.repo).resolve() if args.repo else find_repo(Path.cwd())
     if not (repo / "tools" / "apkit").is_dir() or not (repo / "plugins").is_dir():
