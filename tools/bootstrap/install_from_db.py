@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Install plugin-maintainer from the agency's database, on a machine with no clone of the plugins repo.
 
-    python install_from_db.py
+    python install_from_db.py              # install, asking for the string when none is found
+    python install_from_db.py --connect    # ask for a new string, replacing the saved one, then install
 
 One file, standard library only: download it on its own and run it in your own terminal. It
 
@@ -60,14 +61,34 @@ def unpack(into: Path, embedded: Mapping[str, str] = EMBEDDED) -> None:
             sys.path.insert(0, scripts)
 
 
-def connect(script: Path, env: Mapping[str, str]) -> Optional[str]:
-    """The driver and a working connection string, as pg_setup does it; why not, safe to show, or None."""
+def connect(script: Path, env: Mapping[str, str], new: bool = False) -> Optional[str]:
+    """The driver and a working connection string, as pg_setup does it; why not, safe to show, or None.
+    new asks for a string even when one is found, and replaces the saved one."""
     import pg_setup
     import pgconfig
-    tool = pg_setup.PgSetup(env)
+
+    again = 'python "%s" --connect' % script
+
+    class Bootstrap(pg_setup.PgSetup):
+        """pg_setup's steps, with advice on a refused login that names this script, not a setup command."""
+
+        def login(self, uri: str, what: str) -> None:
+            if self.check(uri) == "auth":
+                if new:
+                    advice = "check you copied the whole current string from the Neon console, and run `%s` " \
+                             "again" % again
+                elif pgconfig.source(self.env) == pgconfig.ENV_URI:
+                    advice = "fix or unset %s, which holds the string it used, then run this again (or unset it " \
+                             "and run `%s` to give a new one)" % (pgconfig.ENV_URI, again)
+                else:
+                    advice = "run `%s` in your own terminal to give it the current connection string" % again
+                raise pg_setup.SetupError("%s refused the login: %s" % (what, advice))
+            super().login(uri, what)
+
+    tool = Bootstrap(env)
     saved_in = tool.root / pgconfig.envfile.FILE if tool.root is not None else pgconfig.config_path(env)
     try:
-        tool.run(ask=pg_setup.asker(script, "The bootstrap", saved_in=saved_in))
+        tool.run(ask=pg_setup.asker(script, "The bootstrap", "--connect" if new else "", saved_in), connect=new)
     except pg_setup.SetupError as exc:
         return str(exc).rstrip(".")
     return None
@@ -110,9 +131,12 @@ def main(argv: Optional[List[str]] = None, env: Optional[Mapping[str, str]] = No
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     args = sys.argv[1:] if argv is None else argv
-    if args:
+    if args in (["-h"], ["--help"]):
         print(__doc__)
-        return 0 if args[0] in ("-h", "--help") else 2
+        return 0
+    if args not in ([], ["--connect"]):
+        print(__doc__)
+        return 2
     if not EMBEDDED:
         print("Not done: this copy carries no scripts. Use the one in the plugins repo, written by "
               "tools/bootstrap/build.py. Nothing was written.")
@@ -121,7 +145,7 @@ def main(argv: Optional[List[str]] = None, env: Optional[Mapping[str, str]] = No
     folder = Path(tempfile.mkdtemp(prefix="ai-agency-bootstrap-"))
     try:
         unpack(folder)
-        why = connect(Path(__file__).resolve(), env)
+        why = connect(Path(__file__).resolve(), env, new=args == ["--connect"])
         if why:
             print("Not done: %s. Nothing was written to %s." % (why, Path.home() / ".claude" / "skills"))
             return 2

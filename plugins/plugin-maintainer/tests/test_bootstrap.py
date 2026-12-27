@@ -83,6 +83,14 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(done.stderr, "")
         self.assertEqual(self.files(), before)  # no config, no driver, no skills, and its own folder removed
 
+    def test_connect_without_a_terminal_names_the_command_with_connect_and_writes_nothing(self):
+        before = self.files()
+        done = self.run_script("--connect")
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn('`python "%s" --connect`' % SCRIPT.resolve(), done.stdout)
+        self.assertEqual(done.stdout.count("Not done:"), 1, done.stdout)
+        self.assertEqual(self.files(), before)
+
     def test_a_copy_without_its_scripts_refuses(self):
         bare = self.root / "bare.py"
         text = SCRIPT.read_text(encoding="utf-8")
@@ -95,7 +103,10 @@ class CommandLineTests(unittest.TestCase):
         done = self.run_script("--help")
         self.assertEqual(done.returncode, 0)
         self.assertIn("python install_from_db.py", done.stdout)
-        self.assertEqual(self.run_script("--bogus").returncode, 2)
+        for wrong in (["--bogus"], ["--connect", "--bogus"], ["extra"]):
+            done = self.run_script(*wrong)
+            self.assertEqual(done.returncode, 2, wrong)
+            self.assertIn("python install_from_db.py", done.stdout)
 
 
 if __name__ == "__main__":

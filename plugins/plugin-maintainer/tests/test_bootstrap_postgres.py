@@ -11,6 +11,7 @@ skip is a failure. Each test gets a database of its own and a home folder of its
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import secrets
@@ -20,7 +21,9 @@ import sys
 import tempfile
 import unittest
 import venv
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 from urllib.parse import urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -188,6 +191,64 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertIn("the database holds no release of plugin-maintainer", done.stdout)
         self.assertFalse(self.skills.exists() and any(self.skills.iterdir()))
+
+    def wrong_uri(self):
+        parts = urlsplit(SERVER_URI)
+        return urlunsplit((parts.scheme, "someone:pa55-s3cr3t@%s" % parts.netloc.rsplit("@", 1)[-1],
+                           "/" + self.name, parts.query, ""))
+
+    def assertQuiet(self, done):
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.count("Not done:"), 1, done.stdout)
+        self.assertNotIn("pa55-s3cr3t", done.stdout + done.stderr)
+        self.assertNotIn("postgresql://", done.stdout + done.stderr)
+        self.assertNotIn("run setup", done.stdout)
+        self.assertFalse(self.skills.exists() and any(self.skills.iterdir()))
+
+    def test_a_refused_string_from_the_environment_says_to_fix_or_unset_it(self):
+        self.publish_maintainer()
+        done = self.bootstrap(AI_AGENCY_PG_URI=self.wrong_uri())
+        self.assertQuiet(done)
+        self.assertIn("refused the login: fix or unset AI_AGENCY_PG_URI", done.stdout)
+        self.assertIn('`python "%s" --connect`' % SCRIPT, done.stdout)
+
+    def test_a_refused_saved_string_names_connect_which_replaces_it(self):
+        self.publish_maintainer()
+        saved = self.root / "config" / "ai-agency" / "postgres.json"
+        saved.parent.mkdir(parents=True)
+        saved.write_text(json.dumps({"uri": self.wrong_uri()}), encoding="utf-8")
+        env = {k: v for k, v in self.env.items() if k != "AI_AGENCY_PG_URI"}
+        done = subprocess.run([sys.executable, str(SCRIPT)], cwd=str(self.root / "cwd"), capture_output=True,
+                              text=True, encoding="utf-8", env=env, stdin=subprocess.DEVNULL, timeout=300)
+        self.assertQuiet(done)
+        self.assertIn("refused the login: run `python \"%s\" --connect` in your own terminal" % SCRIPT, done.stdout)
+
+        # --connect with a terminal: the hidden prompt gets the right string, which replaces the saved one
+        namespace = {"__name__": "bootstrap_under_test", "__file__": str(SCRIPT)}
+        exec(compile(SCRIPT.read_text(encoding="utf-8"), str(SCRIPT), "exec"), namespace)
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        namespace["unpack"](folder)
+        import pg_setup
+        out = io.StringIO()
+        with mock.patch.object(pg_setup, "interactive", lambda stream=None: True), \
+                mock.patch.object(pg_setup, "_hidden", lambda prompt: self.wrong_uri()), \
+                mock.patch.dict(os.environ, env, clear=True), redirect_stdout(out):
+            code = namespace["main"](["--connect"], env)
+        self.assertEqual(code, 2, out.getvalue())
+        self.assertIn("that database refused the login: check you copied the whole current string from the Neon "
+                      "console, and run `python \"%s\" --connect` again" % SCRIPT, out.getvalue())
+        self.assertNotIn("pa55-s3cr3t", out.getvalue())
+        self.assertEqual(json.loads(saved.read_text(encoding="utf-8")), {"uri": self.wrong_uri()})  # kept as it was
+        out = io.StringIO()
+        with mock.patch.object(pg_setup, "interactive", lambda stream=None: True), \
+                mock.patch.object(pg_setup, "_hidden", lambda prompt: self.uri), \
+                mock.patch.dict(os.environ, env, clear=True), redirect_stdout(out):
+            code = namespace["main"](["--connect"], env)
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("Installed plugin-maintainer", out.getvalue())
+        self.assertEqual(json.loads(saved.read_text(encoding="utf-8"))["uri"].split("?")[0], self.uri.split("?")[0])
+        self.assertNotIn("pa55-s3cr3t", saved.read_text(encoding="utf-8"))
 
     def test_a_login_that_fails_never_prints_the_string(self):
         self.publish_maintainer()
