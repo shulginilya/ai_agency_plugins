@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 BOOTSTRAP = ROOT / "tools" / "bootstrap"
@@ -50,6 +51,50 @@ class EmbeddedTests(unittest.TestCase):
         self.assertEqual(embedded["skills/postgres-layer/scripts/requirements.txt"], pin.read_text(encoding="utf-8"))
 
 
+class LoginTests(unittest.TestCase):
+    """The bootstrap's own login step, with the database check replaced: one check per login, its answer used."""
+
+    def setUp(self):
+        self.namespace = {"__name__": "bootstrap_under_test", "__file__": str(SCRIPT)}
+        exec(compile(SCRIPT.read_text(encoding="utf-8"), str(SCRIPT), "exec"), self.namespace)
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.namespace["unpack"](self.folder)
+        self.env = {"AI_AGENCY_PG_URI": "postgresql://someone:pa55-s3cr3t@db.example.com/x",
+                    "XDG_CONFIG_HOME": str(self.folder / "config"), "XDG_DATA_HOME": str(self.folder / "data"),
+                    "AI_AGENCY_PLUGINS_DIR": str(self.folder / "none")}
+
+    def login(self, *answers):
+        import pg_setup
+        calls = []
+        original = pg_setup.PgSetup.__init__
+
+        def init(tool, env, *args, **kwargs):
+            original(tool, env, *args, **kwargs)
+            tool.check = lambda uri: (calls.append(uri), answers[len(calls) - 1])[1]
+
+        with mock.patch.object(pg_setup.PgSetup, "__init__", init), \
+                mock.patch.object(pg_setup, "ensure_driver", lambda *a, **k: False):
+            why = self.namespace["connect"](SCRIPT, self.env)
+        return why, calls
+
+    def test_a_refused_login_is_checked_once_and_gets_the_bootstraps_advice(self):
+        why, calls = self.login("auth", "ok")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("refused the login: fix or unset AI_AGENCY_PG_URI", why)
+        self.assertNotIn("pa55-s3cr3t", why)
+
+    def test_an_unreachable_database_is_checked_once_and_says_why(self):
+        why, calls = self.login("connection timeout expired", "auth")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(why, "the database in AI_AGENCY_PG_URI cannot be used: connection timeout expired")
+
+    def test_a_good_login_is_checked_once(self):
+        why, calls = self.login("ok", "auth")
+        self.assertIsNone(why)
+        self.assertEqual(len(calls), 1)
+
+
 class CommandLineTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
@@ -83,6 +128,14 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(done.stderr, "")
         self.assertEqual(self.files(), before)  # no config, no driver, no skills, and its own folder removed
 
+    def test_connect_without_a_terminal_names_the_command_with_connect_and_writes_nothing(self):
+        before = self.files()
+        done = self.run_script("--connect")
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn('`python "%s" --connect`' % SCRIPT.resolve(), done.stdout)
+        self.assertEqual(done.stdout.count("Not done:"), 1, done.stdout)
+        self.assertEqual(self.files(), before)
+
     def test_a_copy_without_its_scripts_refuses(self):
         bare = self.root / "bare.py"
         text = SCRIPT.read_text(encoding="utf-8")
@@ -95,7 +148,10 @@ class CommandLineTests(unittest.TestCase):
         done = self.run_script("--help")
         self.assertEqual(done.returncode, 0)
         self.assertIn("python install_from_db.py", done.stdout)
-        self.assertEqual(self.run_script("--bogus").returncode, 2)
+        for wrong in (["--bogus"], ["--connect", "--bogus"], ["extra"]):
+            done = self.run_script(*wrong)
+            self.assertEqual(done.returncode, 2, wrong)
+            self.assertIn("python install_from_db.py", done.stdout)
 
 
 if __name__ == "__main__":

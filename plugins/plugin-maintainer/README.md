@@ -81,7 +81,10 @@ Postgres driver the postgres-layer pins, then plugin-maintainer's newest
 release, with the same checks as `--from-db --update`. Then, in Claude Code,
 run `/reload-plugins` and `/plugin-maintainer:check --from-db` to install the
 other plugins. It never prints the connection string; with no string and no
-terminal to ask in, it says what to do, exits 2 and writes nothing.
+terminal to ask in, it says what to do, exits 2 and writes nothing. When the database refuses
+the login, it names the step to take: `python install_from_db.py --connect`
+asks for a new string and replaces the saved one, and a string in
+`AI_AGENCY_PG_URI` is fixed or unset there.
 
 The bootstrap carries exact copies of the postgres-layer, project-env and
 plugin-freshness scripts it runs. After changing any of them, run
