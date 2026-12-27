@@ -62,3 +62,28 @@ no database connected it says so, exits 2 and writes nothing. Without
 python <plugin>/skills/plugin-freshness/scripts/check.py --from-db            # report
 python <plugin>/skills/plugin-freshness/scripts/check.py --from-db --update   # install from the releases
 ```
+
+## On a new machine
+
+`--from-db` needs plugin-maintainer installed first. On a machine with no
+clone of this repo, `tools/bootstrap/install_from_db.py` does that: one file,
+standard library only. Download it on its own and run it in your own terminal:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/shulginilya/ai_agency_plugins/main/tools/bootstrap/install_from_db.py
+python install_from_db.py
+```
+
+It asks for your Neon connection string at a hidden prompt (unless
+`AI_AGENCY_PG_URI` is set or one is saved already) and saves it in
+`~/.config/ai-agency/postgres.json`, readable by you only. It installs the
+Postgres driver the postgres-layer pins, then plugin-maintainer's newest
+release, with the same checks as `--from-db --update`. Then, in Claude Code,
+run `/reload-plugins` and `/plugin-maintainer:check --from-db` to install the
+other plugins. It never prints the connection string; with no string and no
+terminal to ask in, it says what to do, exits 2 and writes nothing.
+
+The bootstrap carries exact copies of the postgres-layer, project-env and
+plugin-freshness scripts it runs. After changing any of them, run
+`python tools/bootstrap/build.py`: the plugin-maintainer tests fail until the
+copies are current.
