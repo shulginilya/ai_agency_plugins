@@ -1,10 +1,10 @@
 ---
 name: plugin-freshness
-description: Checks whether every installed plugin is up to date with the plugins repo — the installed version equals the source version, the installed files are identical to a fresh build, and the local default branch matches origin — and reports it as a Markdown table, marking which plugins are crew members, with the differing files and notes on source plugins that are not installed and older same-named copies from other sources. Read-only by default; with --update it also builds and installs the stale ones, and the source plugins not installed yet, from a safe source. Use when asked whether the plugins are up to date, which plugins are stale, to update or reinstall them, to install new plugins, whether an install matches the repo, or to check every plugin before a session.
+description: Checks whether every installed plugin is up to date with the plugins repo — the installed version equals the source version, the installed files are identical to a fresh build, and the local default branch matches origin — and reports it as a Markdown table, marking which plugins are crew members, with the differing files and notes on source plugins that are not installed and older same-named copies from other sources. Read-only by default; with --update it also builds and installs the stale ones, and the source plugins not installed yet, from a safe source. Use when asked whether the plugins are up to date, which plugins are stale, to update or reinstall them, to install new plugins, to install or update them from the database's published releases without a clone, whether an install matches the repo, or to check every plugin before a session.
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: 0.4.0
+  version: 0.5.0
 ---
 
 # Plugin freshness
@@ -17,6 +17,8 @@ python scripts/check.py                 # from the plugins repo
 python scripts/check.py --no-fetch      # offline: compare with origin as last fetched
 python scripts/check.py --skills-dir <path>   # another install location (report only)
 python scripts/check.py --update        # report, update the stale plugins, install new ones, report again
+python scripts/check.py --from-db       # compare with the database's newest releases instead (no repo needed)
+python scripts/check.py --from-db --update   # and install the stale and missing ones from them
 ```
 
 ## What "up to date" means
@@ -77,6 +79,27 @@ ones, then the report again under
 The new versions and plugins load with `/reload-plugins`. Copies from other
 sources (`@synced`) are never installed or touched, and a plugin removed from
 the source is never uninstalled.
+
+## From the database
+
+`--from-db` compares with the newest release of each plugin that the database
+holds (published by `/postgres:seed` from the plugins repo's default branch)
+instead of a build of the repo. It needs no clone and reads no repo. It
+reaches the database through this plugin's own `postgres-layer` and
+`project-env` skills.
+
+- **Report:** `Source:` names the releases' commits, then one row per release
+  (plugin, crew from the registry's `default` crew, installed version, release
+  version, files, status `up to date` / `stale` / `not installed`), the
+  verdict, the crew line and the differing files.
+- **`--update`:** installs each stale and not-installed plugin from its stored
+  files, into the default skills dir only. Every file's bytes must match its
+  SHA-256, the release its content hash, and every path must stay inside the
+  bundle; a release that fails is listed under `Failed:` and nothing of it is
+  written. It prints `Updated:` / `Installed:` and the report again under
+  `After the update:`. A second run changes nothing.
+- **No database:** `Not checked: <why> Nothing was written.` and exit 2. The
+  connection string is never printed.
 
 ## Rules
 

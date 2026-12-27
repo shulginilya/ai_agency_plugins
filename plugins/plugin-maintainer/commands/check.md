@@ -1,6 +1,6 @@
 ---
 description: Check whether every installed plugin is up to date with this plugins repo, report it as a table that marks the crew members, update the stale ones and install new ones.
-argument_hint: "[--no-fetch]"
+argument_hint: "[--no-fetch | --from-db]"
 model: claude-sonnet-5-5
 effort: low
 allowed_tools: Bash(python:*) Bash(git:*) Bash(claude:*) Read
@@ -11,7 +11,8 @@ Check and update plugins: {{ARGS}}
 Follow the `plugin-freshness` skill:
 
 1. Run `python {{PLUGIN_ROOT}}/skills/plugin-freshness/scripts/check.py --update {{ARGS}}` from the
-   plugins repo. Exit 2 means it could not run: say why, in its words, and stop.
+   plugins repo; with `--from-db` it compares with and installs from the database's newest releases,
+   from any folder. Exit 2 means it could not run: say why, in its words, and stop.
 2. Give the output as it printed it: the `Source:` line, the table (with its Crew column), the verdict, the crew line,
    the differing files and the notes, then what it updated, installed or failed to update
    and the report it printed after the update. Do not re-derive or round anything.

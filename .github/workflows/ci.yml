@@ -106,6 +106,13 @@ jobs:
           AI_AGENCY_PG_TEST_URI: postgresql://ci:throwaway@127.0.0.1:5432/postgres
           AI_AGENCY_PG_TEST_REQUIRED: "1"
 
+      - name: Run plugin-maintainer's install-from-the-database tests
+        run: python plugins/plugin-maintainer/tests/test_dbinstall_postgres.py
+        env:
+          PYTHONPATH: ${{ runner.temp }}/pgdriver
+          AI_AGENCY_PG_TEST_URI: postgresql://ci:throwaway@127.0.0.1:5432/postgres
+          AI_AGENCY_PG_TEST_REQUIRED: "1"
+
   # Generated files that many branches would each regenerate, so they conflict
   # by construction if branches commit them. Branches leave them alone (see
   # generated-files below); this job regenerates them once, here, after the
