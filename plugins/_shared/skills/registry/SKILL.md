@@ -1,10 +1,10 @@
 ---
 name: registry
-description: The agency's registry of skills, agents, roles, members and crews in the Postgres schema registry - its tables (one per kind and one per link, all with foreign keys), the draft 2020-12 JSON Schemas each record must match, and a check that names every invalid field, a seed that loads them all from the ai_agency_plugins repository, every plugin's built files published as versioned releases that can be listed, read and searched, a read-only script and MCP tools that list them or get one, and an export to a JSON file that another registry can import. Use when asked which skills, agents, roles, members or crews the registry holds or where they are kept, to read or search a published skill, command or agent or see a plugin's releases, who fills a role, to load or refresh the registry from the repository, to export, share or import a crew, member, role, skill or agent, to check a record against its schema, or when the registry tables need to be created.
+description: The agency's registry of skills, agents, roles, members and crews in the Postgres schema registry - its tables (one per kind and one per link, all with foreign keys), the draft 2020-12 JSON Schemas each record must match, and a check that names every invalid field, a seed that loads them all from the ai_agency_plugins repository, every plugin's built files published as versioned releases that can be listed, read and searched, a read-only script and MCP tools that list them or get one, and an export to a JSON file that another registry can import. Use when asked which skills, agents, roles, members or crews the registry holds or where they are kept, to read or search a published skill, command or agent, read a skill's content by its name, or see a plugin's releases, who fills a role, to load or refresh the registry from the repository, to export, share or import a crew, member, role, skill or agent, to check a record against its schema, or when the registry tables need to be created.
 license: MIT
 metadata:
   author: ilya-shulgin
-  version: "0.7.0"
+  version: "0.8.0"
 ---
 
 # Registry
@@ -25,6 +25,9 @@ python ../postgres-layer/scripts/pgmigrate.py --schema registry --migrations mig
 - `member_skill`, `member_agent`: the skills and agents a member works with.
 - `role_skill`, `role_agent`: those of the role's members on the default crew.
 - `crew_role` is no longer used; a migration never drops a table, so it stays.
+- `skill_file`, a view: one row per file under `skills/<skill>/` in each plugin's newest release, for
+  every skill in `skill` (`skill`, `plugin`, `release`, `version`, `file` inside the skill's folder, `path`,
+  `sha256`, `executable`, `bytes`, `body`).
 
 Every link is a foreign key: a link to a record that does not exist is refused, and removing a
 record removes its links. Every name follows the Agent Skills rule: lowercase letters, digits
@@ -85,18 +88,25 @@ Both answer `{"api_version": 1, "type": ..., "items": [...]}` or `{..., "item": 
 also carries the full `roles` and `members` on the crew and their `skills` and `agents`. The plugin's README has
 the whole contract. From Python, use `store.list_records(kind)` and `store.get_record(kind, name)`.
 
-Releases, with the MCP tools `releases`, `files`, `file` and `search` giving the same:
+Releases, with the MCP tools `releases`, `files`, `file`, `search`, `skill-files` and `skill-file` giving the same:
 
 ```bash
 python scripts/registry.py releases [<plugin>]                    # newest first, with version and commit
 python scripts/registry.py files <plugin> [--release ID]          # path, sha256, bytes, executable
 python scripts/registry.py file <plugin> <path> [--release ID]    # e.g. skills/<skill>/SKILL.md, as text
 python scripts/registry.py search <phrase> [--plugin P]           # files of the newest releases, first 50
+python scripts/registry.py skill-files <skill> [--plugin P]       # a skill's files, by the skill's name
+python scripts/registry.py skill-file <skill> [<path>] [--plugin P]   # SKILL.md or another file, as text
 ```
 
 Each reads a plugin's newest release unless `--release` names one. `search` matches any case and gives
 up to three matching lines per file; `"truncated": true` means there were more than 50 files. A phrase
 is one line: one with a line break is refused.
+
+`skill-files` and `skill-file` read a skill by its name from the newest release of every plugin that
+ships it. A shared skill is copied into each such plugin: when every copy has the same bytes they show it
+once and list the plugins; when they differ, `skill-files` lists each copy and `skill-file` is refused
+until `--plugin` names one. A path is inside the skill's folder (`SKILL.md` by default).
 
 - Exit 1, or a tool error: report the message as it is. An unknown type or name is an error, never
   an empty answer. `items: []` means the registry holds none yet: `/postgres:seed` fills it.

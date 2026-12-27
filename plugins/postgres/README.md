@@ -97,13 +97,16 @@ Both give the same JSON. `<type>` is `skill`, `agent`, `role`, `member` or `crew
 ### Releases
 
 The MCP tools `releases` (`plugin`), `files` (`plugin`, `release`), `file` (`plugin`, `path`, `release`)
-and `search` (`phrase`, `plugin`) read them, and so does the script:
+`search` (`phrase`, `plugin`), `skill-files` (`skill`, `plugin`) and `skill-file` (`skill`, `path`, `plugin`)
+read them, and so does the script:
 
 ```bash
 python skills/registry/scripts/registry.py releases developer
 python skills/registry/scripts/registry.py files developer                     # its newest release
 python skills/registry/scripts/registry.py file developer commands/ship.md --release 12
 python skills/registry/scripts/registry.py search "Ready for Merge" --plugin qa
+python skills/registry/scripts/registry.py skill-files ticket-management
+python skills/registry/scripts/registry.py skill-file pr-review references/security.md
 ```
 
 - `releases` gives `items` of `type` `release`, newest first: `id`, `plugin`, `version`, `target`,
@@ -113,7 +116,13 @@ python skills/registry/scripts/registry.py search "Ready for Merge" --plugin qa
 - `file` gives an `item` of `type` `file` with its `text`; a file that is not UTF-8 text is refused.
 - `search` gives `items` of `type` `match` from each plugin's newest release: the `path` and up to three
   `lines` (`line`, `text`) per file, any case, at most 50 files, with `truncated` when there were more.
-- Without `release`, each reads the plugin's newest. A plugin, release or path that is not there is a failure.
+- `skill-files` gives an `item` of `type` `skill-files`: the `skill`, the `plugins` that ship it (`plugin`,
+  `release`, `version`) and `identical`; its `files` (`path` inside the skill's folder, `sha256`, `bytes`,
+  `executable`) when every copy is the same, else `copies`, each plugin with its own `files`.
+- `skill-file` gives an `item` of `type` `skill-file`: `skill`, `path` (`SKILL.md` by default), `sha256`,
+  `text` and the `plugins` that ship that copy. When the copies differ it is refused until `plugin` names one.
+- Without `release`, each reads the plugin's newest. A plugin, release or path that is not there is a failure;
+  so is a skill the registry does not hold, or one no published release ships.
 
 ## Share it
 
