@@ -68,7 +68,7 @@ def main(argv=None) -> int:
         return 0
     new = text.replace(current(text), section(embedded()))
     if new != text:
-        TARGET.write_text(new, encoding="utf-8", newline="\n")
+        TARGET.write_bytes(new.encode("utf-8"))  # \n kept as written: write_text takes newline= only from 3.10
         print("Wrote %s." % TARGET.relative_to(ROOT).as_posix())
     else:
         print("%s is current." % TARGET.relative_to(ROOT).as_posix())

@@ -53,7 +53,7 @@ def unpack(into: Path, embedded: Mapping[str, str] = EMBEDDED) -> None:
     for path, text in embedded.items():
         target = into.joinpath(*path.split("/"))
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8", newline="\n")
+        target.write_bytes(text.encode("utf-8"))  # \n kept as written: write_text takes newline= only from 3.10
     for folder in SCRIPTS.values():
         scripts = str(into.joinpath(*folder.split("/")))
         if scripts not in sys.path:
