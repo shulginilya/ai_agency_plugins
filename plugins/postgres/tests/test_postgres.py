@@ -1296,6 +1296,11 @@ class ReleaseTests(unittest.TestCase):
                         "placements, file_count) SELECT plugin, '0.0.1-old', target, source_commit, content_hash, "
                         "placements, file_count FROM registry.release WHERE id = %s", (newest,))
         self.db.execute("UPDATE registry.release SET id = 0 WHERE version = '0.0.1-old'")
+        other = self.rows("SELECT max(id) FROM registry.release WHERE plugin = %s", (plugins[1],))[0][0]
+        self.db.execute("INSERT INTO registry.release_file (release, path, sha256, executable, content, body) "
+                        "SELECT 0, path, sha256, executable, content, body FROM registry.release_file "
+                        "WHERE release = %s AND path LIKE 'skills/ticket-management/%%'", (other,))
+        self.assertGreater(self.rows("SELECT count(*) FROM registry.release_file WHERE release = 0")[0][0], 0)
         self.assertEqual(self.read("skill-file", "ticket-management", "--plugin", first, skill="ticket-management",
                                    plugin=first)["item"]["text"], changed.decode())
 
