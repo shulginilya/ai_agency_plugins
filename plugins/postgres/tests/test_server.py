@@ -155,7 +155,8 @@ class FailureTests(Case):
                 ("files", {"plugin": "qa", "release": 0}, "release"), ("files", {"plugin": "qa", "release": "1"}, "release"),
                 ("files", {"plugin": "qa", "release": True}, "release"), ("file", {"plugin": "qa"}, "path"),
                 ("file", {"plugin": "qa", "path": ""}, "path"), ("search", {}, "phrase"), ("search", {"phrase": "  "}, "phrase"),
-                ("search", {"phrase": "x", "plugin": 3}, "plugin")):
+                ("search", {"phrase": "x", "plugin": 3}, "plugin"),
+                ("search", {"phrase": "a\nb"}, "line break")):
             with self.subTest(tool=tool, arguments=arguments):
                 is_error, text = self.call(tool, arguments, AI_AGENCY_PG_URI=UNREACHABLE)
                 self.assertTrue(is_error)

@@ -1,6 +1,7 @@
 """Releases: every plugin's built files, published to the registry by seed.py and read back whole.
 
-A release is one build of one plugin for one target (Claude Code): every file of the bundle that
+A release is one build of one plugin for one target (Claude Code), made from the commit's own files
+(git archive, so nothing ignored or uncommitted, and git's file modes): every file of the bundle that
 `apkit install` places, by its forward-slash path, with its bytes, its SHA-256 and its executable bit,
 plus the target's install placements. Git stays where plugins are written and reviewed; a release is
 published only from a checkout whose build is what the default branch holds (release_source), so the
@@ -15,10 +16,12 @@ in the registry's response shape: {"api_version": 1, "type": ..., ...}.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
@@ -113,23 +116,43 @@ def placements(root: Path) -> List[Dict[str, Any]]:
     return found
 
 
+def export(root: Path, commit: str, into: Path) -> None:
+    """What a build reads, exactly as commit holds it: no ignored or uncommitted file, and git's file modes."""
+    try:
+        done = subprocess.run(["git", "-C", str(root), "archive", "--format=tar", commit, "--", *BUILD_READS],
+                              capture_output=True, stdin=subprocess.DEVNULL)
+    except OSError as exc:
+        raise ReleaseError("git could not be run (%s)" % type(exc).__name__)
+    if done.returncode != 0:
+        last = (done.stderr.decode("utf-8", "replace").strip().splitlines() or ["no output"])[-1]
+        raise ReleaseError("git archive failed: %s" % last)
+    with tarfile.open(fileobj=io.BytesIO(done.stdout)) as tar:
+        for member in tar.getmembers():  # git's own archive, but a path must still stay inside the folder
+            if member.name.startswith(("/", "\\")) or ".." in Path(member.name).parts or member.issym() or member.islnk():
+                raise ReleaseError("the commit holds a path a release cannot keep: %s" % member.name)
+        tar.extractall(str(into), **({"filter": "tar"} if hasattr(tarfile, "tar_filter") else {}))
+
+
 def collect(root: Path, source_commit: str) -> Dict[str, Release]:
-    """{plugin: Release}: a fresh Claude Code build of every plugin in the repository at root."""
-    root = Path(root)
-    where = placements(root)
+    """{plugin: Release}: a fresh Claude Code build of every plugin, from source_commit's files alone."""
     with tempfile.TemporaryDirectory() as tmp:
-        done = subprocess.run([sys.executable, "-m", "tools.apkit", "--root", str(root), "build", "--target", TARGET,
-                               "--dist-dir", tmp, "--skip-validate"], cwd=str(root), capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+        source = Path(tmp) / "source"
+        source.mkdir()
+        export(Path(root), source_commit, source)
+        where = placements(source)
+        dist = Path(tmp) / "dist"
+        done = subprocess.run([sys.executable, "-m", "tools.apkit", "--root", str(source), "build", "--target", TARGET,
+                               "--dist-dir", str(dist), "--skip-validate"], cwd=str(source), capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
         if done.returncode != 0:
             last = ((done.stderr or done.stdout).strip().splitlines() or ["no output"])[-1]
             raise ReleaseError("the build failed: %s" % last)
-        built = Path(tmp) / TARGET
+        built = dist / TARGET
         out: Dict[str, Release] = {}
         for folder in sorted(built.iterdir()) if built.is_dir() else []:
             if not folder.is_dir():
                 continue
-            version = manifest_version(root / "plugins" / folder.name / "plugin.json")
+            version = manifest_version(source / "plugins" / folder.name / "plugin.json")
             if version is None:
                 raise ReleaseError("plugins/%s/plugin.json has no version" % folder.name)
             out[folder.name] = Release(folder.name, version, TARGET, source_commit, where, tree_files(folder))
@@ -166,6 +189,9 @@ def release_source(root: Path) -> Tuple[Optional[str], Optional[str]]:
         return None, "origin/%s is not known here: fetch it first" % default
     if ahead != "0":
         return None, "%s has commits origin does not have: push or pull first" % default
+    code, behind = _git(root, "rev-list", "--count", "HEAD..origin/%s" % default)
+    if code != 0 or behind != "0":
+        return None, "%s is behind origin: pull first" % default
     code, commit = _git(root, "rev-parse", "HEAD")
     if code != 0 or len(commit) != 40:
         return None, "the commit could not be read"
@@ -313,6 +339,8 @@ def search(phrase: Any, plugin: Any = None, env: Mapping[str, str] = os.environ)
     import store
     if not isinstance(phrase, str) or not phrase.strip():
         raise store.Refused("give the phrase to search for")
+    if "\n" in phrase or "\r" in phrase:
+        raise store.Refused("search for one line at a time: the phrase has a line break")
     plugin = _plugin(plugin, required=False)
     with store.reading(env) as connection:
         rows = connection.execute(

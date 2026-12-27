@@ -12,9 +12,9 @@ transaction: new records are inserted, changed ones updated, the rest left alone
 no longer has is reported, never deleted.
 
 Then it publishes each plugin's built files as a release (releases.py): a fresh Claude Code build of every
-plugin, stored whole, for an install to read back. Only a plugin whose files differ from its newest release
+plugin from the commit's own files, stored whole, for an install to read back. Only a plugin whose files differ from its newest release
 gets a new one. Releases come only from the default branch with nothing uncommitted under plugins/, targets/
-or tools/ and no commit origin lacks; from any other checkout the records are still loaded and the seed says
+or tools/, neither ahead of nor behind origin; from any other checkout the records are still loaded and the seed says
 why no release was published. Records and releases are one transaction. Exit 0 when the registry matches
 the repository, else 1.
 """

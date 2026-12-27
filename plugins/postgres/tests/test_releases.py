@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -141,6 +143,17 @@ class SourceTest(unittest.TestCase):
         self.assertIsNone(commit)
         self.assertIn("origin", why)
 
+    def test_a_checkout_behind_origin_stops_it(self):
+        other = self.root / "other"
+        git(self.root, "clone", "-q", str(self.root / "origin.git"), str(other))
+        (other / "plugins" / "a" / "x.txt").write_text("newer\n", encoding="utf-8")
+        git(other, "commit", "-q", "-am", "newer")
+        git(other, "push", "-q", "origin", "main")
+        git(self.repo, "fetch", "-q", "origin")
+        commit, why = releases.release_source(self.repo)
+        self.assertIsNone(commit)
+        self.assertIn("behind origin", why)
+
     def test_a_folder_that_is_not_a_checkout_stops_it(self):
         plain = self.root / "plain"
         plain.mkdir()
@@ -149,17 +162,27 @@ class SourceTest(unittest.TestCase):
         self.assertIn("git", why)
 
 
+@unittest.skipIf(GIT is None, "git is not installed")
 class BuildTest(unittest.TestCase):
-    """The real repository's build, as `apkit install` would place it."""
+    """The real repository's build of its HEAD commit, as `apkit install` would place it."""
 
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp())
-        cls.built = releases.collect(ROOT, "0" * 40)
+        cls.head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(ROOT), capture_output=True, text=True,
+                                  check=True).stdout.strip()
+        cls.built = releases.collect(ROOT, cls.head)
+        source = cls.tmp / "source"
+        source.mkdir()
+        archive = subprocess.run(["git", "archive", "--format=tar", cls.head, "plugins", "targets", "tools"],
+                                 cwd=str(ROOT), capture_output=True, check=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(str(source))
+        cls.source = source
         cls.reference = cls.tmp / "dist"
-        done = subprocess.run([sys.executable, "-m", "tools.apkit", "--root", str(ROOT), "build", "--target",
+        done = subprocess.run([sys.executable, "-m", "tools.apkit", "--root", str(source), "build", "--target",
                                "claude-code", "--dist-dir", str(cls.reference), "--skip-validate"],
-                              cwd=str(ROOT), capture_output=True, text=True)
+                              cwd=str(source), capture_output=True, text=True)
         assert done.returncode == 0, done.stdout + done.stderr
 
     @classmethod
@@ -174,19 +197,79 @@ class BuildTest(unittest.TestCase):
             with self.subTest(plugin=name):
                 expected = releases.tree_files(self.reference / "claude-code" / name)
                 self.assertEqual(release.files, expected)
-                self.assertEqual(release.version, releases.manifest_version(ROOT / "plugins" / name / "plugin.json"))
-                self.assertEqual((release.target, release.source_commit), ("claude-code", "0" * 40))
+                self.assertEqual(release.version, releases.manifest_version(self.source / "plugins" / name / "plugin.json"))
+                self.assertEqual((release.target, release.source_commit), ("claude-code", self.head))
                 self.assertEqual(release.content_hash, releases.content_hash(expected))
 
     def test_the_placements_are_the_targets_user_install(self):
         placements = next(iter(self.built.values())).placements
         self.assertEqual(placements, [{"component": "__bundle__", "dest": "~/.claude/skills/{plugin}", "mode": "bundle"}])
 
-    def test_a_build_that_fails_is_a_release_error(self):
-        empty = self.tmp / "nothing"
-        (empty / "plugins").mkdir(parents=True)
+
+
+@unittest.skipIf(GIT is None, "git is not installed")
+class CommitBuildTest(unittest.TestCase):
+    """A release is the commit's files, never what else the working tree holds."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.repo = published_repo(self.root)
+        shutil.copy2(str(ROOT / "targets" / "claude-code.json"), str(self.repo / "targets" / "claude-code.json"))
+        self.commit()
+
+    def commit(self):
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "more")
+        return git(self.repo, "rev-parse", "HEAD")
+
+    def fake_build(self, body):
+        apkit = self.repo / "tools" / "apkit"
+        apkit.mkdir(parents=True, exist_ok=True)
+        (apkit / "__init__.py").write_text("", encoding="utf-8")
+        (apkit / "__main__.py").write_text(body, encoding="utf-8")
+
+    def test_a_build_that_exits_non_zero_is_a_release_error_with_its_last_line(self):
+        self.fake_build("import sys\nprint('first')\nprint('the build broke here')\nsys.exit(1)\n")
+        commit = self.commit()
+        with self.assertRaises(releases.ReleaseError) as caught:
+            releases.collect(self.repo, commit)
+        self.assertIn("the build broke here", str(caught.exception))
+
+    def test_an_ignored_or_uncommitted_file_is_not_built(self):
+        # a build that copies plugins/ as it finds it, as apkit's copytree does
+        self.fake_build("import shutil, sys\nargs = sys.argv\nroot, dist = args[args.index('--root') + 1], "
+                        "args[args.index('--dist-dir') + 1]\nshutil.copytree(root + '/plugins/a', dist + "
+                        "'/claude-code/a')\n")
+        (self.repo / ".gitignore").write_text(".env\n", encoding="utf-8")
+        (self.repo / "plugins" / "a" / "plugin.json").write_text('{"version": "1.0.0"}', encoding="utf-8")
+        commit = self.commit()
+        (self.repo / "plugins" / "a" / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (self.repo / "plugins" / "a" / "x.txt").write_text("not committed\n", encoding="utf-8")
+        built = releases.collect(self.repo, commit)
+        self.assertEqual(sorted(built["a"].files), ["plugin.json", "x.txt"])
+        self.assertEqual(built["a"].files["x.txt"].content, b"x\n")
+
+    @unittest.skipIf(os.name == "nt", "no executable bit on Windows")
+    def test_the_executable_bit_is_the_commits_not_the_working_trees(self):
+        self.fake_build("import shutil, sys\nargs = sys.argv\nroot, dist = args[args.index('--root') + 1], "
+                        "args[args.index('--dist-dir') + 1]\nshutil.copytree(root + '/plugins/a', dist + "
+                        "'/claude-code/a')\n")
+        (self.repo / "plugins" / "a" / "plugin.json").write_text('{"version": "1.0.0"}', encoding="utf-8")
+        run = self.repo / "plugins" / "a" / "run.sh"
+        run.write_text("echo\n", encoding="utf-8")
+        os.chmod(str(run), 0o755)
+        commit = self.commit()
+        os.chmod(str(run), 0o644)
+        os.chmod(str(self.repo / "plugins" / "a" / "x.txt"), 0o755)
+        built = releases.collect(self.repo, commit)
+        self.assertEqual((built["a"].files["run.sh"].executable, built["a"].files["x.txt"].executable), (True, False))
+
+    def test_a_missing_target_is_a_release_error(self):
+        (self.repo / "targets" / "claude-code.json").unlink()
+        commit = self.commit()
         with self.assertRaises(releases.ReleaseError):
-            releases.collect(empty, "0" * 40)
+            releases.collect(self.repo, commit)
 
 
 if __name__ == "__main__":

@@ -49,7 +49,8 @@ written, and a record the repository no longer has is reported, never deleted.
 
 It also publishes **releases**: every plugin's Claude Code build, each file stored whole with its
 SHA-256, so a skill, command or agent can be read or searched as it was published, at any earlier
-release too. They come only from the default branch with nothing uncommitted and nothing origin lacks,
+release too. Each is built from the commit's own files, so nothing ignored or uncommitted is stored.
+They come only from the default branch with nothing uncommitted, neither ahead of nor behind origin,
 so the registry never holds unmerged work; from any other checkout the records still load and it says
 why no release was published. Only a plugin whose files changed gets a new release.
 

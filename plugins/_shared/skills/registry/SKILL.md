@@ -65,9 +65,10 @@ second run reports 0 inserted and 0 updated. A record the repository no longer h
 kept. Never delete one unless the user asks for that.
 
 Then it publishes **releases**: a fresh Claude Code build of every plugin (what `apkit install`
-places), each file stored whole with its SHA-256 and executable bit, plus where an install puts it.
+places), made from the commit's own files (`git archive`, so nothing ignored or uncommitted is ever
+stored), each file whole with its SHA-256 and executable bit, plus where an install puts it.
 Git stays where plugins are written and reviewed: releases come only from the default branch, with
-nothing uncommitted under `plugins/`, `targets/` or `tools/` and no commit origin lacks. From any
+nothing uncommitted under `plugins/`, `targets/` or `tools/`, and neither ahead of nor behind origin. From any
 other checkout the records still load and the seed says why no release was published. A plugin gets
 a new release only when its files differ from its newest one; older releases are kept and readable.
 Records and releases are one transaction, so a failure writes nothing.
@@ -94,7 +95,8 @@ python scripts/registry.py search <phrase> [--plugin P]           # files of the
 ```
 
 Each reads a plugin's newest release unless `--release` names one. `search` matches any case and gives
-up to three matching lines per file; `"truncated": true` means there were more than 50 files.
+up to three matching lines per file; `"truncated": true` means there were more than 50 files. A phrase
+is one line: one with a line break is refused.
 
 - Exit 1, or a tool error: report the message as it is. An unknown type or name is an error, never
   an empty answer. `items: []` means the registry holds none yet: `/postgres:seed` fills it.
