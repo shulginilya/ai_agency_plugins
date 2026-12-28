@@ -19,6 +19,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -361,3 +362,86 @@ def search(phrase: Any, plugin: Any = None, env: Mapping[str, str] = os.environ)
         items.append({"plugin": name, "release": release_id, "version": version, "path": path, "lines": lines})
     return {"api_version": store.API_VERSION, "type": "match", "phrase": phrase, "items": items,
             "truncated": len(rows) > SEARCH_LIMIT}
+
+
+# --- a skill's content, by its name (#336) -------------------------------------------------------------------
+
+SKILL_NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*\Z")
+
+
+def _skill(skill: Any) -> str:
+    import store
+    if not isinstance(skill, str) or not SKILL_NAME.match(skill) or len(skill) > 64:
+        raise store.Refused("name the skill: lowercase letters, digits and single hyphens, e.g. pr-review")
+    return skill
+
+
+def _skill_path(path: Any) -> str:
+    """A path inside a skill's folder, e.g. SKILL.md or scripts/check.py; Refused for one that leaves it."""
+    import store
+    if path is None:
+        return "SKILL.md"
+    parts = path.split("/") if isinstance(path, str) else []
+    if not parts or "\\" in path or any(part in ("", ".", "..") for part in parts):
+        raise store.Refused("name a file inside the skill's folder, e.g. SKILL.md or scripts/<file>")
+    return path
+
+
+def _skill_rows(connection: Any, skill: str, plugin: Optional[str], columns: str, where: str = "",
+                args: Tuple[Any, ...] = ()) -> List[Tuple[Any, ...]]:
+    """The skill's rows in registry.skill_file; Refused when the registry has no such skill or no release of it."""
+    import store
+    if connection.execute("SELECT 1 FROM registry.skill WHERE name = %s", (skill,)).fetchone() is None:
+        raise store.Refused("there is no skill %s in the registry" % json.dumps(skill))
+    rows = connection.execute(
+        "SELECT %s FROM registry.skill_file WHERE skill = %%s%s%s ORDER BY plugin COLLATE \"C\", file COLLATE \"C\""
+        % (columns, " AND plugin = %s" if plugin else "", where),
+        (skill, *([plugin] if plugin else []), *args)).fetchall()
+    if not rows and not where:
+        raise store.Refused("no published release %sships the skill %s yet" % (
+            "of %s " % json.dumps(plugin) if plugin else "", json.dumps(skill)))
+    return rows
+
+
+def skill_files(skill: Any, plugin: Any = None, env: Mapping[str, str] = os.environ) -> Dict[str, Any]:
+    """The files of a skill in the newest release of every plugin that ships it, and whether the copies are the same."""
+    import store
+    skill, plugin = _skill(skill), _plugin(plugin, required=False)
+    with store.reading(env) as connection:
+        rows = _skill_rows(connection, skill, plugin, "plugin, release, version, file, sha256, bytes, executable")
+    shipped: Dict[str, Dict[str, Any]] = {}
+    for name, release_id, version, path, digest, size, executable in rows:
+        entry = shipped.setdefault(name, {"plugin": name, "release": release_id, "version": version, "files": []})
+        entry["files"].append({"path": path, "sha256": digest, "bytes": size, "executable": executable})
+    copies = list(shipped.values())
+    identical = all(entry["files"] == copies[0]["files"] for entry in copies)
+    item = {"skill": skill, "identical": identical, "plugins": [
+        {key: entry[key] for key in ("plugin", "release", "version")} for entry in copies]}
+    if identical:
+        item["files"] = copies[0]["files"]
+    else:
+        item["copies"] = copies
+    return {"api_version": store.API_VERSION, "type": "skill-files", "item": item}
+
+
+def skill_file(skill: Any, path: Any = None, plugin: Any = None, env: Mapping[str, str] = os.environ) -> Dict[str, Any]:
+    """One file of a skill as text, SKILL.md by default: once, when every plugin ships the same bytes."""
+    import store
+    skill, path, plugin = _skill(skill), _skill_path(path), _plugin(plugin, required=False)
+    with store.reading(env) as connection:
+        _skill_rows(connection, skill, plugin, "1")
+        rows = _skill_rows(connection, skill, plugin, "plugin, release, version, sha256, body", " AND file = %s",
+                           (path,))
+    if not rows:
+        raise store.Refused("the skill %s has no file %s%s" % (json.dumps(skill), json.dumps(path), (
+            " in %s" % json.dumps(plugin)) if plugin else ""))
+    digests = sorted({digest for _, _, _, digest, _ in rows})
+    if len(digests) > 1:
+        raise store.Refused("the plugins ship different copies of %s in the skill %s (%s): name one with --plugin" % (
+            json.dumps(path), json.dumps(skill), ", ".join(name for name, _, _, _, _ in rows)))
+    name, release_id, version, digest, body = rows[0]
+    if body is None:
+        raise store.Refused("%s is not a text file" % json.dumps(path))
+    item = {"skill": skill, "path": path, "sha256": digest, "text": body,
+            "plugins": [{"plugin": n, "release": r, "version": v} for n, r, v, _, _ in rows]}
+    return {"api_version": store.API_VERSION, "type": "skill-file", "item": item}

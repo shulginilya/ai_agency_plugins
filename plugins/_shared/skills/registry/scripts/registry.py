@@ -8,6 +8,8 @@
     registry.py files <plugin> [--release ID]                  a release's files (the plugin's newest by default)
     registry.py file <plugin> <path> [--release ID]            one file of a release, as text
     registry.py search <phrase> [--plugin P]                   the files of the newest releases that contain it
+    registry.py skill-files <skill> [--plugin P]               a skill's files, with every plugin that ships it
+    registry.py skill-file <skill> [<path>] [--plugin P]       one file of a skill as text (SKILL.md by default)
 
 list, get and the release reads read the database and change nothing (store.py has the contract): exit 0 with JSON on
 stdout, or exit 1 with the reason on stderr. check exits 0 when the record is valid, and 1 with each
@@ -114,7 +116,9 @@ def _read(args: argparse.Namespace) -> int:
                "releases": lambda: releases.list_releases(args.plugin),
                "files": lambda: releases.release_files(args.plugin, args.release),
                "file": lambda: releases.file_text(args.plugin, args.path, args.release),
-               "search": lambda: releases.search(args.phrase, args.plugin)}
+               "search": lambda: releases.search(args.phrase, args.plugin),
+               "skill-files": lambda: releases.skill_files(args.skill, args.plugin),
+               "skill-file": lambda: releases.skill_file(args.skill, args.path, args.plugin)}
     try:
         found = readers[args.command]()
     except store.Refused as exc:
@@ -148,6 +152,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     finder = sub.add_parser("search", help="find the files of the newest releases that contain a phrase")
     finder.add_argument("phrase")
     finder.add_argument("--plugin", help="only this plugin's files")
+    for name, about in (("skill-files", "print a skill's files, with every plugin that ships it"),
+                        ("skill-file", "print one file of a skill as text")):
+        reader = sub.add_parser(name, help=about)
+        reader.add_argument("skill", help="the skill's exact name, e.g. pr-review")
+        if name == "skill-file":
+            reader.add_argument("path", nargs="?", help="its path in the skill's folder (default: SKILL.md)")
+        reader.add_argument("--plugin", help="the copy this plugin ships (needed when the copies differ)")
     args = parser.parse_args(argv)
     if args.command != "check":
         return _read(args)

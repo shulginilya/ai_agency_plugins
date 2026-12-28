@@ -63,7 +63,8 @@ class ProtocolTests(Case):
         self.assertEqual(replies[1]["error"]["code"], -32700)
         self.assertEqual(replies[4]["error"]["code"], -32601)
         tools = {tool["name"]: tool for tool in replies[3]["result"]["tools"]}
-        self.assertEqual(sorted(tools), ["file", "files", "get", "list", "releases", "search"])
+        self.assertEqual(sorted(tools), ["file", "files", "get", "list", "releases", "search", "skill-file",
+                                        "skill-files"])
         for tool in tools.values():
             self.assertTrue(tool["annotations"]["readOnlyHint"])
         for name in ("get", "list"):
@@ -156,7 +157,18 @@ class FailureTests(Case):
                 ("files", {"plugin": "qa", "release": True}, "release"), ("file", {"plugin": "qa"}, "path"),
                 ("file", {"plugin": "qa", "path": ""}, "path"), ("search", {}, "phrase"), ("search", {"phrase": "  "}, "phrase"),
                 ("search", {"phrase": "x", "plugin": 3}, "plugin"),
-                ("search", {"phrase": "a\nb"}, "line break")):
+                ("search", {"phrase": "a\nb"}, "line break"),
+                ("skill-files", {}, "name the skill"), ("skill-files", {"skill": "Pr Review"}, "name the skill"),
+                ("skill-files", {"skill": "a--b"}, "name the skill"), ("skill-files", {"skill": 5}, "name the skill"),
+                ("skill-files", {"skill": "pr-review", "plugin": 3}, "plugin"),
+                ("skill-file", {"skill": "x" * 65}, "name the skill"),
+                ("skill-file", {"skill": "pr-review", "path": "../x"}, "inside the skill's folder"),
+                ("skill-file", {"skill": "pr-review", "path": "/etc/passwd"}, "inside the skill's folder"),
+                ("skill-file", {"skill": "pr-review", "path": "a//b"}, "inside the skill's folder"),
+                ("skill-file", {"skill": "pr-review", "path": "a\\b"}, "inside the skill's folder"),
+                ("skill-file", {"skill": "pr-review", "path": "./SKILL.md"}, "inside the skill's folder"),
+                ("skill-file", {"skill": "pr-review", "path": ""}, "inside the skill's folder"),
+                ("skill-file", {"skill": "pr-review", "path": 7}, "inside the skill's folder")):
             with self.subTest(tool=tool, arguments=arguments):
                 is_error, text = self.call(tool, arguments, AI_AGENCY_PG_URI=UNREACHABLE)
                 self.assertTrue(is_error)
@@ -173,6 +185,15 @@ class FailureTests(Case):
         done = self.script("files", "qa", "--release", "0", AI_AGENCY_PG_URI=UNREACHABLE)
         self.assertEqual((done.returncode, done.stdout), (1, ""))
         self.assertIn("release must be a release id", done.stderr)
+        for args, part in ((("skill-files", "Bad"), "name the skill"),
+                           (("skill-file", "pr-review", "../SKILL.md"), "inside the skill's folder")):
+            with self.subTest(args=args):
+                done = self.script(*args, AI_AGENCY_PG_URI=UNREACHABLE)
+                self.assertEqual((done.returncode, done.stdout), (1, ""))
+                self.assertIn(part, done.stderr)
+        done = self.script("skill-files", AI_AGENCY_PG_URI=UNREACHABLE)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("skill", done.stderr)
 
 
 class ContractTests(unittest.TestCase):

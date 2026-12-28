@@ -158,6 +158,7 @@ class FromDatabaseTests(unittest.TestCase):
         self.assertFalse((self.skills / "beta").exists())
 
     def test_a_database_without_the_release_tables_says_so(self):
+        self.db.execute("DROP VIEW IF EXISTS registry.skill_file")  # a database from before the releases had neither
         self.db.execute("DROP TABLE registry.release_file, registry.release")
         done = self.check("--update")
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)

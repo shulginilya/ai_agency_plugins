@@ -1,7 +1,7 @@
 {
   "name": "postgres",
   "displayName": "PostgreSQL layer",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "A PostgreSQL layer for the agency's Neon database that any plugin can use: one safe connection (TLS, passwords never shown), its own driver, and per-plugin migrations. Its registry holds the agency's skills, agents, roles, members and crews, and each plugin's built files as releases, read through MCP tools and shared as JSON files. Needs no other plugin. Use when the user asks to set up the layer, load the registry, look something up in it, export or import a crew, or run a plugin's migrations.",
   "author": {
     "name": "Ilya Shulgin",

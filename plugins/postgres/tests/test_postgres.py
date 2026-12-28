@@ -174,7 +174,8 @@ class LayerTests(unittest.TestCase):
 
 REGISTRY = ROOT / "plugins" / "_shared" / "skills" / "registry" / "migrations"
 REGISTRY_TABLES = ["agent", "crew", "crew_member", "crew_role", "member", "member_agent", "member_skill", "release",
-                   "release_file", "role", "role_agent", "role_skill", "schema_migrations", "skill"]
+                   "release_file", "role", "role_agent", "role_skill", "schema_migrations", "skill",
+                   "skill_file"]
 
 
 @unittest.skipIf(REASON is not None, "database tests skipped: %s" % REASON)
@@ -1175,6 +1176,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.rows("SELECT count(*) FROM registry.release")[0][0], 0)
 
     def test_without_the_release_tables_the_seed_writes_nothing(self):
+        # a database from before 0003: neither the release tables nor the view over them
+        self.db.execute("DROP VIEW registry.skill_file")
         self.db.execute("DROP TABLE registry.release_file, registry.release")
         result = self.seed(self.repo)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -1225,6 +1228,108 @@ class ReleaseTests(unittest.TestCase):
                 if part is None:
                     self.assertEqual(json.loads(done.stdout)["items"], [])
                     continue
+                self.assertEqual((done.returncode, done.stdout), (1, ""))
+                self.assertIn(part, done.stderr)
+                is_error, text = self.tool(args[0], **arguments)
+                self.assertTrue(is_error)
+                self.assertIn(part, text)
+
+    def shipping(self, skill):
+        """The plugins whose newest release holds skills/<skill>/SKILL.md, from the release tables themselves."""
+        return sorted(row[0] for row in self.rows(
+            "SELECT r.plugin FROM registry.release r JOIN registry.release_file f ON f.release = r.id "
+            "WHERE f.path = %s AND r.id IN (SELECT max(id) FROM registry.release GROUP BY plugin)",
+            ("skills/%s/SKILL.md" % skill,)))
+
+    def test_a_skill_is_read_by_its_name_once_for_every_plugin_that_ships_it(self):
+        self.seeded(self.repo)
+        plugins = self.shipping("ticket-management")
+        self.assertGreater(len(plugins), 1)
+        files = self.read("skill-files", "ticket-management", skill="ticket-management")["item"]
+        self.assertEqual((files["skill"], files["identical"]), ("ticket-management", True))
+        self.assertEqual([entry["plugin"] for entry in files["plugins"]], plugins)
+        paths = [entry["path"] for entry in files["files"]]
+        self.assertIn("SKILL.md", paths)
+        self.assertEqual(paths, sorted(paths))
+        self.assertFalse(any(path.startswith("skills/") for path in paths))
+        source = self.repo / "plugins" / "_shared" / "skills" / "ticket-management"
+        self.assertEqual(sorted(paths), sorted(p.relative_to(source).as_posix() for p in source.rglob("*")
+                                               if p.is_file() and "__pycache__" not in p.parts))
+        text = self.read("skill-file", "ticket-management", skill="ticket-management")["item"]
+        self.assertEqual(text["path"], "SKILL.md")
+        stored = self.rows("SELECT DISTINCT f.body FROM registry.release_file f JOIN registry.release r ON "
+                           "r.id = f.release WHERE f.path = 'skills/ticket-management/SKILL.md'")
+        self.assertEqual([row[0] for row in stored], [text["text"]])  # one copy, as built (the build renders it)
+        self.assertEqual([entry["plugin"] for entry in text["plugins"]], plugins)
+        one = self.read("skill-file", "ticket-management", "scripts/tickets.py", "--plugin", plugins[0],
+                        skill="ticket-management", path="scripts/tickets.py", plugin=plugins[0])["item"]
+        self.assertEqual([entry["plugin"] for entry in one["plugins"]], [plugins[0]])
+        self.assertEqual(one["text"].encode("utf-8"), (source / "scripts" / "tickets.py").read_bytes())
+
+    def test_copies_that_differ_need_a_plugin_and_only_the_newest_release_counts(self):
+        self.seeded(self.repo)
+        plugins = self.shipping("ticket-management")
+        first, newest = plugins[0], self.rows("SELECT max(id) FROM registry.release WHERE plugin = %s",
+                                              (plugins[0],))[0][0]
+        changed = b"a copy of its own\n"
+        self.db.execute("UPDATE registry.release_file SET content = %s, body = %s, sha256 = %s WHERE release = %s "
+                        "AND path = 'skills/ticket-management/SKILL.md'",
+                        (changed, changed.decode(), releases.File(changed, False).sha256, newest))
+        done = self.script("skill-file", "ticket-management")
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("the plugins ship different copies of \"SKILL.md\"", done.stderr)
+        for name in plugins:
+            self.assertIn(name, done.stderr)
+        self.assertIn("name one with --plugin", done.stderr)
+        is_error, text = self.tool("skill-file", skill="ticket-management")
+        self.assertTrue(is_error)
+        self.assertIn("different copies", text)
+        mine = self.read("skill-file", "ticket-management", "--plugin", first, skill="ticket-management",
+                         plugin=first)["item"]
+        self.assertEqual(mine["text"], changed.decode())
+        files = self.read("skill-files", "ticket-management", skill="ticket-management")["item"]
+        self.assertFalse(files["identical"])
+        self.assertNotIn("files", files)
+        self.assertEqual([copy["plugin"] for copy in files["copies"]], plugins)
+        # an older release of that plugin, with the shared copy, is not read
+        self.db.execute("INSERT INTO registry.release (plugin, version, target, source_commit, content_hash, "
+                        "placements, file_count) SELECT plugin, '0.0.1-old', target, source_commit, content_hash, "
+                        "placements, file_count FROM registry.release WHERE id = %s", (newest,))
+        self.db.execute("UPDATE registry.release SET id = 0 WHERE version = '0.0.1-old'")
+        other = self.rows("SELECT max(id) FROM registry.release WHERE plugin = %s", (plugins[1],))[0][0]
+        self.db.execute("INSERT INTO registry.release_file (release, path, sha256, executable, content, body) "
+                        "SELECT 0, path, sha256, executable, content, body FROM registry.release_file "
+                        "WHERE release = %s AND path LIKE 'skills/ticket-management/%%'", (other,))
+        self.assertGreater(self.rows("SELECT count(*) FROM registry.release_file WHERE release = 0")[0][0], 0)
+        self.assertEqual(self.read("skill-file", "ticket-management", "--plugin", first, skill="ticket-management",
+                                   plugin=first)["item"]["text"], changed.decode())
+
+    def test_a_changed_skill_is_read_from_the_newest_release(self):
+        self.seeded(self.repo)
+        self.commit_change("plugins/_shared/skills/test-planning/SKILL.md", "---\nname: test-planning\n"
+                           "description: changed for the newest release. Use when testing.\n---\n\nzq9 marker\n")
+        self.seeded(self.repo)
+        text = self.read("skill-file", "test-planning", skill="test-planning")["item"]
+        self.assertIn("zq9 marker", text["text"])
+        newest = dict(self.rows("SELECT plugin, max(id) FROM registry.release GROUP BY plugin"))
+        for entry in text["plugins"]:
+            self.assertEqual(entry["release"], newest[entry["plugin"]])
+
+    def test_a_skill_that_is_not_there_is_refused_by_name(self):
+        self.seeded(self.repo)
+        self.db.execute("INSERT INTO registry.skill (name, description) VALUES ('unshipped', 'Not in any plugin.')")
+        # a name that starts another skill's name matches only its own folder
+        self.db.execute("INSERT INTO registry.skill (name, description) VALUES ('ticket', 'A prefix of others.')")
+        for args, arguments, part in (
+                (("skill-files", "no-such-skill"), {"skill": "no-such-skill"}, 'there is no skill "no-such-skill"'),
+                (("skill-file", "unshipped"), {"skill": "unshipped"}, 'no published release ships the skill "unshipped"'),
+                (("skill-files", "ticket"), {"skill": "ticket"}, 'no published release ships the skill "ticket"'),
+                (("skill-files", "pr-review", "--plugin", "notes"), {"skill": "pr-review", "plugin": "notes"},
+                 'no published release of "notes" ships the skill'),
+                (("skill-file", "pr-review", "nope.md"), {"skill": "pr-review", "path": "nope.md"},
+                 'the skill "pr-review" has no file "nope.md"')):
+            with self.subTest(args=args):
+                done = self.script(*args)
                 self.assertEqual((done.returncode, done.stdout), (1, ""))
                 self.assertIn(part, done.stderr)
                 is_error, text = self.tool(args[0], **arguments)
