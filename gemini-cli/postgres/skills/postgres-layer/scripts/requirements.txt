@@ -1,0 +1,2 @@
+# The Postgres driver of the postgres-layer skill, installed by pg_setup.py into its own environment.
+psycopg[binary]==3.2.13
